@@ -277,6 +277,8 @@ class _ConsoleViewState extends State<ConsoleView> {
           style: Theme.of(context).textTheme.titleMedium,
         ),
         Text('Пользователь: ${widget.username}'),
+        if (widget.owner.capacityWarning(widget.profileId) case final warning?)
+          DeckNotice(message: warning, tone: DeckTone.warning),
         if (_error != null) DeckNotice(message: _error!, tone: DeckTone.error),
         if (!ready)
           const DeckNotice(

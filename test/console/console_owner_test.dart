@@ -85,8 +85,11 @@ void main() {
     for (var i = 0; i < 8; i++)
       expect((await owner.openConsole(caller, profile)).ok, isTrue);
     final over = await owner.openConsole(caller, profile);
-    expect(over.error?.code, FailureCode.resourceExhausted);
-    expect(owner.sessionsFor(profile).length, 8);
+    expect(
+      (over.value!.console as ConsoleActionValue).capacityWarning,
+      contains('9 (порог 8)'),
+    );
+    expect(owner.sessionsFor(profile).length, 9);
   });
   test(
     'late open after cancellation cannot revive disconnected console',

@@ -104,6 +104,11 @@ void main() {
     final response = await call('open', {'profileId': profile}, mutate: true);
     expect(response['ok'], true, reason: jsonEncode(response));
     final value = response['value'] as Map;
+    final count = owner.liveSessionsFor(profile).length;
+    expect(
+      value['capacityWarning'],
+      count >= 8 ? contains('$count (порог 8)') : isNull,
+    );
     await featureTurns();
     return {
       'profileId': profile,
@@ -113,7 +118,7 @@ void main() {
     };
   }
 
-  test('router lists eight live and eight archived consoles and authorizes archived reads', () async {
+  test('router lists nine live and eight archived consoles and authorizes archived reads', () async {
     final previous = [for (var i = 0; i < 8; i++) await open()];
     final target = previous.first;
     final readTarget = {...target}..remove('leaseToken');
@@ -125,7 +130,7 @@ void main() {
     port.connected = false;
     port.events.add(ConsoleInvalidation(profile, clear: false));
     port.connected = true;
-    final live = [for (var i = 0; i < 8; i++) await open()];
+    final live = [for (var i = 0; i < 9; i++) await open()];
     final listed =
         (await call('list', {'profileId': profile}))['value']['sessions']
             as List;
@@ -134,15 +139,15 @@ void main() {
       ...previous.reversed.map((entry) => entry['sessionId']),
     ]);
     expect(
-      listed.take(8).map((entry) => entry['state']),
+      listed.take(live.length).map((entry) => entry['state']),
       everyElement('active'),
     );
     expect(
-      listed.skip(8).map((entry) => entry['state']),
+      listed.skip(live.length).map((entry) => entry['state']),
       everyElement('disconnected'),
     );
     expect(
-      listed.skip(8).map((entry) => entry['inputOwner']['kind']),
+      listed.skip(live.length).map((entry) => entry['inputOwner']['kind']),
       everyElement('free'),
     );
     final page = (await call('read', {

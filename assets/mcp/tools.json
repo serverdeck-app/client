@@ -11135,8 +11135,7 @@
                     "type": "array",
                     "items": {
                       "$ref": "#/$defs/Session"
-                    },
-                    "maxItems": 16
+                    }
                   },
                   "nextOperationSequence": {
                     "type": "integer",
@@ -11366,6 +11365,9 @@
                   "cancelledBeforeSend",
                   "outcomeUnknown"
                 ]
+              },
+              "capacityWarning": {
+                "type": "string"
               },
               "acceptedBytes": {
                 "type": "integer",

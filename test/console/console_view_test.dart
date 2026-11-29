@@ -49,6 +49,64 @@ void main() {
     await gate.drain();
   });
   testWidgets(
+    'capacity notice follows live consoles including pending shells',
+    (tester) async {
+      final caller = ConsoleCaller.ui(owner.actors.ui);
+      port.autoOpen = false;
+      await tester.runAsync(() async {
+        for (var i = 0; i < 7; i++) {
+          await owner.openConsole(caller, profile);
+        }
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ConsoleView(
+                owner: owner,
+                profileId: profile,
+                connectionRevision: 1,
+                serverLabel: 'Server',
+                username: 'root',
+              ),
+            ),
+          ),
+        ),
+      );
+      final notice = find.textContaining('порог 8');
+      expect(notice, findsNothing);
+      late ConsoleActionValue eighth;
+      await tester.runAsync(() async {
+        eighth =
+            (await owner.openConsole(caller, profile)).value!.console
+                as ConsoleActionValue;
+      });
+      await tester.pump();
+      expect(notice, findsOneWidget);
+      expect(
+        tester
+            .widget<DeckButton>(
+              find.widgetWithText(DeckButton, 'Новая консоль'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      await tester.runAsync(() async {
+        await owner.closeConsole(
+          caller,
+          profile,
+          eighth.sessionId,
+          generation: eighth.generation,
+          leaseToken: eighth.leaseToken,
+          confirmed: true,
+        );
+      });
+      await tester.pump();
+      expect(notice, findsNothing);
+    },
+  );
+  testWidgets(
     'selected session survives renderer detach and server navigation',
     (tester) async {
       late String second;

@@ -137,6 +137,25 @@ final class ConsoleOwner
   List<ConsoleSessionView> sessionsFor(String profileId) =>
       _viewsFor(profileId, _allSessions);
 
+  String? capacityWarning(String profileId) {
+    var profileCount = 0;
+    var total = 0;
+    for (final session in _sessions.values) {
+      if (session.binding?.isTransportClosed() == true ||
+          _channelFailure(session) != null)
+        continue;
+      total++;
+      if (session.profileId == profileId) profileCount++;
+    }
+    if (profileCount < _perProfileLimit && total < _globalLimit) return null;
+    return [
+      if (profileCount >= _perProfileLimit)
+        'В профиле открыто консолей: $profileCount (порог $_perProfileLimit).',
+      if (total >= _globalLimit)
+        'Всего открыто консолей: $total (порог $_globalLimit).',
+    ].join(' ');
+  }
+
   List<ConsoleSessionView> liveSessionsFor(String profileId) =>
       _viewsFor(profileId, _sessions.values);
 
@@ -240,11 +259,6 @@ final class ConsoleOwner
       for (final session in _sessions.values.toList()) {
         _retireIfChannelAborted(session);
       }
-      if (_sessions.length >= _globalLimit ||
-          _sessions.values.where((s) => s.profileId == profileId).length >=
-              _perProfileLimit) {
-        throw const OperationFailure(FailureCode.resourceExhausted);
-      }
       final settings = configuration();
       final shell = settings.profile(shellProfileId ?? settings.defaultId);
       if (shell == null)
@@ -278,6 +292,7 @@ final class ConsoleOwner
         sessionId: sessionId,
         generation: 1,
         state: 'opening',
+        capacityWarning: capacityWarning(profileId),
         leaseToken: lease.token,
         operationSequence: operationSequence ?? 0,
       );
@@ -484,9 +499,12 @@ final class ConsoleOwner
       ..freeze();
   }
 
+  String? _channelFailure(_ConsoleSession session) =>
+      session.channel?.failure ?? session.opening?.failure?.name;
+
   bool _retireIfChannelAborted(_ConsoleSession session) {
     if (_retireIfTransportClosed(session)) return true;
-    final failure = session.channel?.failure ?? session.opening?.failure?.name;
+    final failure = _channelFailure(session);
     if (failure != null) {
       _terminate(session, 'error', failure);
       return true;

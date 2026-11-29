@@ -466,7 +466,13 @@ void main() {
     final success = (consoleList['outputSchema']['oneOf'] as List).first;
     final sessions =
         success['properties']['value']['properties']['sessions'] as Map;
-    expect(sessions['maxItems'], 16);
+    expect(sessions.containsKey('maxItems'), false);
+    final openTool = original.singleWhere(
+      (tool) => tool['name'] == 'console.open',
+    );
+    final action =
+        openTool['outputSchema'][r'$defs']['Action']['properties'] as Map;
+    expect(action.remove('capacityWarning'), {'type': 'string'});
     sessions['maxItems'] = 4;
 
     final digest = SHA256Digest()

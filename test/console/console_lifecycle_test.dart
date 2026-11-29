@@ -502,13 +502,12 @@ void main() {
           await featureTurns();
         }
       }
-      expect(
-        (await owner.openConsole(ui, targets.last)).error?.code,
-        FailureCode.resourceExhausted,
-      );
+      expect(owner.capacityWarning(targets.last), contains('32 (порог 32)'));
+      expect((await owner.openConsole(ui, targets.last)).ok, true);
 
       port.events.add(ConsoleInvalidation(profile, clear: false));
       expect(owner.liveSessionsFor(profile), isEmpty);
+      expect(owner.capacityWarning(profile), isNull);
       expect(
         owner.historyFor(profile).map((s) => s.sessionId),
         originals.reversed.map((s) => s.sessionId),
@@ -520,13 +519,14 @@ void main() {
       }
       expect(owner.liveSessionsFor(profile), hasLength(8));
       expect(owner.historyFor(profile), hasLength(8));
-      expect(
-        (await owner.openConsole(ui, targets.last)).error?.code,
-        FailureCode.resourceExhausted,
-      );
+      expect(owner.capacityWarning(targets.last), contains('33 (порог 32)'));
 
       // A failed channel can be observable before its done callback runs.
       port.openings.last.channel.failure = 'networkError';
+      expect(
+        owner.capacityWarning(profile),
+        'Всего открыто консолей: 32 (порог 32).',
+      );
       expect((await owner.openConsole(ui, targets.last)).ok, true);
       expect(owner.historyFor(profile), hasLength(8));
       expect(
