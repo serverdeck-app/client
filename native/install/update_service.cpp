@@ -10,6 +10,7 @@
 
 namespace sd::updates {
 namespace {
+constexpr uint64_t kCheckIntervalSeconds = 3600;
 uint64_t Now() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
     std::chrono::system_clock::now().time_since_epoch()).count());
@@ -479,8 +480,8 @@ void UpdateService::Defer() {
   if (busy_) throw Failure("BUSY");
   const auto now = clock_(); Timestamp(now);
   auto preferences = snapshot_.preferences;
-  const auto scheduled = preferences.lastAttempt ? *preferences.lastAttempt + 86400 : 0;
-  preferences.deferredUntil = scheduled > now ? scheduled : now + 86400;
+  const auto scheduled = preferences.lastAttempt ? *preferences.lastAttempt + kCheckIntervalSeconds : 0;
+  preferences.deferredUntil = scheduled > now ? scheduled : now + kCheckIntervalSeconds;
   store_.Save(preferences); snapshot_.preferences = preferences;
   snapshot_.state = "idle"; snapshot_.code.clear(); snapshot_.offer.reset();
 }

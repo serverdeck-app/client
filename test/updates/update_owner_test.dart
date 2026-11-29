@@ -96,7 +96,7 @@ class _Port implements UpdatePort {
 
   @override
   Future<void> defer() async {
-    deferred = clock.utc + 86400;
+    deferred = clock.utc + 3600;
     state = UpdateState.idle;
   }
 }
@@ -371,7 +371,7 @@ void main() {
     () async {
       for (final defer in [false, true]) {
         final clock = _Clock();
-        final port = _Port(clock, attempt: clock.utc - (defer ? 86401 : 86399));
+        final port = _Port(clock, attempt: clock.utc - (defer ? 3601 : 3599));
         if (defer) {
           port.state = UpdateState.available;
           port.offer = _offer;
@@ -469,24 +469,68 @@ void main() {
     },
   );
 
+  test('crossing a future attempt preserves the monotonic deadline', () async {
+    final clock = _Clock();
+    final port = _Port(clock, attempt: clock.utc + 1800);
+    final owner = _owner(port, clock);
+    await owner.start();
+    await clock.advance(const Duration(seconds: 3599));
+    await owner.refresh();
+    expect(port.checks, 0);
+    await clock.advance(const Duration(seconds: 1));
+    expect(port.checks, 1);
+    await owner.dispose();
+  });
+
+  test('a new check can reuse the old future UTC second', () async {
+    final clock = _Clock();
+    final port = _Port(clock, attempt: clock.utc + 3600);
+    final owner = _owner(port, clock);
+    await owner.start();
+    await clock.advance(const Duration(hours: 1));
+    expect(port.checks, 1);
+    port.state = UpdateState.current;
+    await owner.refresh();
+    await clock.advance(const Duration(seconds: 3599));
+    expect(port.checks, 1);
+    await clock.advance(const Duration(seconds: 1));
+    expect(port.checks, 2);
+    await owner.dispose();
+  });
+
+  test('rollback respects a deferral saved by the daily schedule', () async {
+    final clock = _Clock();
+    final attempt = clock.utc + 7200;
+    final port = _Port(clock, attempt: attempt)..deferred = attempt + 86400;
+    final owner = _owner(port, clock);
+    await owner.start();
+    await clock.advance(const Duration(hours: 1));
+    expect(port.checks, 0);
+    await clock.advance(const Duration(hours: 25) - const Duration(seconds: 1));
+    expect(port.checks, 0);
+    await clock.advance(const Duration(seconds: 1));
+    expect(port.checks, 1);
+    await owner.dispose();
+  });
+
   test(
-    'persisted daily attempt and rollback use one bounded monotonic wait',
+    'persisted hourly attempt and rollback use one bounded monotonic wait',
     () async {
       final clock = _Clock();
-      final port = _Port(clock, attempt: clock.utc - 3600);
+      final port = _Port(clock, attempt: clock.utc - 60);
       final owner = _owner(port, clock);
       await owner.start();
-      await clock.advance(const Duration(hours: 22));
+      await clock.advance(const Duration(minutes: 58));
       expect(port.checks, 0);
-      await clock.advance(const Duration(hours: 1));
+      await clock.advance(const Duration(minutes: 1));
       expect(port.checks, 1);
       port.state = UpdateState.current;
       port.attempt = clock.utc + 1000000;
       await owner.refresh();
-      await clock.advance(const Duration(hours: 23), moveUtc: false);
+      await clock.advance(const Duration(minutes: 59), moveUtc: false);
       expect(port.checks, 1);
       await owner.refresh(); // Polling cannot restart the rollback timer.
-      await clock.advance(const Duration(hours: 1), moveUtc: false);
+      await clock.advance(const Duration(minutes: 1), moveUtc: false);
       expect(port.checks, 2);
       expect(port.downloads, 0);
       await owner.dispose();

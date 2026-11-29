@@ -168,7 +168,7 @@ class _UpdateViewState extends State<UpdateView> {
             SwitchListTile(
               title: const Text('Проверять обновления автоматически'),
               subtitle: const Text(
-                'Раз в 24 часа. Скачивание начинается только после вашего подтверждения.',
+                'Раз в час. Скачивание начинается только после вашего подтверждения.',
               ),
               value: snapshot.enabled,
               onChanged: _pending

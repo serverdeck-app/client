@@ -211,6 +211,7 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
   Future<void> _commands = Future<void>.value();
   int _generation = 0;
   int _readSequence = 0;
+  static const _checkInterval = Duration(hours: 1);
   int? _futureAttempt;
   Duration? _rollbackAnchor;
   void Function()? _cancelTimer;
@@ -265,21 +266,27 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
 
   Duration _automaticDelay() {
     final utc = _utc(), attempt = _snapshot.lastAttempt;
-    if (attempt != null && attempt > utc) {
+    var due = utc;
+    if (attempt != null && (attempt > utc || attempt == _futureAttempt)) {
       if (_futureAttempt != attempt) {
         _futureAttempt = attempt;
         _rollbackAnchor = _now;
       }
-      final remaining = const Duration(hours: 24) - (_now - _rollbackAnchor!);
-      return remaining.isNegative ? Duration.zero : remaining;
+      final remaining = _checkInterval - (_now - _rollbackAnchor!);
+      if (remaining > Duration.zero) return remaining;
+    } else {
+      _futureAttempt = null;
+      _rollbackAnchor = null;
+      if (attempt != null) due = attempt + _checkInterval.inSeconds;
     }
-    _futureAttempt = null;
-    _rollbackAnchor = null;
-    var due = attempt == null ? utc : attempt + 86400;
     final deferred = _snapshot.deferredUntil;
     if (deferred != null && deferred > due) due = deferred;
     final remaining = due > utc ? due - utc : 0;
-    return Duration(seconds: remaining > 86400 ? 86400 : remaining);
+    return Duration(
+      seconds: remaining > _checkInterval.inSeconds
+          ? _checkInterval.inSeconds
+          : remaining,
+    );
   }
 
   void _arm() {
@@ -340,6 +347,8 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
     }
     _backgroundCheck = automatic;
     final accepted = await port.check();
+    _futureAttempt = null;
+    _rollbackAnchor = null;
     _acknowledge(
       _operation(
         accepted ? UpdateState.checking : UpdateState.failed,
@@ -403,14 +412,16 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
     if (_snapshot.state != UpdateState.available) return;
     await port.defer();
     final now = _utc();
-    final scheduled = (_snapshot.lastAttempt ?? 0) + 86400;
+    final scheduled = (_snapshot.lastAttempt ?? 0) + _checkInterval.inSeconds;
     _acknowledge(
       UpdateSnapshot(
         currentVersion: _snapshot.currentVersion,
         enabled: _snapshot.enabled,
         lastAttempt: _snapshot.lastAttempt,
         lastSuccess: _snapshot.lastSuccess,
-        deferredUntil: scheduled > now ? scheduled : now + 86400,
+        deferredUntil: scheduled > now
+            ? scheduled
+            : now + _checkInterval.inSeconds,
         preparedVersion: _snapshot.preparedVersion,
         preparedCode: _snapshot.preparedCode,
       ),

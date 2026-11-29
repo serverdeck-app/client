@@ -165,7 +165,7 @@ int main() {
       Require(!result.preferences.enabled && result.preferences.lastAttempt == now && result.preferences.lastSuccess == now, "manual changes enabled/timestamps");
       Require(result.offer->published == 99900 && result.offer->setupSize == 12 && result.offer->platform == "windows-x64" &&
         result.offer->bootstrapAbi == 1 && result.offer->storeFormat == 2 && !result.total && result.bytes == 0, "signed offer fields");
-      service.Defer(); Require(service.Read().state == "idle" && service.Read().preferences.deferredUntil == 186400, "defer");
+      service.Defer(); Require(service.Read().state == "idle" && service.Read().preferences.deferredUntil == 103600, "defer");
       // Manual checks bypass both lastAttempt and deferral without changing enabled.
       Require(service.Check(), "manual deferral refused"); service.Drain();
       source.bytes = signer.Catalog("", 0); Require(service.Check(), "empty request"); service.Drain();
