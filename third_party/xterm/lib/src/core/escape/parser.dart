@@ -31,6 +31,7 @@ class EscapeParser {
   void reset() {
     _queue.reset();
     _csi.params.clear();
+    _csi.subparams.clear();
     _osc.clear();
   }
 
@@ -216,6 +217,9 @@ class EscapeParser {
   bool _escHandleCSI() {
     final consumed = _consumeCsi();
     if (!consumed) return false;
+    if (_csi.subparams.isNotEmpty && _csi.finalByte != 'm'.codeUnitAt(0)) {
+      return true;
+    }
 
     final csiHandler = _csiHandlers[_csi.finalByte];
 
@@ -240,10 +244,11 @@ class EscapeParser {
     }
 
     _csi.params.clear();
+    _csi.subparams.clear();
 
     // test whether the csi is a `CSI ? Ps ...` or `CSI Ps ...`
     final prefix = _queue.peek();
-    if (prefix >= Ascii.colon && prefix <= Ascii.questionMark) {
+    if (prefix >= Ascii.lessThan && prefix <= Ascii.questionMark) {
       _csi.prefix = prefix;
       _queue.consume();
     } else {
@@ -254,6 +259,7 @@ class EscapeParser {
     var hasParam = false;
     var digits = 0;
     var separators = 0;
+    List<int>? group;
     while (true) {
       // The sequence isn't completed, just ignore it.
       if (_queue.isEmpty) {
@@ -262,9 +268,18 @@ class EscapeParser {
 
       final char = _queue.consume();
 
-      if (char == Ascii.semicolon) {
+      if (char == Ascii.semicolon || char == Ascii.colon) {
         if (++separators >= 32) throw const TerminalLimitException();
-        _csi.params.add(param);
+        if (group == null) {
+          _csi.params.add(param);
+        } else {
+          group.add(hasParam ? param : -1);
+        }
+        if (char == Ascii.colon) {
+          group ??= _csi.subparams[_csi.params.length - 1] = <int>[];
+        } else {
+          group = null;
+        }
         param = 0;
         digits = 0;
         hasParam = false;
@@ -285,7 +300,9 @@ class EscapeParser {
       }
 
       if (char >= Ascii.atSign && char <= Ascii.tilde) {
-        if (hasParam) {
+        if (group != null) {
+          group.add(hasParam ? param : -1);
+        } else if (hasParam) {
           _csi.params.add(param);
         }
 
@@ -435,6 +452,27 @@ class EscapeParser {
   /// `ESC [ [ Ps ] m` Select Graphic Rendition (SGR)
   ///
   /// https://terminalguide.namepad.de/seq/csi_sm/
+  void _sgrColorGroup(int param, List<int> group) {
+    if (param != 38 && param != 48) return;
+    if (group.any((value) => value > 255)) return;
+    switch (group) {
+      case [5, final index] when index >= 0:
+        if (param == 38) {
+          handler.setForegroundColor256(index);
+        } else {
+          handler.setBackgroundColor256(index);
+        }
+      case [2, final r, final g, final b] ||
+              [2, -1 || 0, final r, final g, final b]
+          when r >= 0 && g >= 0 && b >= 0:
+        if (param == 38) {
+          handler.setForegroundColorRgb(r, g, b);
+        } else {
+          handler.setBackgroundColorRgb(r, g, b);
+        }
+    }
+  }
+
   void _csiHandleSgr() {
     final params = _csi.params;
 
@@ -446,6 +484,11 @@ class EscapeParser {
     // ignore: dead_code
     for (var i = 0; i < _csi.params.length; i++) {
       final param = params[i];
+      final group = _csi.subparams[i];
+      if (group != null) {
+        _sgrColorGroup(param, group);
+        continue;
+      }
       switch (param) {
         case 0:
           handler.resetCursorStyle();
@@ -1157,6 +1200,7 @@ class _Csi {
   int? prefix;
 
   List<int> params;
+  final subparams = <int, List<int>>{};
 
   int finalByte;
   // final List<int> intermediates;
