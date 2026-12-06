@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -56,32 +57,49 @@ final class MemorySocket extends Fake implements SSHSocket {
   }
 }
 
-final class SyntheticNativeSocket extends Fake implements Socket {
-  final confirmed = Completer<void>();
-  int closes = 0, destroys = 0, flushes = 0;
-  List<int>? sent;
-  bool failDone = false;
+final class SyntheticNativeSocket extends Fake implements RawSocket {
+  final confirmed = Completer<RawSocket>();
+  final events = StreamController<RawSocketEvent>();
+  final sent = <int>[];
+  Uint8List? incoming;
+  int closes = 0, writeLimit = 1024;
+  bool failClose = false;
   @override
-  Future<void> get done {
-    if (failDone) throw StateError('SYNTHETIC_DONE_GETTER');
+  bool readEventsEnabled = true;
+  @override
+  bool writeEventsEnabled = true;
+  @override
+  StreamSubscription<RawSocketEvent> listen(
+    void Function(RawSocketEvent)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => events.stream.listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+  @override
+  Future<RawSocket> close() {
+    closes++;
+    if (failClose) throw StateError('SYNTHETIC_CLOSE');
     return confirmed.future;
   }
 
   @override
-  Future<Socket> close() {
-    closes++;
-    return confirmed.future.then((_) => this);
+  int write(List<int> data, [int offset = 0, int? count]) {
+    final length = (count ?? data.length - offset).clamp(0, writeLimit);
+    sent.addAll(data.sublist(offset, offset + length));
+    return length;
   }
 
   @override
-  void destroy() => destroys++;
-  @override
-  Future<void> flush() async {
-    flushes++;
+  Uint8List? read([int? length]) {
+    final bytes = incoming;
+    incoming = null;
+    return bytes;
   }
-
-  @override
-  void add(List<int> bytes) => sent = bytes;
 }
 
 void main() {
@@ -108,19 +126,24 @@ void main() {
       expect(socket.closes, 2);
     },
   );
-  test('native errored close plus throwing done getter is uncertain until retry obtains confirmation', () async {
-    final socket = SyntheticNativeSocket()..failDone = true;
+  test('native failed descriptor close stays uncertain and retries the same handle', () async {
+    final socket = SyntheticNativeSocket()..failClose = true;
     final native = NativeSshSocket(socket);
-    final failed = expectLater(
+    await expectLater(
       native.close(),
       throwsA(failure(FailureCode.cleanupRequired)),
     );
-    socket.confirmed.completeError(StateError('SYNTHETIC_RESET'));
-    await failed;
     expect(socket.closes, 1);
-    socket.failDone = false;
+    var done = false;
+    unawaited(native.done.then((_) => done = true));
+    await turn();
+    expect(done, isFalse);
+    socket.failClose = false;
+    socket.confirmed.complete(socket);
     await native.close();
+    await native.done;
     expect(socket.closes, 2);
+    await socket.events.close();
   });
   test(
     'factory begins synchronously and resource is transferred exactly once',
@@ -372,21 +395,61 @@ void main() {
       await Future.wait([first, second]);
     },
   );
-  test('native socket component forwards only to synthetic Socket and confirms errored done as closed', () async {
-    final socket = SyntheticNativeSocket(),
-        adapter = NativeSshSocket(SyntheticNativeSocket());
-    expect(adapter.stream, same(adapter.socket));
-    expect(adapter.sink, same(adapter.socket));
+  test(
+    'native close aborts blocked flush but waits for descriptor acknowledgment',
+    () async {
+      final socket = SyntheticNativeSocket()..writeLimit = 1;
+      final native = NativeSshSocket(socket);
+      native.sink.add([1, 2, 3]);
+      final flush = expectLater(native.flush(), throwsA(isA<WorkCancelled>()));
+      var done = false;
+      unawaited(native.done.then((_) => done = true));
+      final closing = native.close();
+      final concurrent = native.close();
+      expect(concurrent, same(closing));
+      await flush;
+      await turn();
+      expect(done, isFalse);
+      expect(socket.sent, [1]);
+      socket.events.add(RawSocketEvent.write);
+      await turn();
+      expect(socket.sent, [1]);
+      socket.confirmed.complete(socket);
+      await closing;
+      await native.done;
+      expect(done, isTrue);
+      expect(socket.closes, 1);
+      native.destroy();
+      expect(socket.closes, 1);
+      await socket.events.close();
+    },
+  );
+  test('native partial writes retain bytes and wait for the final Windows write event', () async {
+    final socket = SyntheticNativeSocket()..writeLimit = 1;
     final native = NativeSshSocket(socket);
-    native.sink.add([1, 2, 3]);
-    await native.flush();
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    native.sink.add(bytes);
+    bytes.fillRange(0, bytes.length, 0);
+    var flushed = false;
+    final flushing = native.flush().then((_) => flushed = true);
+    for (var i = 0; i < 2; i++) {
+      socket.events.add(RawSocketEvent.write);
+      await turn();
+      expect(flushed, isFalse);
+    }
     expect(socket.sent, [1, 2, 3]);
-    expect(socket.flushes, 1);
-    final closing = native.close();
-    socket.confirmed.completeError(StateError('SYNTHETIC_RESET'));
-    await closing;
-    expect(socket.closes, 1);
-    native.destroy();
-    expect(socket.destroys, 1);
+    socket.events.add(RawSocketEvent.write);
+    await flushing;
+    expect(flushed, isTrue);
+    final received = <Uint8List>[];
+    final subscription = native.stream.listen(received.add);
+    socket.incoming = Uint8List.fromList([4, 5]);
+    socket.events.add(RawSocketEvent.read);
+    await turn();
+    expect(received.single, [4, 5]);
+    await subscription.cancel();
+    socket.confirmed.complete(socket);
+    await native.close();
+    await socket.events.close();
   });
 }

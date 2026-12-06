@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -138,55 +139,175 @@ final class OwnedSshDial {
 }
 
 Future<SshDialTask> beginNativeSshDial(String host, int port) async =>
-    _NativeDialTask(await Socket.startConnect(host, port));
+    _NativeDialTask(await RawSocket.startConnect(host, port));
 
 final class _NativeDialTask implements SshDialTask {
   _NativeDialTask(this.task) {
     socket = task.socket.then<SSHSocket>((value) => NativeSshSocket(value));
     socket.ignore();
   }
-  final ConnectionTask<Socket> task;
+  final ConnectionTask<RawSocket> task;
   @override
   late final Future<SSHSocket> socket;
   @override
   void cancel() => task.cancel();
 }
 
-/// Thin native component. Tests inject fake DialTask/SSHSocket, never connect.
-/// Public to allow a synthetic Socket unit to verify stream/sink/close semantics.
+/// Owns the descriptor independently of IOSink flush/consumer completion.
+/// RawSocket.close acknowledges physical closure even after a blocked write.
 final class NativeSshSocket implements SSHSocket {
-  NativeSshSocket(this.socket);
-  final Socket socket;
+  NativeSshSocket(this.socket) {
+    _input = StreamController<Uint8List>(
+      onListen: () => socket.readEventsEnabled = true,
+      onPause: () => socket.readEventsEnabled = false,
+      onResume: () => socket.readEventsEnabled = true,
+      onCancel: () {
+        socket.readEventsEnabled = false;
+      },
+    );
+    _sink = _NativeSshSink(this);
+    _done.future.ignore();
+    socket.readEventsEnabled = false;
+    socket.writeEventsEnabled = false;
+    socket.listen(
+      _event,
+      onError: (Object error, StackTrace stack) {
+        if (!_input.isClosed) _input.addError(error, stack);
+        destroy();
+      },
+      onDone: () {
+        destroy();
+      },
+    );
+  }
+  final RawSocket socket;
+  late final StreamController<Uint8List> _input;
+  late final _NativeSshSink _sink;
+  final _done = Completer<void>();
+  final _writes = Queue<Uint8List>();
+  final _flushes = <Completer<void>>[];
+  Future<void>? _closing;
+  int _offset = 0;
+  bool _stopped = false, _awaitingWrite = false;
+
   @override
-  Stream<Uint8List> get stream => socket;
+  Stream<Uint8List> get stream => _input.stream;
   @override
-  StreamSink<List<int>> get sink => socket;
+  StreamSink<List<int>> get sink => _sink;
   @override
-  Future<void> get done => socket.done;
-  @override
-  Future<void> flush() => socket.flush();
-  @override
-  Future<void> close() async {
+  Future<void> get done => _done.future;
+
+  void _event(RawSocketEvent event) {
+    if (_stopped) return;
     try {
-      try {
-        await socket.close();
-      } catch (_) {
-        // A returned, completed consumer Future can confirm close on reset.
-        // A throwing getter provides no such acknowledgment and must propagate.
-        final done = socket.done;
-        try {
-          await done;
-        } catch (_) {}
+      if (event == RawSocketEvent.read) {
+        final bytes = socket.read();
+        if (bytes != null && !_input.isClosed) _input.add(bytes);
+      } else if (event == RawSocketEvent.write) {
+        // Windows writes can consume the whole buffer before the OS completes
+        // them. Only the next write event acknowledges that pending write.
+        _awaitingWrite = false;
+        if (_writes.isNotEmpty && _offset == _writes.first.length) {
+          _writes.removeFirst();
+          _offset = 0;
+        }
+        _pump();
+      } else if (event == RawSocketEvent.readClosed) {
+        socket.readEventsEnabled = false;
+        if (!_input.isClosed) _input.close().ignore();
+      } else if (event == RawSocketEvent.closed) {
+        destroy();
       }
+    } catch (error, stack) {
+      if (!_input.isClosed) _input.addError(error, stack);
+      destroy();
+    }
+  }
+
+  void _add(List<int> bytes) {
+    if (_stopped) throw const WorkCancelled();
+    if (bytes.isEmpty) return;
+    _writes.add(Uint8List.fromList(bytes));
+    _pump();
+  }
+
+  void _pump() {
+    if (_stopped || _awaitingWrite) return;
+    if (_writes.isEmpty) {
+      for (final waiter in _flushes) {
+        waiter.complete();
+      }
+      _flushes.clear();
+      return;
+    }
+    final bytes = _writes.first;
+    final written = socket.write(bytes, _offset, bytes.length - _offset);
+    _offset += written;
+    // Keep the entire backing store until the next write event or confirmed close.
+    _awaitingWrite = true;
+    socket.writeEventsEnabled = true;
+  }
+
+  @override
+  Future<void> flush() {
+    if (_stopped) return Future.error(const WorkCancelled());
+    if (_writes.isEmpty && !_awaitingWrite) return Future<void>.value();
+    final waiter = Completer<void>();
+    _flushes.add(waiter);
+    return waiter.future;
+  }
+
+  @override
+  Future<void> close() {
+    if (_done.isCompleted) return _done.future;
+    if (!_stopped) {
+      _stopped = true;
+      for (final waiter in _flushes) {
+        waiter.completeError(const WorkCancelled());
+      }
+      _flushes.clear();
+    }
+    return _closing ??= _close();
+  }
+
+  Future<void> _close() async {
+    try {
+      await Future<RawSocket>.sync(socket.close);
+      _writes.clear();
+      if (!_input.isClosed) _input.close().ignore();
+      _done.complete();
     } catch (_) {
       throw const OperationFailure(
         FailureCode.cleanupRequired,
         retryable: true,
         reason: FailureReason.connectionCleanup,
       );
+    } finally {
+      _closing = null;
     }
   }
 
   @override
-  void destroy() => socket.destroy();
+  void destroy() => close().ignore();
+}
+
+final class _NativeSshSink implements StreamSink<List<int>> {
+  _NativeSshSink(this.owner);
+  final NativeSshSocket owner;
+  @override
+  void add(List<int> data) => owner._add(data);
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) => owner.destroy();
+  @override
+  Future<void> addStream(Stream<List<int>> stream) async {
+    await for (final bytes in stream) {
+      add(bytes);
+      await owner.flush();
+    }
+  }
+
+  @override
+  Future<void> close() => owner.close();
+  @override
+  Future<void> get done => owner.done;
 }
