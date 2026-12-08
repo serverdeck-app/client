@@ -8,7 +8,7 @@ permissions:
 jobs:
   unit:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Flutter SDK
@@ -53,6 +53,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Native FFI adapter units failed' }
           python -m unittest discover -s tools/tests -p test_pq_catalog.py
           if ($LASTEXITCODE) { throw 'PQ publisher adapter units failed' }
+          flutter build windows --debug
+          if ($LASTEXITCODE) { throw 'Flutter native codec preparation failed' }
           cmake -S native -B build/native-unit -A x64 -DSERVERDECK_BUILD_TESTS=ON -DSERVERDECK_BUILD_HISTORICAL_INTEGRATION=OFF
           if ($LASTEXITCODE) { throw 'Native unit configure failed' }
           cmake --build build/native-unit --config Release

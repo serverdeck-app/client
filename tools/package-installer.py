@@ -129,6 +129,7 @@ def canonical_policy(data, current_store_format, publishable=False, *, pq=False)
 @contextmanager
 def _resource_view(binary, name, resource_type=10):
     """Map resources as data only; the returned pointer lives within this context."""
+    binary = Path(binary)
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.LoadLibraryExW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
     kernel.LoadLibraryExW.restype = ctypes.c_void_p

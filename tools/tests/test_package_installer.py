@@ -189,7 +189,8 @@ class InstallerPackageTest(unittest.TestCase):
         kernel.FreeLibrary = Function(lambda module: calls.append(('free', module)) or 1)
         with mock.patch.object(ctypes, 'WinDLL', return_value=kernel, create=True):
             self.assertEqual(self.module.resource_bytes(self.app, 1, 24), b'manifest')
-        self.assertEqual(calls, [('map', 0x60), ('free', 1)])
+            self.assertEqual(self.module.resource_bytes(str(self.app), 1, 24), b'manifest')
+        self.assertEqual(calls, [('map', 0x60), ('free', 1)] * 2)
 
 
 if __name__ == '__main__':
