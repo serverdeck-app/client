@@ -458,9 +458,18 @@ int main() {
       Require(recovering.PrepareStartup().version == version && registry.startup == other && !files.Exists(L"journal.v1"),
         "recovery committed after a competing startup change");
     }
-    {
-      const auto scenario = root / L"native-shortcut-adapter"; sd::SecureDirectory(scenario);
-      const Paths paths{scenario / L"install", scenario / L"data", scenario / L"programs", sd::UserSid()};
+    for (const bool shortAlias : {false, true}) {
+      const auto scenario = root / (shortAlias ? L"native-shortcut-adapter-alias" : L"native-shortcut-adapter");
+      sd::SecureDirectory(scenario);
+      auto adapterRoot = scenario;
+      if (shortAlias) {
+        std::array<wchar_t, 32768> alias{};
+        const auto count = GetShortPathNameW(scenario.c_str(), alias.data(), static_cast<DWORD>(alias.size()));
+        Require(count && count < alias.size(), "cannot obtain synthetic native shortcut path spelling");
+        adapterRoot = std::filesystem::path(alias.data());
+      }
+      std::cout << "native-shortcut-adapter " << (shortAlias ? "short-alias" : "original-path") << '\n';
+      const Paths paths{adapterRoot / L"install", adapterRoot / L"data", adapterRoot / L"programs", sd::UserSid()};
       sd::SecureDirectory(paths.data);
       // Only the shortcut adapter uses OS APIs here. Registry is fake and all
       // paths/target bytes are synthetic; no Explorer or application is launched.
@@ -471,6 +480,13 @@ int main() {
       Require(registration.Matches(*executor.Current()), "native shortcut codec mismatch");
       Require(std::filesystem::exists(paths.programs / L"ServerDeck.lnk"), "native shortcut missing");
       Require(executor.Apply(old, true) == InstallResult::repaired, "native shortcut idempotency");
+      files.Remove(L"recovery/ServerDeckSetup.exe");
+      Require(executor.Apply(old, true) == InstallResult::repaired && registration.Matches(*executor.Current()) &&
+        files.Exists(L"recovery/ServerDeckSetup.exe"), "owned shortcut blocked missing recovery image refresh");
+      files.Remove(L"recovery/ServerDeckSetup.exe"); files.Remove(L"recovery/recovery.v1");
+      Require(std::filesystem::remove(paths.install / L"recovery"), "synthetic recovery directory was not empty");
+      Require(executor.Apply(old, true) == InstallResult::repaired && registration.Matches(*executor.Current()) &&
+        files.Exists(L"recovery/ServerDeckSetup.exe"), "owned shortcut blocked missing recovery ancestor refresh");
       registration.Remove(); registration.RemoveRecoveryLink();
       Require(!std::filesystem::exists(paths.programs / L"ServerDeck.lnk"), "native shortcut removal");
     }

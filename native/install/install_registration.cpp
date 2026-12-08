@@ -18,6 +18,29 @@ std::wstring Quote(const std::filesystem::path& path) { return L"\"" + path.wstr
 bool Equal(const std::wstring& a, const std::wstring& b) {
   return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
+std::wstring ShortcutTarget(const std::filesystem::path& path) {
+  // ShellLink expands existing 8.3 path components. Compare its raw target to
+  // the same long spelling, not to an alias returned by e.g. GetTempPathW.
+  // This only expands names: it does not resolve reparse points or environment.
+  RejectReparse(path);
+  auto prefix = path;
+  std::vector<std::filesystem::path> missing;
+  for (;;) {
+    std::array<wchar_t, 32768> expanded{};
+    const auto size = GetLongPathNameW(prefix.c_str(), expanded.data(), static_cast<DWORD>(expanded.size()));
+    if (size && size < expanded.size()) {
+      auto canonical = std::filesystem::path(std::wstring(expanded.data(), size));
+      for (auto part = missing.rbegin(); part != missing.rend(); ++part) canonical /= *part;
+      if (canonical.native().size() >= expanded.size()) Io();
+      return canonical.wstring();
+    }
+    const auto error = GetLastError();
+    if (size || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)) Io();
+    const auto parent = prefix.parent_path();
+    if (parent.empty() || parent == prefix) Io();
+    missing.push_back(prefix.filename()); prefix = parent;
+  }
+}
 struct Com {
   HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   Com() { if (FAILED(result)) Io(); }
@@ -49,7 +72,7 @@ bool LinkMatches(const std::filesystem::path& path, const std::filesystem::path&
   std::array<wchar_t, 32768> actual{}, args{};
   if (FAILED(link.value->GetPath(actual.data(), static_cast<int>(actual.size()), nullptr, SLGP_RAWPATH)) ||
       FAILED(link.value->GetArguments(args.data(), static_cast<int>(args.size())))) return false;
-  return Equal(actual.data(), target.wstring()) && std::wstring(args.data()) == arguments;
+  return Equal(actual.data(), ShortcutTarget(target)) && std::wstring(args.data()) == arguments;
 }
 void SaveLink(const std::filesystem::path& path, const std::filesystem::path& target, const wchar_t* arguments) {
   RejectReparse(path); RejectReparse(target);
@@ -61,7 +84,8 @@ void SaveLink(const std::filesystem::path& path, const std::filesystem::path& ta
   Com com; Pointer<IShellLinkW> link;
   if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link.value)))) Io();
   const auto working = target.parent_path().wstring();
-  if (FAILED(link.value->SetPath(target.c_str())) || FAILED(link.value->SetArguments(arguments)) ||
+  const auto canonicalTarget = ShortcutTarget(target);
+  if (FAILED(link.value->SetPath(canonicalTarget.c_str())) || FAILED(link.value->SetArguments(arguments)) ||
       FAILED(link.value->SetWorkingDirectory(working.c_str())) || FAILED(link.value->SetDescription(L"ServerDeck"))) Io();
   Pointer<IPersistFile> persist; if (FAILED(link.value->QueryInterface(IID_PPV_ARGS(&persist.value))) ||
       FAILED(persist.value->Save(path.c_str(), TRUE))) Io();
