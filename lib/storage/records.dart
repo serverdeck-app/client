@@ -33,6 +33,7 @@ class Profile {
   String authKind = 'password';
   String credentialId = '';
   bool syncAutoBlocked = false;
+  bool allowClassicalSsh = false;
   @Index()
   String endpointId = '';
   int createdAt = 0;

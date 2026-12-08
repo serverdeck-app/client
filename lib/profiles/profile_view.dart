@@ -306,6 +306,42 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     await controller.delete(p, confirmed: true);
   }
 
+  Future<void> _setClassical(ProfileView p) async {
+    if (_promptOpen) return;
+    final controller = widget.controller, navigation = _navigationGeneration;
+    final allow = !p.allowClassicalSsh;
+    _promptOpen = true;
+    try {
+      if (allow) {
+        final confirmed = await _confirm(
+          'Разрешить классический SSH?',
+          Text(
+            '${p.displayName} · ${p.username}@${p.host}:${p.port}\n'
+            'Сервер без гибридного обмена сможет использовать классический обмен ключами. '
+            'Записанный трафик может быть расшифрован будущим квантовым компьютером. '
+            'Проверка ключа сервера сохраняется. Разрешение действует только для этого '
+            'профиля на этом устройстве. Текущее подключение будет закрыто.',
+          ),
+          'Разрешить для этого профиля',
+        );
+        if (!confirmed) return;
+      }
+      if (!mounted ||
+          controller != widget.controller ||
+          navigation != _navigationGeneration ||
+          controller.selected != p.profileId)
+        return;
+      await controller.update(
+        p,
+        ProfilePatch(allowClassicalSsh: allow),
+        controller.newId(),
+      );
+    } finally {
+      _promptOpen = false;
+      if (mounted) _changed();
+    }
+  }
+
   Future<void> _trust(ProfileView p, TrustChallenge c) async {
     if (_promptOpen) return;
     _promptOpen = true;
@@ -449,6 +485,32 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
           value: p.authKind == AuthKind.password
               ? 'Пароль'
               : 'Приватный ключ SSH',
+        ),
+        DeckKeyValue(
+          label: 'Политика SSH',
+          value: p.allowClassicalSsh
+              ? 'Классический обмен разрешён'
+              : 'Гибридный обмен обязателен',
+        ),
+        if (c.negotiatedKex != null)
+          DeckKeyValue(
+            label: 'Согласованный обмен ключами',
+            value: c.negotiatedKex!,
+          ),
+        if (c.negotiatedKex != null &&
+            c.negotiatedKex != 'mlkem768x25519-sha256')
+          const DeckNotice(
+            title: 'Классический обмен ключами',
+            message: 'Это соединение не защищает конфиденциальность записанного трафика от будущего квантового компьютера.',
+            tone: DeckTone.warning,
+          ),
+        DeckButton(
+          onPressed: widget.controller.pending ? null : () => _setClassical(p),
+          child: Text(
+            p.allowClassicalSsh
+                ? 'Требовать гибридный SSH'
+                : 'Разрешить классический SSH…',
+          ),
         ),
         if (t.acceptedFingerprint != null)
           DeckKeyValue(label: 'Доверенный ключ', value: t.acceptedFingerprint!),

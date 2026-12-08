@@ -72,7 +72,7 @@ int main() {
   try {
     const Signer signer;
     const auto policyJson = PolicyJson(signer);
-    const auto policy = ParsePolicy(policyJson);
+    const auto policy = ParseLegacyPolicy(policyJson);
     Require(ParseVersion("1.10.0").parts[1] == 10, "version fields");
     Require(ParseVersion("1.2.2") < ParseVersion("1.2.10"), "numeric patch ordering");
     Require(ParseVersion("0.1.1").text == "0.1.1", "stable version text");
@@ -89,17 +89,17 @@ int main() {
       Reject([&] { HttpsHost(bad); });
     Require(!AllowedDownload(policy, "https://other.example.test/a"), "host allowlist");
     for (const auto& bad : {std::string("{}"), policyJson + "x", std::string(8193, ' '),
-        std::string("{\"schema\":1,\"schema\":1}")}) Reject([&] { ParsePolicy(bad); });
+        std::string("{\"schema\":1,\"schema\":1}")}) Reject([&] { ParseLegacyPolicy(bad); });
     auto policyObject = sd::mcp::Decode(policyJson);
     auto hosts = sd::mcp::Json::Array{sd::mcp::Json("assets.example.test"), sd::mcp::Json("assets.example.test")};
     auto changed = policyObject.object(); changed["downloadHosts"] = sd::mcp::Json(hosts);
-    Reject([&] { ParsePolicy(sd::mcp::Encode(sd::mcp::Json(changed))); });
+    Reject([&] { ParseLegacyPolicy(sd::mcp::Encode(sd::mcp::Json(changed))); });
     changed = policyObject.object(); changed["unknown"] = true;
-    Reject([&] { ParsePolicy(sd::mcp::Encode(sd::mcp::Json(changed))); });
+    Reject([&] { ParseLegacyPolicy(sd::mcp::Encode(sd::mcp::Json(changed))); });
     for (const auto* alias : {"0x7f.0.0.1", "0x7f.0.0.0x1", "0x7f000001", "0177.0.0.1"}) {
       changed = policyObject.object();
       changed["downloadHosts"] = sd::mcp::Json(sd::mcp::Json::Array{sd::mcp::Json(alias)});
-      Reject([&] { ParsePolicy(sd::mcp::Encode(sd::mcp::Json(changed))); });
+      Reject([&] { ParseLegacyPolicy(sd::mcp::Encode(sd::mcp::Json(changed))); });
     }
 
     const auto goodPayload = Payload(Record("0.2.1"));

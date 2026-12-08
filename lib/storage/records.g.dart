@@ -1376,69 +1376,74 @@ const ProfileSchema = CollectionSchema(
   name: r'Profile',
   id: 1266279811925214857,
   properties: {
-    r'authKind': PropertySchema(
+    r'allowClassicalSsh': PropertySchema(
       id: 0,
+      name: r'allowClassicalSsh',
+      type: IsarType.bool,
+    ),
+    r'authKind': PropertySchema(
+      id: 1,
       name: r'authKind',
       type: IsarType.string,
     ),
     r'connectionRevision': PropertySchema(
-      id: 1,
+      id: 2,
       name: r'connectionRevision',
       type: IsarType.long,
     ),
     r'createdAt': PropertySchema(
-      id: 2,
+      id: 3,
       name: r'createdAt',
       type: IsarType.long,
     ),
     r'credentialId': PropertySchema(
-      id: 3,
+      id: 4,
       name: r'credentialId',
       type: IsarType.string,
     ),
     r'displayName': PropertySchema(
-      id: 4,
+      id: 5,
       name: r'displayName',
       type: IsarType.string,
     ),
     r'endpointId': PropertySchema(
-      id: 5,
+      id: 6,
       name: r'endpointId',
       type: IsarType.string,
     ),
     r'normalizedHost': PropertySchema(
-      id: 6,
+      id: 7,
       name: r'normalizedHost',
       type: IsarType.string,
     ),
     r'originalHost': PropertySchema(
-      id: 7,
+      id: 8,
       name: r'originalHost',
       type: IsarType.string,
     ),
-    r'port': PropertySchema(id: 8, name: r'port', type: IsarType.long),
+    r'port': PropertySchema(id: 9, name: r'port', type: IsarType.long),
     r'profileId': PropertySchema(
-      id: 9,
+      id: 10,
       name: r'profileId',
       type: IsarType.string,
     ),
     r'profileRevision': PropertySchema(
-      id: 10,
+      id: 11,
       name: r'profileRevision',
       type: IsarType.long,
     ),
     r'syncAutoBlocked': PropertySchema(
-      id: 11,
+      id: 12,
       name: r'syncAutoBlocked',
       type: IsarType.bool,
     ),
     r'updatedAt': PropertySchema(
-      id: 12,
+      id: 13,
       name: r'updatedAt',
       type: IsarType.long,
     ),
     r'username': PropertySchema(
-      id: 13,
+      id: 14,
       name: r'username',
       type: IsarType.string,
     ),
@@ -1509,20 +1514,21 @@ void _profileSerialize(
   List<int> offsets,
   Map<Type, List<int>> allOffsets,
 ) {
-  writer.writeString(offsets[0], object.authKind);
-  writer.writeLong(offsets[1], object.connectionRevision);
-  writer.writeLong(offsets[2], object.createdAt);
-  writer.writeString(offsets[3], object.credentialId);
-  writer.writeString(offsets[4], object.displayName);
-  writer.writeString(offsets[5], object.endpointId);
-  writer.writeString(offsets[6], object.normalizedHost);
-  writer.writeString(offsets[7], object.originalHost);
-  writer.writeLong(offsets[8], object.port);
-  writer.writeString(offsets[9], object.profileId);
-  writer.writeLong(offsets[10], object.profileRevision);
-  writer.writeBool(offsets[11], object.syncAutoBlocked);
-  writer.writeLong(offsets[12], object.updatedAt);
-  writer.writeString(offsets[13], object.username);
+  writer.writeBool(offsets[0], object.allowClassicalSsh);
+  writer.writeString(offsets[1], object.authKind);
+  writer.writeLong(offsets[2], object.connectionRevision);
+  writer.writeLong(offsets[3], object.createdAt);
+  writer.writeString(offsets[4], object.credentialId);
+  writer.writeString(offsets[5], object.displayName);
+  writer.writeString(offsets[6], object.endpointId);
+  writer.writeString(offsets[7], object.normalizedHost);
+  writer.writeString(offsets[8], object.originalHost);
+  writer.writeLong(offsets[9], object.port);
+  writer.writeString(offsets[10], object.profileId);
+  writer.writeLong(offsets[11], object.profileRevision);
+  writer.writeBool(offsets[12], object.syncAutoBlocked);
+  writer.writeLong(offsets[13], object.updatedAt);
+  writer.writeString(offsets[14], object.username);
 }
 
 Profile _profileDeserialize(
@@ -1532,21 +1538,22 @@ Profile _profileDeserialize(
   Map<Type, List<int>> allOffsets,
 ) {
   final object = Profile();
-  object.authKind = reader.readString(offsets[0]);
-  object.connectionRevision = reader.readLong(offsets[1]);
-  object.createdAt = reader.readLong(offsets[2]);
-  object.credentialId = reader.readString(offsets[3]);
-  object.displayName = reader.readString(offsets[4]);
-  object.endpointId = reader.readString(offsets[5]);
+  object.allowClassicalSsh = reader.readBool(offsets[0]);
+  object.authKind = reader.readString(offsets[1]);
+  object.connectionRevision = reader.readLong(offsets[2]);
+  object.createdAt = reader.readLong(offsets[3]);
+  object.credentialId = reader.readString(offsets[4]);
+  object.displayName = reader.readString(offsets[5]);
+  object.endpointId = reader.readString(offsets[6]);
   object.id = id;
-  object.normalizedHost = reader.readString(offsets[6]);
-  object.originalHost = reader.readString(offsets[7]);
-  object.port = reader.readLong(offsets[8]);
-  object.profileId = reader.readString(offsets[9]);
-  object.profileRevision = reader.readLong(offsets[10]);
-  object.syncAutoBlocked = reader.readBool(offsets[11]);
-  object.updatedAt = reader.readLong(offsets[12]);
-  object.username = reader.readString(offsets[13]);
+  object.normalizedHost = reader.readString(offsets[7]);
+  object.originalHost = reader.readString(offsets[8]);
+  object.port = reader.readLong(offsets[9]);
+  object.profileId = reader.readString(offsets[10]);
+  object.profileRevision = reader.readLong(offsets[11]);
+  object.syncAutoBlocked = reader.readBool(offsets[12]);
+  object.updatedAt = reader.readLong(offsets[13]);
+  object.username = reader.readString(offsets[14]);
   return object;
 }
 
@@ -1558,13 +1565,13 @@ P _profileDeserializeProp<P>(
 ) {
   switch (propertyId) {
     case 0:
-      return (reader.readString(offset)) as P;
+      return (reader.readBool(offset)) as P;
     case 1:
-      return (reader.readLong(offset)) as P;
+      return (reader.readString(offset)) as P;
     case 2:
       return (reader.readLong(offset)) as P;
     case 3:
-      return (reader.readString(offset)) as P;
+      return (reader.readLong(offset)) as P;
     case 4:
       return (reader.readString(offset)) as P;
     case 5:
@@ -1574,16 +1581,18 @@ P _profileDeserializeProp<P>(
     case 7:
       return (reader.readString(offset)) as P;
     case 8:
-      return (reader.readLong(offset)) as P;
-    case 9:
       return (reader.readString(offset)) as P;
+    case 9:
+      return (reader.readLong(offset)) as P;
     case 10:
-      return (reader.readLong(offset)) as P;
+      return (reader.readString(offset)) as P;
     case 11:
-      return (reader.readBool(offset)) as P;
-    case 12:
       return (reader.readLong(offset)) as P;
+    case 12:
+      return (reader.readBool(offset)) as P;
     case 13:
+      return (reader.readLong(offset)) as P;
+    case 14:
       return (reader.readString(offset)) as P;
     default:
       throw IsarError('Unknown property with id $propertyId');
@@ -1847,6 +1856,15 @@ extension ProfileQueryWhere on QueryBuilder<Profile, Profile, QWhereClause> {
 
 extension ProfileQueryFilter
     on QueryBuilder<Profile, Profile, QFilterCondition> {
+  QueryBuilder<Profile, Profile, QAfterFilterCondition>
+  allowClassicalSshEqualTo(bool value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'allowClassicalSsh', value: value),
+      );
+    });
+  }
+
   QueryBuilder<Profile, Profile, QAfterFilterCondition> authKindEqualTo(
     String value, {
     bool caseSensitive = true,
@@ -3381,6 +3399,18 @@ extension ProfileQueryLinks
     on QueryBuilder<Profile, Profile, QFilterCondition> {}
 
 extension ProfileQuerySortBy on QueryBuilder<Profile, Profile, QSortBy> {
+  QueryBuilder<Profile, Profile, QAfterSortBy> sortByAllowClassicalSsh() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'allowClassicalSsh', Sort.asc);
+    });
+  }
+
+  QueryBuilder<Profile, Profile, QAfterSortBy> sortByAllowClassicalSshDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'allowClassicalSsh', Sort.desc);
+    });
+  }
+
   QueryBuilder<Profile, Profile, QAfterSortBy> sortByAuthKind() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'authKind', Sort.asc);
@@ -3552,6 +3582,18 @@ extension ProfileQuerySortBy on QueryBuilder<Profile, Profile, QSortBy> {
 
 extension ProfileQuerySortThenBy
     on QueryBuilder<Profile, Profile, QSortThenBy> {
+  QueryBuilder<Profile, Profile, QAfterSortBy> thenByAllowClassicalSsh() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'allowClassicalSsh', Sort.asc);
+    });
+  }
+
+  QueryBuilder<Profile, Profile, QAfterSortBy> thenByAllowClassicalSshDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'allowClassicalSsh', Sort.desc);
+    });
+  }
+
   QueryBuilder<Profile, Profile, QAfterSortBy> thenByAuthKind() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'authKind', Sort.asc);
@@ -3735,6 +3777,12 @@ extension ProfileQuerySortThenBy
 
 extension ProfileQueryWhereDistinct
     on QueryBuilder<Profile, Profile, QDistinct> {
+  QueryBuilder<Profile, Profile, QDistinct> distinctByAllowClassicalSsh() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'allowClassicalSsh');
+    });
+  }
+
   QueryBuilder<Profile, Profile, QDistinct> distinctByAuthKind({
     bool caseSensitive = true,
   }) {
@@ -3844,6 +3892,12 @@ extension ProfileQueryProperty
   QueryBuilder<Profile, int, QQueryOperations> idProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'id');
+    });
+  }
+
+  QueryBuilder<Profile, bool, QQueryOperations> allowClassicalSshProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'allowClassicalSsh');
     });
   }
 

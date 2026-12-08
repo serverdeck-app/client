@@ -55,6 +55,7 @@ final class WorkflowOperations extends Fake implements AppOperations {
     int port = 22,
     String user = 'root',
     AuthKind kind = AuthKind.password,
+    bool allowClassicalSsh = false,
   }) => ProfileView(
     profileId: profileId,
     revision: revision,
@@ -66,6 +67,7 @@ final class WorkflowOperations extends Fake implements AppOperations {
     authKind: kind,
     hasCredential: true,
     endpointId: 'synthetic-endpoint',
+    allowClassicalSsh: allowClassicalSsh,
   );
   @override
   Future<OperationResult<ProfilesPage>> listProfiles(
@@ -151,6 +153,7 @@ final class WorkflowOperations extends Fake implements AppOperations {
       port: patch.port ?? previous.port,
       user: patch.username ?? previous.username,
       revision: previous.revision + 1,
+      allowClassicalSsh: patch.allowClassicalSsh ?? previous.allowClassicalSsh,
     );
     return ok(MutationValue(entityId: id, revision: profile!.revision));
   }
@@ -477,6 +480,46 @@ Future<void> finish(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'classical SSH exception requires affirmative local confirmation and can be revoked',
+    (tester) async {
+      final ops = WorkflowOperations();
+      ops.profile = ops.make();
+      final c = await mount(tester, ops);
+      await tester.tap(find.text('Synthetic server'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Настройки'));
+      await tester.pumpAndSettle();
+      final allow = find.text('Разрешить классический SSH…');
+      await tester.ensureVisible(allow);
+      await tester.tap(allow);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Записанный трафик может быть расшифрован'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(ops.updates, 0);
+      expect(ops.profile!.allowClassicalSsh, isFalse);
+      await tester.ensureVisible(allow);
+      await tester.tap(allow);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Разрешить для этого профиля'));
+      await tester.pumpAndSettle();
+      expect(ops.updates, 1);
+      expect(c.details!.profile.allowClassicalSsh, isTrue);
+      final revoke = find.text('Требовать гибридный SSH');
+      await tester.ensureVisible(revoke);
+      await tester.tap(revoke);
+      await tester.pumpAndSettle();
+      expect(ops.updates, 2);
+      expect(ops.profile!.allowClassicalSsh, isFalse);
+      expect(find.byType(Dialog), findsNothing);
+      await finish(tester);
+    },
+  );
+
   for (final waiting in [true, false]) {
     testWidgets('retry status exposes exact stop action waiting=$waiting', (
       tester,
@@ -880,6 +923,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(ops.readsAfterSave, 2);
       expect(ops.connects, 0);
+      await tester.ensureVisible(find.byTooltip('Снять выбор сервера'));
       await tester.tap(find.byTooltip('Снять выбор сервера'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Secondary server'));
@@ -923,6 +967,7 @@ void main() {
         expect(c.pending, isTrue);
         expect(ops.connects, 1);
         expect(find.byType(Dialog), findsNothing);
+        await tester.ensureVisible(find.byTooltip('Снять выбор сервера'));
         await tester.tap(find.byTooltip('Снять выбор сервера'));
         await tester.pumpAndSettle();
         expect(find.byType(Dialog), findsNothing);
@@ -978,6 +1023,7 @@ void main() {
       await tester.tap(find.text('Сохранить'));
       await tester.pumpAndSettle();
       expect(ops.detailReply, isNotNull);
+      await tester.ensureVisible(find.byTooltip('Снять выбор сервера'));
       await tester.tap(find.byTooltip('Снять выбор сервера'));
       await tester.pumpAndSettle();
       expect(ops.cancels, 1);
@@ -1032,6 +1078,7 @@ void main() {
       expect(ops.pin, 'SHA256:first-public');
       expect(find.byType(Dialog), findsNothing);
       expect(find.byTooltip('Подключён'), findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('Снять выбор сервера'));
       await tester.tap(find.byTooltip('Снять выбор сервера'));
       await tester.pumpAndSettle();
       expect(find.byType(Dialog), findsNothing);
@@ -1095,6 +1142,7 @@ void main() {
           expect(ops.retentions, kind == TrustKind.retain ? 1 : 0);
           expect(ops.connects, 1);
           expect(find.text('Подтверждаемый отпечаток'), findsNothing);
+          await tester.ensureVisible(find.byTooltip('Снять выбор сервера'));
           await tester.tap(find.byTooltip('Снять выбор сервера'));
           await tester.pumpAndSettle();
           expect(ops.cancels, 0);

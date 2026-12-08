@@ -78,3 +78,9 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# Source-pinned internal crypto, packaged beside the verified runtime.
+set(SERVERDECK_SIGNATURE_RUNTIME "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+add_subdirectory("../../native/crypto" "${CMAKE_CURRENT_BINARY_DIR}/crypto")
+
+target_link_libraries(${BINARY_NAME} PRIVATE serverdeck_pq_signature)

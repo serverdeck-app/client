@@ -17,12 +17,12 @@ std::optional<sd::updates::Policy> ReadUpdatePolicy(const std::filesystem::path&
     LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
   if (!module) throw sd::updates::Failure("INVALID_ARTIFACT");
   try {
-    const auto resource = FindResourceW(module, L"SERVERDECK_TRUST_V1", RT_RCDATA);
+    const auto resource = FindResourceW(module, L"SERVERDECK_PQ_TRUST_V1", RT_RCDATA);
     std::optional<sd::updates::Policy> policy;
     if (resource) {
       const auto size = SizeofResource(module, resource); const auto loaded = LoadResource(module, resource);
       const auto* bytes = static_cast<const char*>(LockResource(loaded));
-      if (!bytes || !size || size > 8192) throw sd::updates::Failure("INVALID_ARTIFACT");
+      if (!bytes || !size || size > sd::updates::kPqPolicyLimit) throw sd::updates::Failure("INVALID_ARTIFACT");
       policy = sd::updates::ParsePolicy(std::string(bytes, size));
       sd::updates::ValidateGitHubPolicy(*policy);
     } else {

@@ -1,0 +1,39 @@
+{
+  "upstream": "https://github.com/usnistgov/ACVP-Server",
+  "commit": "975de31eb83d87039ec88934fdc47d8c312b892d",
+  "cases": [
+    {
+      "path": "gen-val/json-files/ML-KEM-keyGen-FIPS203/internalProjection.json",
+      "sourceSHA256Computed": "d7a62a2c3476957f56dd8d24f9004ea6776ccfe995ffe71a65bb9506dc9c7b1b",
+      "tgId": 2,
+      "tcId": 26,
+      "prefix": "keygen0",
+      "reason": null
+    },
+    {
+      "path": "gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json",
+      "sourceSHA256Computed": "a556952ce869bb89c3a3196a701dad89647c193a34c86eafb61a9d710d5b810f",
+      "tgId": 2,
+      "tcId": 26,
+      "prefix": "encapsulation0",
+      "reason": null
+    },
+    {
+      "path": "gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json",
+      "sourceSHA256Computed": "a556952ce869bb89c3a3196a701dad89647c193a34c86eafb61a9d710d5b810f",
+      "tgId": 5,
+      "tcId": 86,
+      "prefix": "decapsulation0",
+      "reason": "valid decapsulation"
+    },
+    {
+      "path": "gen-val/json-files/ML-KEM-encapDecap-FIPS203/internalProjection.json",
+      "sourceSHA256Computed": "a556952ce869bb89c3a3196a701dad89647c193a34c86eafb61a9d710d5b810f",
+      "tgId": 5,
+      "tcId": 88,
+      "prefix": "decapsulation1",
+      "reason": "modified ciphertext"
+    }
+  ],
+  "note": "Synthetic NIST ACVP test material; computed source hashes, not publisher credentials."
+}

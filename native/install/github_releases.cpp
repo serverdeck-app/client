@@ -60,7 +60,7 @@ void Published(const std::string& value) {
 }
 struct Asset { uint64_t size = 0; std::string hash, url; };
 struct ApiRelease { Version version; Asset setup, catalog; };
-ApiRelease ParseApi(const std::string& body, bool target) {
+ApiRelease ParseApi(const std::string& body, bool target, bool pq) {
   try {
     if (body.empty() || body.size() > kApiLimit) Invalid();
     const auto json = mcp::Decode(body);
@@ -75,7 +75,7 @@ ApiRelease ParseApi(const std::string& body, bool target) {
     bool setup = false, catalog = false;
     for (const auto& item : assets) {
       const auto& name = item.at("name").string();
-      const bool isSetup = name == "ServerDeckSetup.exe", isCatalog = name == "serverdeck-update-catalog.txt";
+      const bool isSetup = name == "ServerDeckSetup.exe", isCatalog = name == (pq ? "serverdeck-update-catalog-pq.txt" : "serverdeck-update-catalog.txt");
       if (!isSetup && (!isCatalog || target)) continue;
       bool& found = isSetup ? setup : catalog; if (found) Invalid(); found = true;
       if (item.at("state").string() != "uploaded") throw Failure(target ? "RELEASE_REVOKED" : "INVALID_CATALOG");
@@ -100,7 +100,8 @@ void CheckSetup(const Release& release, const ApiRelease& api) {
 void ValidateGitHubPolicy(const Policy& policy) {
   const std::set<std::string> expected{"github.com", "release-assets.githubusercontent.com",
     "objects.githubusercontent.com", "github-releases.githubusercontent.com"};
-  if (policy.endpoint != kGitHubLatest || policy.downloadHosts.size() != expected.size() ||
+  if ((policy.authority != CatalogAuthority::pq && policy.authority != CatalogAuthority::legacyBootstrap) ||
+      policy.endpoint != kGitHubLatest || policy.downloadHosts.size() != expected.size() ||
       std::set<std::string>(policy.downloadHosts.begin(), policy.downloadHosts.end()) != expected) Invalid();
 }
 GitHubReleaseSource::GitHubReleaseSource(Policy policy, Version current, std::unique_ptr<MetadataTransport> transport,
@@ -133,7 +134,8 @@ std::string GitHubReleaseSource::FetchImpl(const Release* consent, const std::at
   const auto deadline = start + 30000;
   const auto latestResponse = Get(kGitHubLatest, true, kApiLimit, deadline, cancel);
   if (latestResponse.status != 200) throw Failure("NETWORK_UNAVAILABLE");
-  const auto latest = ParseApi(latestResponse.body, false);
+  const bool pq = policy_.authority == CatalogAuthority::pq;
+  const auto latest = ParseApi(latestResponse.body, false, pq);
   std::string url = latest.catalog.url, bytes;
   for (unsigned hops = 0;; ++hops) {
     // Expected API size is identity, not the absolute resource cap: replacing
@@ -149,7 +151,7 @@ std::string GitHubReleaseSource::FetchImpl(const Release* consent, const std::at
   if (bytes.size() != latest.catalog.size || sd::Sha256(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()) != latest.catalog.hash)
     throw Failure("SOURCE_CHANGED");
   const auto catalog = ParseCatalog(bytes, policy_, utc_());
-  if (catalog.protocol != 2) Invalid();
+  if (catalog.protocol != (pq ? 3u : 2u)) Invalid();
   const Release* selected = nullptr;
   for (const auto& release : catalog.releases) {
     if (latest.version < release.version || AssetUrl(release.url, release.version, "ServerDeckSetup.exe") != release.url) Invalid();
@@ -163,7 +165,7 @@ std::string GitHubReleaseSource::FetchImpl(const Release* consent, const std::at
       const auto targetResponse = Get(kTagPrefix + Tag(exact->version), true, kApiLimit, deadline, cancel);
       if (targetResponse.status == 404) throw Failure("RELEASE_REVOKED");
       if (targetResponse.status != 200) throw Failure("NETWORK_UNAVAILABLE");
-      CheckSetup(*exact, ParseApi(targetResponse.body, true));
+      CheckSetup(*exact, ParseApi(targetResponse.body, true, pq));
     }
   }
   Gate(deadline, cancel); return bytes;

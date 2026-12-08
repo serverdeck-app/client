@@ -121,9 +121,10 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--previous-payload', type=Path)
     parser.add_argument('--legacy-channel', action='store_true')
+    parser.add_argument('--issued', type=int)
     args = parser.parse_args()
     payload = prepare(args.installer, json.loads(args.audit.read_bytes()), args.policy.read_bytes(), args.notes.read_bytes(),
-                      int(time.time()), args.previous_payload.read_bytes() if args.previous_payload else None,
+                      args.issued if args.issued is not None else int(time.time()), args.previous_payload.read_bytes() if args.previous_payload else None,
                       legacy_channel=args.legacy_channel)
     args.output.write_bytes(payload)
 

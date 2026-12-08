@@ -15,6 +15,7 @@ import 'package:dartssh2/src/ssh_keepalive.dart';
 import 'package:dartssh2/src/ssh_identity.dart';
 import 'package:dartssh2/src/ssh_session.dart';
 import 'package:dartssh2/src/ssh_transport.dart';
+import 'package:dartssh2/src/ssh_kex.dart';
 import 'package:dartssh2/src/utils/async_queue.dart';
 import 'package:dartssh2/src/utils/auth_methods.dart';
 import 'package:dartssh2/src/utils/pending_requests.dart';
@@ -180,6 +181,7 @@ class SSHClient {
   final SSHHostkeyChangedHandler? onHostKeyChanged;
 
   final SSHHostSignatureVerifier? onVerifyHostSignature;
+  final Future<SSHKexHybrid> Function()? createHybridKex;
 
   /// List of identities (key pairs or external signers) to use for
   /// authentication. Set this field to enable authentication with public key.
@@ -290,6 +292,7 @@ class SSHClient {
     this.onVerifyHostKey,
     this.onHostKeyChanged,
     this.onVerifyHostSignature,
+    this.createHybridKex,
     this.identities,
     this.hostbasedIdentities,
     this.hostName,
@@ -330,6 +333,7 @@ class SSHClient {
       onVerifyHostKey: onVerifyHostKey,
       onHostKeyChanged: onHostKeyChanged,
       onVerifyHostSignature: onVerifyHostSignature,
+      createHybridKex: createHybridKex,
       onReady: _handleTransportReady,
       onMessage: _handlePacket,
       disableHostkeyVerification: disableHostkeyVerification,
@@ -488,6 +492,7 @@ class SSHClient {
   /// "SSH-2.0-OpenSSH_7.4p1". May be null if the handshake has not yet
   /// completed.
   String? get remoteVersion => _transport.remoteVersion;
+  String? get negotiatedKex => _transport.negotiatedKex;
 
   /// Whether strict key exchange is in effect for this connection.
   ///

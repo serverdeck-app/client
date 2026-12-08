@@ -110,9 +110,13 @@ class InstallerPackageTest(unittest.TestCase):
                              downloadHosts=sorted(self.module.GITHUB_HOSTS))
         canonical = self.module.canonical_policy(json.dumps(public_policy).encode(), 2, publishable=True)
         policy_file.write_bytes(canonical)
-        reader = mock.Mock(side_effect=lambda _, name: b'SDBUILD001\n0.2.0\n' if name == 'SERVERDECK_BUILD_V1' else canonical)
+        pq_policy = dict(public_policy, schema=2, keys=[{'id': 'pq-unit', 'mldsa65': 'ab' * 1952}])
+        pq_canonical = self.module.canonical_policy(json.dumps(pq_policy).encode(), 2, True, pq=True)
+        pq_file = self.root / 'pq-policy.json'
+        pq_file.write_bytes(pq_canonical)
+        reader = mock.Mock(side_effect=lambda _, name: b'SDBUILD001\n0.2.0\n' if name == 'SERVERDECK_BUILD_V1' else (pq_canonical if name == 'SERVERDECK_PQ_TRUST_V1' else canonical))
         self.module.prepare(self.app, self.root / 'signed-input', '0.2.0', policy_file,
-                            current_store_format=2, resource_reader=reader, publishable=True)
+                            current_store_format=2, resource_reader=reader, publishable=True, pq_policy_path=pq_file)
         reader.assert_has_calls([mock.call(self.app, 'SERVERDECK_BUILD_V1'), mock.call(self.app, 'SERVERDECK_TRUST_V1')])
         for invalid in (self.policy, dict(public_policy, endpoint=self.module.GITHUB_ENDPOINT + '?token=x'),
                         dict(public_policy, downloadHosts=['github.com']),

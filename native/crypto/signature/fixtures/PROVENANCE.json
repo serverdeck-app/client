@@ -1,0 +1,33 @@
+{
+  "upstream": "https://github.com/usnistgov/ACVP-Server",
+  "commit": "975de31eb83d87039ec88934fdc47d8c312b892d",
+  "cases": [
+    {
+      "path": "gen-val/json-files/ML-DSA-keyGen-FIPS204/internalProjection.json",
+      "sourceSHA256Computed": "e67ee6540d40e11506c3c4e3b1f79fc1cefcd49820db99fc61f87cc8ba463baf",
+      "tgId": 2,
+      "tcId": 26,
+      "prefix": "keygen0",
+      "testPassed": null,
+      "reason": null
+    },
+    {
+      "path": "gen-val/json-files/ML-DSA-sigVer-FIPS204/internalProjection.json",
+      "sourceSHA256Computed": "47cdd6314c7f746d02421ffcba89d4dbc7bb875ac49e07a029fdfc26fba55437",
+      "tgId": 3,
+      "tcId": 43,
+      "prefix": "verify0",
+      "testPassed": true,
+      "reason": "valid signature and message - signature should verify successfully"
+    },
+    {
+      "path": "gen-val/json-files/ML-DSA-sigVer-FIPS204/internalProjection.json",
+      "sourceSHA256Computed": "47cdd6314c7f746d02421ffcba89d4dbc7bb875ac49e07a029fdfc26fba55437",
+      "tgId": 3,
+      "tcId": 38,
+      "prefix": "verify1",
+      "testPassed": false,
+      "reason": "modified signature - hint"
+    }
+  ]
+}

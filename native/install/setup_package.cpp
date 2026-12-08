@@ -13,14 +13,24 @@ Bytes Resource(HMODULE module, const wchar_t* name, size_t maximum, bool require
   const auto* pointer = static_cast<const uint8_t*>(LockResource(loaded));
   if (!pointer || !size || size > maximum) Invalid(); return {pointer, size};
 }
-SetupManifest ValidateResources(HMODULE module) {
+SetupManifest ValidateResources(HMODULE module, bool ownImage) {
   const auto manifest = Resource(module, L"SERVERDECK_SETUP_V1", kRecordLimit);
   const auto result = DecodeSetupManifest(std::string(reinterpret_cast<const char*>(manifest.data), manifest.size));
   const auto app = Resource(module, L"SERVERDECK_APPLICATION_V1", updates::kArtifactLimit);
   if (app.size != result.app.size || Sha256(app.data, app.size) != result.app.hash) Invalid();
   ValidateApplicationImage(app);
   const auto policy = Resource(module, L"SERVERDECK_TRUST_V1", kRecordLimit, false);
-  if (policy.data) updates::ParsePolicy(std::string(reinterpret_cast<const char*>(policy.data), policy.size));
+  if (policy.data) updates::ParseLegacyPolicy(std::string(reinterpret_cast<const char*>(policy.data), policy.size));
+  const auto pq = Resource(module, L"SERVERDECK_PQ_TRUST_V1", updates::kPqPolicyLimit, false);
+  if (pq.data) {
+    if (!policy.data) Invalid();
+    updates::ParsePolicy(std::string(reinterpret_cast<const char*>(pq.data), pq.size));
+  }
+#ifndef SERVERDECK_LEGACY_MIGRATION_HELPER
+  if (ownImage && policy.data && !pq.data) Invalid();
+#else
+  (void)ownImage;
+#endif
   return result;
 }
 }
@@ -45,7 +55,7 @@ void ValidateApplicationImage(Bytes bytes) {
   if (machine != 0x8664 || magic != 0x20b) Invalid();
 }
 LoadedSetup::LoadedSetup(HMODULE module, const std::filesystem::path& ownFile) {
-  manifest_ = ValidateResources(module);
+  manifest_ = ValidateResources(module, true);
   app_ = Resource(module, L"SERVERDECK_APPLICATION_V1", updates::kArtifactLimit);
   RejectReparse(ownFile);
   file_ = std::make_unique<Handle>(CreateFileW(ExtendedPath(ownFile).c_str(), GENERIC_READ, FILE_SHARE_READ,
@@ -74,7 +84,7 @@ void ValidateEmbeddedSetup(const std::filesystem::path& path, const updates::Ver
   HMODULE module = LoadLibraryExW(ExtendedPath(path).c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
   if (!module) Invalid();
   try {
-    const auto manifest = ValidateResources(module);
+    const auto manifest = ValidateResources(module, false);
     if (!(manifest.version == version) || (app.size && !(manifest.app == app)) || (!app.size && !app.hash.empty())) Invalid();
   } catch (...) { FreeLibrary(module); throw; }
   FreeLibrary(module);

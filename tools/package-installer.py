@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 
 ARTIFACT_LIMIT = 1024 ** 3
 POLICY_LIMIT = 8192
+PQ_POLICY_LIMIT = 16384
 GITHUB_ENDPOINT = 'https://api.github.com/repos/serverdeck-app/client/releases/latest'
 GITHUB_HOSTS = {'github.com', 'release-assets.githubusercontent.com',
                 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'}
@@ -85,12 +86,13 @@ def _p256_point(value):
         raise ValueError('Invalid P256 public point')
 
 
-def canonical_policy(data, current_store_format, publishable=False):
-    if not data or len(data) > POLICY_LIMIT or type(current_store_format) is not int or current_store_format <= 0:
+def canonical_policy(data, current_store_format, publishable=False, *, pq=False):
+    limit = PQ_POLICY_LIMIT if pq else POLICY_LIMIT
+    if not data or len(data) > limit or type(current_store_format) is not int or current_store_format <= 0:
         raise ValueError('Invalid policy bounds or storage format')
     policy = json.loads(data.decode('utf-8-sig'), object_pairs_hook=_unique_object)
     fields = {'schema', 'endpoint', 'downloadHosts', 'keys', 'storeFormat'}
-    if not isinstance(policy, dict) or set(policy) != fields or type(policy['schema']) is not int or policy['schema'] != 1:
+    if not isinstance(policy, dict) or set(policy) != fields or type(policy['schema']) is not int or policy['schema'] != (2 if pq else 1):
         raise ValueError('Unsupported policy schema or fields')
     if type(policy['storeFormat']) is not int or policy['storeFormat'] != current_store_format or current_store_format > 0xffffffff:
         raise ValueError('Policy must match the current application storage format')
@@ -107,14 +109,19 @@ def canonical_policy(data, current_store_format, publishable=False):
         raise ValueError('Invalid trust key count')
     ids = set()
     for key in keys:
-        if not isinstance(key, dict) or set(key) != {'id', 'p256'} or not isinstance(key['id'], str) or not re.fullmatch('[a-z0-9-]{1,32}', key['id']):
+        algorithm = 'mldsa65' if pq else 'p256'
+        if not isinstance(key, dict) or set(key) != {'id', algorithm} or not isinstance(key['id'], str) or not re.fullmatch('[a-z0-9-]{1,32}', key['id']):
             raise ValueError('Invalid public key fields')
         if key['id'] in ids:
             raise ValueError('Duplicate public key id')
         ids.add(key['id'])
-        _p256_point(key['p256'])
+        if pq:
+            if not isinstance(key['mldsa65'], str) or not re.fullmatch('[0-9a-f]{3904}', key['mldsa65']):
+                raise ValueError('Invalid ML-DSA-65 public key')
+        else:
+            _p256_point(key['p256'])
     result = (json.dumps(policy, sort_keys=True, separators=(',', ':'), ensure_ascii=True) + '\n').encode('utf-8')
-    if len(result) > POLICY_LIMIT:
+    if len(result) > limit:
         raise ValueError('Canonical policy exceeds bounds')
     return result
 
@@ -163,7 +170,7 @@ def resource_bytes(binary, name, resource_type=10):
         if view is None:
             return None
         pointer, length = view
-        if length > POLICY_LIMIT:
+        if length > (PQ_POLICY_LIMIT if name == 'SERVERDECK_PQ_TRUST_V1' else POLICY_LIMIT):
             raise ValueError('Small resource exceeds bounds')
         return ctypes.string_at(pointer, length)
 
@@ -192,7 +199,7 @@ def _as_invoker(data):
 
 
 def audit_setup(application, setup, output, version, policy_path=None, current_store_format=None,
-               publishable=False, resource_reader=None, identity_reader=None):
+               publishable=False, resource_reader=None, identity_reader=None, pq_policy_path=None):
     version_tuple(version)
     application, setup, output = Path(application), Path(setup), Path(output)
     identities = {}
@@ -212,12 +219,17 @@ def audit_setup(application, setup, output, version, policy_path=None, current_s
     expected = f"SDSETUP001\n{version}\n{app['size']}\n{app['sha256']}\n".encode('ascii')
     if reader(setup, 'SERVERDECK_SETUP_V1') != expected:
         raise ValueError('Setup resource manifest does not match the application')
-    if publishable and policy_path is None:
+    if publishable and (policy_path is None or pq_policy_path is None):
         raise ValueError('Publishable audit requires policy')
     policy = canonical_policy(Path(policy_path).read_bytes(), current_store_format, publishable) if policy_path else None
+    pq_policy = canonical_policy(Path(pq_policy_path).read_bytes(), current_store_format, publishable, pq=True) if pq_policy_path else None
+    if bool(policy) != bool(pq_policy):
+        raise ValueError('New setup requires both trust resources or neither')
     for path in (application, setup):
         if reader(path, 'SERVERDECK_TRUST_V1') != policy:
             raise ValueError('Final artifact policy mismatch')
+        if reader(path, 'SERVERDECK_PQ_TRUST_V1') != pq_policy:
+            raise ValueError('Final artifact PQ policy mismatch')
         _as_invoker(reader(path, 1, 24))
     identities['version'] = version
     identities['profile'] = 'publishable' if publishable else 'developer'
@@ -250,7 +262,7 @@ def _rc_path(path):
 
 
 def prepare(application, output, version, policy_path=None, current_store_format=None,
-            publishable=False, resource_reader=None):
+            publishable=False, resource_reader=None, pq_policy_path=None):
     version_tuple(version)
     application, output = Path(application), Path(output)
     if application.is_symlink() or application.is_junction() or not application.is_file():
@@ -259,16 +271,21 @@ def prepare(application, output, version, policy_path=None, current_store_format
     if not 0 < size <= ARTIFACT_LIMIT:
         raise ValueError('Application exceeds setup bounds')
     _validate_pe(application)
-    if publishable and policy_path is None:
+    if publishable and (policy_path is None or pq_policy_path is None):
         raise ValueError('Publishable profile requires an immutable update policy')
     policy = None
     if policy_path is not None:
         policy = canonical_policy(Path(policy_path).read_bytes(), current_store_format, publishable)
+    pq_policy = canonical_policy(Path(pq_policy_path).read_bytes(), current_store_format, publishable, pq=True) if pq_policy_path else None
+    if bool(policy) != bool(pq_policy):
+        raise ValueError('New setup requires both trust resources or neither')
     reader = resource_reader or resource_bytes
     if reader(application, 'SERVERDECK_BUILD_V1') != f'SDBUILD001\n{version}\n'.encode('ascii'):
         raise ValueError('Mapped application build version differs from setup version')
     if reader(application, 'SERVERDECK_TRUST_V1') != policy:
         raise ValueError('Setup policy differs from the final application policy')
+    if reader(application, 'SERVERDECK_PQ_TRUST_V1') != pq_policy:
+        raise ValueError('Setup PQ policy differs from the final application policy')
     with application.open('rb') as source:
         digest = hashlib.file_digest(source, 'sha256').hexdigest()
     manifest = f'SDSETUP001\n{version}\n{size}\n{digest}\n'.encode('ascii')
@@ -282,6 +299,8 @@ def prepare(application, output, version, policy_path=None, current_store_format
     if policy is not None:
         (output / 'trust-policy.json').write_bytes(policy)
         resource += f'SERVERDECK_TRUST_V1 RCDATA "{policy_resource_path}"\n'
+        (output / 'pq-trust-policy.json').write_bytes(pq_policy)
+        resource += f'SERVERDECK_PQ_TRUST_V1 RCDATA "{_rc_path(output / "pq-trust-policy.json")}"\n'
     (output / 'setup.rc').write_text(resource, encoding='utf-8')
     result = {'version': version, 'appSize': size, 'appSha256': digest,
               'profile': 'publishable' if publishable else 'developer', 'policyEmbedded': policy is not None}
@@ -295,6 +314,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--version')
     parser.add_argument('--policy', type=Path)
+    parser.add_argument('--pq-policy', type=Path)
     parser.add_argument('--store-format', type=int)
     parser.add_argument('--publishable', action='store_true')
     mode = parser.add_mutually_exclusive_group()
@@ -310,13 +330,20 @@ def main():
         destination.write_bytes(data)
         (args.output / 'trust.rc').write_text(
             f'#pragma code_page(65001)\nSERVERDECK_TRUST_V1 RCDATA "{_rc_path(destination)}"\n', encoding='utf-8')
+        if args.pq_policy is None:
+            parser.error('New application requires a PQ policy alongside the legacy policy')
+        pq = canonical_policy(args.pq_policy.read_bytes(), args.store_format, args.publishable, pq=True)
+        pq_destination = args.output / 'pq-trust-policy.json'
+        pq_destination.write_bytes(pq)
+        with (args.output / 'trust.rc').open('a', encoding='utf-8') as resource:
+            resource.write(f'SERVERDECK_PQ_TRUST_V1 RCDATA "{_rc_path(pq_destination)}"\n')
     else:
         if args.application is None or args.version is None:
             parser.error('Application and version are required')
         if args.audit_setup:
-            audit_setup(args.application, args.audit_setup, args.output, args.version, args.policy, args.store_format, args.publishable)
+            audit_setup(args.application, args.audit_setup, args.output, args.version, args.policy, args.store_format, args.publishable, pq_policy_path=args.pq_policy)
         else:
-            prepare(args.application, args.output, args.version, args.policy, args.store_format, args.publishable)
+            prepare(args.application, args.output, args.version, args.policy, args.store_format, args.publishable, pq_policy_path=args.pq_policy)
 
 
 if __name__ == '__main__':

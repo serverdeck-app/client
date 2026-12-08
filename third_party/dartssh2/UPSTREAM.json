@@ -101,14 +101,18 @@
   },
   "patchedFiles": {
     "lib/src/ssh_errors.dart": "63266d6443c5000fdfa8e3d8aaf0252a619fcf40330d86af0cdf4ca9a97cad62",
-    "lib/src/ssh_client.dart": "0b8e89edc5da3f4b6809d2fd9950ffbe4d56d17a98a788c4a20eef5c96f43be7",
-    "lib/src/ssh_transport.dart": "ac5061f923d2358f7e409be9354fe7c6a6f452da6f351b42642e2e995f46aa2f",
-    "lib/src/ssh_channel.dart": "a8c0d7432b5e32eb9da4e726a93280f084e0ac4bde0999e559ce1560bf1bcd50"
+    "lib/src/ssh_client.dart": "85a79aea8d9e8b2e3b686d6f63f48bb19873a7974c917cd6be320f3e75ecfd60",
+    "lib/src/ssh_transport.dart": "eb9993446af17f1a60c1406845cb764aad527dc3865dfad608dc941ff42bb7e9",
+    "lib/src/ssh_channel.dart": "a8c0d7432b5e32eb9da4e726a93280f084e0ac4bde0999e559ce1560bf1bcd50",
+    "lib/dartssh2.dart": "d8db3b63145cbc06b9e30085730e74f9f5e685463484871fbb9071214df00373",
+    "lib/src/algorithm/ssh_kex_type.dart": "7f5ca1128f42c6f4c01df8be11763a244a021e2f934c7d75201360095cdb56b3",
+    "lib/src/ssh_kex.dart": "86c37bbd78c42eef0546c9c1574fcc7fb27b63eaee6f4971f418774464412899",
+    "lib/src/ssh_kex_utils.dart": "601721e2aea7a5928fe7fce62691fb4e8b5bdb5858b650d569ab4433ff1be99a"
   },
-  "patchSHA256": "d0fe915479e2d791811ac4a9386454598b280847e7fc641dae3b35098b1ab290",
+  "patchSHA256": "e090341fd69b18f5bf976583d2901fb63b6ddab00dccd97a188f5c6413ddd89e",
   "addedFiles": {
     "analysis_options.yaml": "ee0713c7c353785621f40c4a3f5d07ff966fa607682132f7904654c09394158b",
-    "SERVERDECK.md": "ed4e0da45bb562cae4a1b494529be1eef9cad0e0a2f0bedb82846b388ac74035",
+    "SERVERDECK.md": "a650dc87d75bdecdaa797b76e00dcdfd427b4bb041a5a3d5f9552a1dfd440fcf",
     "THIRD_PARTY_NOTICES.txt": "aacf9bffef1527b6f17e00653fa8a040973dc2365f82e8684e638f9447e4354f",
     "lib/src/ssh_owned_pty.dart": "d0340854cad7b9652ded103a9da345585bff750b708344aadafe21432dc9a88e"
   }

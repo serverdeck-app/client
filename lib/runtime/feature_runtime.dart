@@ -7,6 +7,7 @@ import '../connections/owned_dial.dart';
 import '../journals/journal_owner.dart';
 import '../connections/host_signature.dart';
 import '../connections/private_signer.dart';
+import '../connections/pq_kex.dart';
 import '../domain/actor.dart';
 import '../domain/models.dart';
 import '../console/console_owner.dart';
@@ -94,6 +95,11 @@ final class FeatureRuntime implements RuntimeCapability {
     parser = CancellableKeyParser();
     verifier = HostSignatureVerifier();
     privateSigner = PrivateSigner();
+    pqCrypto = PqCryptoPool(
+      libraryPath: _windows == null
+          ? 'libserverdeck_crypto.so'
+          : '${_windows.context.runtimeRoot}\\serverdeck_crypto.dll',
+    );
     connections = ConnectionOwner(
       actors: actors,
       repository: repository,
@@ -103,6 +109,7 @@ final class FeatureRuntime implements RuntimeCapability {
       unprotect: secrets.unprotect,
       verifier: verifier,
       signer: privateSigner,
+      pqCrypto: pqCrypto,
       newId: newId,
       utcNow: utcNow,
       beginDial: _beginDial,
@@ -158,6 +165,7 @@ final class FeatureRuntime implements RuntimeCapability {
       parser,
       verifier,
       privateSigner,
+      pqCrypto,
     ];
   }
 
@@ -295,6 +303,7 @@ final class FeatureRuntime implements RuntimeCapability {
   late final CancellableKeyParser parser;
   late final HostSignatureVerifier verifier;
   late final PrivateSigner privateSigner;
+  late final PqCryptoPool pqCrypto;
   late final ConnectionOwner connections;
   late final ProfileOwner profiles;
   late final TrustOwner trust;

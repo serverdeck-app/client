@@ -75,15 +75,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
           sd::install::WindowsRegistration registration(paths);
           sd::install::Executor executor(files, *transfer.lease, registration, sd::install::ValidateEmbeddedSetup);
           const auto current = executor.PrepareStartup();
-          const auto policy = sd::install::ReadFilePolicy(paths.install / L"ServerDeck.exe");
-          if (!policy) throw sd::updates::Failure("UPDATE_NOT_CONFIGURED");
-          sd::updates::PendingStore pending(paths, *policy, sd::install::ValidateEmbeddedSetup);
+          const auto policy = sd::install::ReadInstallerPolicy(instance,
+              paths.install / L"ServerDeck.exe", current.app);
+          sd::updates::PendingStore pending(paths, policy, sd::install::ValidateEmbeddedSetup);
           const auto selected = pending.Read(*transfer.lease);
           if (!selected || sd::updates::EncodePending(selected->consent) != sd::updates::EncodePending(expected) ||
               !loaded.IsFile(files.Path(sd::updates::PendingPath(selected->consent.slot, L"ServerDeckSetup.exe"))))
             throw sd::updates::Failure("SOURCE_CHANGED");
-          auto source = sd::updates::MakeWinHttpCatalogSource(*policy, current.version);
-          sd::install::ApplySelectedPending(executor, pending, *transfer.lease, selected->consent, package, *policy, *source, {},
+          auto source = sd::updates::MakeWinHttpCatalogSource(policy, current.version);
+          sd::install::ApplySelectedPending(executor, pending, *transfer.lease, selected->consent, package, policy, *source, {},
             [&](sd::install::MaintenanceStage stage) { status.Report(stage); });
         } catch (const std::exception& error) {
           sd::install::WindowsRegistration registration(paths);

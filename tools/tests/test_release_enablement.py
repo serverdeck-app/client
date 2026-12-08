@@ -176,6 +176,8 @@ exit 0
             self.assertNotIn('PRIVATE KEY', result.stdout + result.stderr)
 
     def test_signer_matches_policy_and_authenticates_previous_catalog(self):
+        # Stub the payload adapter: a valid legacy signature must reach it only
+        # under explicit bootstrap; tampering must fail before it is called.
         with tempfile.TemporaryDirectory() as directory:
             quote = lambda p: "'" + str(p).replace("'", "''") + "'"
             script = f"""
@@ -183,28 +185,25 @@ $ErrorActionPreference = 'Stop'
 $root = {quote(directory)}; $keys = Join-Path $root 'keys'; $policy = Join-Path $root 'public.json'
 & {quote(TOOLS / 'initialize-update-signing.ps1')} -Policy $policy -KeyDirectory $keys -KeyId unit
 $audit = Join-Path $root 'audit.json'; [IO.File]::WriteAllText($audit, '{{"version":"0.1.1"}}')
-$installer = Join-Path $root 'ServerDeckSetup.exe'; $payload = Join-Path $root 'update-payload.txt'
+$installer = Join-Path $root 'ServerDeckSetup.exe'; $payload = Join-Path $root 'payload.txt'
+[IO.File]::WriteAllText($payload, "SDRELEASES002`n100000`n0`n")
+$key = Join-Path $keys 'unit.pem'; $catalog = Join-Path $root 'previous.txt'
+& {quote(TOOLS / 'sign-update-catalog.ps1')} -Payload $payload -PrivateKey $key -KeyId unit -Catalog $catalog
+$valid = [IO.File]::ReadAllBytes($catalog)
 $global:producerCalls = 0
 function global:python {{
     param([Parameter(ValueFromRemainingArguments=$true)]$Parameters)
-    $global:producerCalls++
-    [IO.File]::WriteAllBytes($payload, [Text.Encoding]::ASCII.GetBytes("SDRELEASES002`n100000`n0`n"))
-    $global:LASTEXITCODE = 0
+    if ($Parameters[0] -eq 'tools/prepare-release-payload.py') {{ $global:producerCalls++; $global:LASTEXITCODE = 1 }}
+    elseif ($Parameters[0] -eq 'tools/pq-catalog.py') {{ $global:LASTEXITCODE = 1 }}
+    else {{ $global:LASTEXITCODE = 0 }}
 }}
-$key = Join-Path $keys 'unit.pem'
-& {quote(TOOLS / 'prepare-release.ps1')} -Installer $installer -Audit $audit -Policy $policy -PrivateKey $key -KeyId unit -Notes fixture -FirstRelease
-if ($LASTEXITCODE -or $global:producerCalls -ne 1) {{ throw 'Signed preparation failed' }}
-$catalog = Join-Path $root 'serverdeck-update-catalog.txt'
-$valid = [IO.File]::ReadAllBytes($catalog)
-& {quote(TOOLS / 'prepare-release.ps1')} -Installer $installer -Audit $audit -Policy $policy -PrivateKey $key -KeyId unit -Notes fixture -PreviousCatalog $catalog
-if ($LASTEXITCODE -or $global:producerCalls -ne 2) {{ throw 'Previous signature refused' }}
-$tampered = [byte[]]$valid.Clone(); $tampered[$tampered.Length-3] = 49; [IO.File]::WriteAllBytes($catalog, $tampered)
+& {quote(TOOLS / 'prepare-release.ps1')} -Installer $installer -Audit $audit -Policy $policy -PrivateKey $key -KeyId unit -Notes fixture -PreviousCatalog $catalog -BootstrapFromLegacyCatalog 2>$null
+if (!$LASTEXITCODE -or $global:producerCalls -ne 1) {{ throw 'Authenticated legacy bootstrap did not reach payload adapter' }}
 & {quote(TOOLS / 'prepare-release.ps1')} -Installer $installer -Audit $audit -Policy $policy -PrivateKey $key -KeyId unit -Notes fixture -PreviousCatalog $catalog 2>$null
-if (!$LASTEXITCODE -or $global:producerCalls -ne 2) {{ throw 'Tampered prior metadata accepted' }}
-$bad = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
-try {{ [IO.File]::WriteAllText($key, $bad.ExportPkcs8PrivateKeyPem()) }} finally {{ $bad.Dispose() }}
-& {quote(TOOLS / 'prepare-release.ps1')} -Installer $installer -Audit $audit -Policy $policy -PrivateKey $key -KeyId unit -Notes fixture -FirstRelease 2>$null
-if (!$LASTEXITCODE -or $global:producerCalls -ne 2) {{ throw 'Wrong publisher key accepted' }}
+if (!$LASTEXITCODE -or $global:producerCalls -ne 1) {{ throw 'Implicit classical fallback accepted' }}
+$tampered = [byte[]]$valid.Clone(); $tampered[$tampered.Length-3] = 49; [IO.File]::WriteAllBytes($catalog, $tampered)
+& {quote(TOOLS / 'prepare-release.ps1')} -Installer $installer -Audit $audit -Policy $policy -PrivateKey $key -KeyId unit -Notes fixture -PreviousCatalog $catalog -BootstrapFromLegacyCatalog 2>$null
+if (!$LASTEXITCODE -or $global:producerCalls -ne 1) {{ throw 'Tampered prior metadata accepted' }}
 exit 0
 """
             result = subprocess.run(['pwsh', '-NoProfile', '-Command', script], capture_output=True, text=True)

@@ -17,3 +17,7 @@ patches/*.patch -whitespace
 test/fixtures/mcp-2025-11-25-schema.json -whitespace
 third_party/dartssh2/README.md -whitespace
 third_party/dartssh2/THIRD_PARTY_NOTICES.txt -whitespace
+
+# Preserve exact pinned portable crypto source and licensing bytes.
+third_party/mlkem-native/** -text -whitespace
+third_party/mldsa-native/** -text -whitespace

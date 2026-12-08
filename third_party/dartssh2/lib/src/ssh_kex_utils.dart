@@ -6,6 +6,17 @@ import 'package:dartssh2/src/ssh_message.dart';
 import 'package:pointycastle/export.dart';
 
 abstract class SSHKexUtils {
+  static Uint8List encodeClassicSecret(BigInt value) {
+    final writer = SSHMessageWriter()..writeMpint(value);
+    return writer.takeBytes();
+  }
+
+  static Uint8List encodeHybridSecret(Uint8List value) {
+    if (value.length != 32) throw ArgumentError('Invalid hybrid secret size');
+    final writer = SSHMessageWriter()..writeString(value);
+    return writer.takeBytes();
+  }
+
   /// The first algorithm on the client's name-list and is also supported by the
   /// server must be chosen. (rfc4253, section 7.1)
   static T? selectAlgorithm<T extends SSHAlgorithm>({
@@ -40,7 +51,7 @@ abstract class SSHKexUtils {
     required Uint8List hostKey,
     required Uint8List clientPublicKey,
     required Uint8List serverPublicKey,
-    required BigInt sharedSecret,
+    required Uint8List encodedSharedSecret,
   }) {
     final writer = SSHMessageWriter();
     writer.writeUtf8(clientVersion);
@@ -59,7 +70,7 @@ abstract class SSHKexUtils {
 
     writer.writeString(clientPublicKey);
     writer.writeString(serverPublicKey);
-    writer.writeMpint(sharedSecret);
+    writer.writeBytes(encodedSharedSecret);
 
     final message = writer.takeBytes();
     digest.update(message, 0, message.length);
@@ -71,7 +82,7 @@ abstract class SSHKexUtils {
   /// Derive various keys from the exchange hash.
   static Uint8List deriveKey({
     required Digest digest,
-    required BigInt sharedSecret,
+    required Uint8List encodedSharedSecret,
     required Uint8List exchangeHash,
     required SSHDeriveKeyType keyType,
     required Uint8List sessionId,
@@ -81,7 +92,7 @@ abstract class SSHKexUtils {
 
     while (result.length < keySize) {
       final writer = SSHMessageWriter();
-      writer.writeMpint(sharedSecret);
+      writer.writeBytes(encodedSharedSecret);
       writer.writeBytes(exchangeHash);
       if (result.isEmpty) {
         writer.writeUint8(keyType.magicChar);

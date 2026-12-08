@@ -261,6 +261,9 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
     required int expectedRevision,
     required String mutationId,
   }) => _mutate(actor, patch.authentication, (cancellation) async {
+    if (patch.allowClassicalSsh != null && actor is! UiActor) {
+      throw const OperationFailure(FailureCode.invalidArgument);
+    }
     final ticket = receipts.ticket(
       actor,
       ReceiptMethod.updateProfile,
@@ -273,6 +276,8 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
           if (patch.host != null) 'host': patch.host,
           if (patch.port != null) 'port': patch.port,
           if (patch.username != null) 'username': patch.username,
+          if (patch.allowClassicalSsh != null)
+            'allowClassicalSsh': patch.allowClassicalSsh,
           if (patch.authentication != null)
             'authentication': _authPayload(patch.authentication!),
         },
@@ -305,10 +310,16 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
         port: patch.port ?? old.port,
         username: patch.username ?? old.username,
       );
-      final connectionChange =
+      final bindingChange =
           fields.endpointId != old.endpointId ||
-          fields.username != old.username ||
-          patch.authentication != null;
+          fields.username != old.username;
+      final allowClassicalSsh = bindingChange
+          ? false
+          : patch.allowClassicalSsh ?? old.allowClassicalSsh;
+      final connectionChange =
+          bindingChange ||
+          patch.authentication != null ||
+          allowClassicalSsh != old.allowClassicalSsh;
       if (connectionChange) {
         _usable(old.endpointId);
         _usable(fields.endpointId);
@@ -379,6 +390,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
               current.credentialId = credentialId;
               current.authKind = prepared.kind.name;
             }
+            current.allowClassicalSsh = allowClassicalSsh;
             _applyFields(current, fields);
             current.profileRevision = nextRevision(current.profileRevision);
             if (connectionChange)
@@ -596,6 +608,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
           ? AuthKind.password
           : AuthKind.privateKey,
       hasCredential: true,
+      allowClassicalSsh: p.allowClassicalSsh,
       endpointId: p.endpointId,
     );
   }

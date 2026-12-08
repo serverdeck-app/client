@@ -25,6 +25,7 @@ import 'host_signature.dart';
 import 'network_budget.dart';
 import 'owned_dial.dart';
 import 'private_signer.dart';
+import 'pq_kex.dart';
 import 'profile_batch.dart';
 import 'ssh_transport.dart';
 
@@ -145,6 +146,7 @@ final class _ProfileMutationBatch implements ProfileMutationBatch {
 final class ConnectionTransportOptions {
   const ConnectionTransportOptions({
     required this.username,
+    this.allowClassicalSsh = false,
     required this.credential,
     required this.admitWrite,
     required this.checkAuthentication,
@@ -155,6 +157,7 @@ final class ConnectionTransportOptions {
     required this.cancellation,
   });
   final String username;
+  final bool allowClassicalSsh;
   final AttemptCredential credential;
   final AdmitSshWrite admitWrite;
   final void Function() checkAuthentication;
@@ -190,6 +193,7 @@ final class ConnectionOwner
     required this.unprotect,
     required this.verifier,
     required this.signer,
+    this.pqCrypto,
     required this.newId,
     required this.utcNow,
     BeginSshDial? beginDial,
@@ -210,6 +214,7 @@ final class ConnectionOwner
   final Future<Uint8List> Function(Uint8List, String) unprotect;
   final HostSignatureVerifier verifier;
   final PrivateSigner signer;
+  final PqCryptoPool? pqCrypto;
   final String Function() newId;
   final int Function() utcNow;
   final BeginSshDial? _beginDial;
@@ -638,6 +643,13 @@ final class ConnectionOwner
           : e.failure,
       challenge: challenge(e.profileId),
       pendingInput: e.input,
+      negotiatedKex:
+          !quarantine &&
+              !lost &&
+              e.state == ConnectionState.connected &&
+              e.transport is NegotiatedSshConnection
+          ? (e.transport as NegotiatedSshConnection).negotiatedKex
+          : null,
       reconnectAttempt:
           _reconnects[e.profileId]?.attempt ??
           (e.sessionId == null && !e.cancelled && e.reconnectAttempts > 0
@@ -910,6 +922,7 @@ final class ConnectionOwner
             e.raw = e.dial!.takeSocket();
             final options = ConnectionTransportOptions(
               username: e.username,
+              allowClassicalSsh: e.allowClassicalSsh,
               credential: credential,
               admitWrite: (write) => _write(e, write),
               checkAuthentication: () => _check(e, auth: true),
@@ -1000,6 +1013,8 @@ final class ConnectionOwner
       StrictSshTransport(
         socket: socket,
         username: o.username,
+        allowClassicalSsh: o.allowClassicalSsh,
+        pqCrypto: pqCrypto,
         credential: o.credential,
         verifier: verifier,
         signer: signer,
@@ -1823,6 +1838,7 @@ final class _ConnectionEntry {
        host = p.normalizedHost,
        port = p.port,
        username = p.username,
+       allowClassicalSsh = p.allowClassicalSsh,
        credentialId = c.credentialId,
        credentialRevision = c.secretRevision,
        connectionRevision = p.connectionRevision,
@@ -1849,6 +1865,7 @@ final class _ConnectionEntry {
       attemptId;
   final int port, credentialRevision, connectionRevision, startGeneration;
   final bool automatic, manualApproval;
+  final bool allowClassicalSsh;
   final String? keyType;
   final int? keyBits;
   final List<int>? publicKeyBytes;

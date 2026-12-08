@@ -18,6 +18,7 @@ try {
     $out=Join-Path (Get-Location) 'output/android'
     if(Test-Path -LiteralPath $out) { throw 'Android output already exists; use fresh output to avoid stale artifacts' }
     New-Item -ItemType Directory -Path $out | Out-Null
+    Checked python @('tools/check-crypto-vendor.py')
     Checked flutter @('pub','get','--enforce-lockfile')
     Checked flutter @('build','apk','--release','--no-tree-shake-icons','--target-platform','android-arm64,android-x64','--build-number',$code)
     $unsigned='build/app/outputs/flutter-apk/app-release.apk'

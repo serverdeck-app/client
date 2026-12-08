@@ -4,6 +4,7 @@
 #include "build_identity.h"
 #include "setup_package.h"
 #include <bcrypt.h>
+#include "pq_unit_signer.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -12,17 +13,20 @@
 namespace {
 void Require(bool value, const char* reason) { if (!value) throw std::runtime_error(reason); }
 template<class F> void Reject(F action, const char* code) {
-  try { action(); } catch (const sd::updates::Failure& error) { Require(std::string(error.what()) == code, "wrong rejection"); return; }
+  try { action(); } catch (const sd::updates::Failure& error) {
+    if (std::string(error.what()) != code) throw std::runtime_error(std::string("wrong rejection: ") + error.what() + " expected " + code);
+    return;
+  }
   throw std::runtime_error("invalid pending operation accepted");
 }
 struct Interrupted {};
-struct Signer {
+struct LegacySigner {
   BCRYPT_ALG_HANDLE algorithm = nullptr; BCRYPT_KEY_HANDLE key = nullptr;
-  Signer() {
+  LegacySigner() {
     Require(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) >= 0, "algorithm");
     Require(BCryptGenerateKeyPair(algorithm, &key, 256, 0) >= 0 && BCryptFinalizeKeyPair(key, 0) >= 0, "key");
   }
-  ~Signer() { if (key) BCryptDestroyKey(key); if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0); }
+  ~LegacySigner() { if (key) BCryptDestroyKey(key); if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0); }
   static std::string Hex(const uint8_t* bytes, size_t size) {
     std::string result; constexpr char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < size; ++i) { result += hex[bytes[i] >> 4]; result += hex[bytes[i] & 15]; }
@@ -31,7 +35,7 @@ struct Signer {
   sd::updates::Policy Policy() {
     uint8_t blob[72]{}; ULONG length = 0;
     Require(BCryptExportKey(key, nullptr, BCRYPT_ECCPUBLIC_BLOB, blob, 72, &length, 0) >= 0 && length == 72, "public");
-    return sd::updates::ParsePolicy("{\"schema\":1,\"endpoint\":\"https://updates.example/stable\",\"downloadHosts\":[\"assets.example\"],"
+    return sd::updates::ParseLegacyPolicy("{\"schema\":1,\"endpoint\":\"https://updates.example/stable\",\"downloadHosts\":[\"assets.example\"],"
       "\"storeFormat\":2,\"keys\":[{\"id\":\"unit\",\"p256\":\"" + Hex(blob + 8, 64) + "\"}]}");
   }
   std::string Catalog(const sd::updates::Release& release, bool staticCatalog = false) {
@@ -46,6 +50,12 @@ struct Signer {
     return std::string(staticCatalog ? "SDCATALOG002\nunit\n" : "SDCATALOG001\nunit\n") + Hex(signature, 64) + '\n' + bytes;
   }
 };
+
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+using Signer = sd::test::PqUnitSigner;
+#else
+using Signer = LegacySigner;
+#endif
 struct Transport : sd::updates::ArtifactTransport {
   std::string body; int requests = 0;
   struct Request : sd::updates::ArtifactRequest {
@@ -64,7 +74,12 @@ sd::updates::Release MakeRelease(const char* version, const std::string& setup) 
   result.bootstrapAbi = 1; result.storeFormat = 2; result.published = 99900; result.notes = "Тест";
   result.setupSize = setup.size(); result.setupHash = sd::Sha256(reinterpret_cast<const uint8_t*>(setup.data()), setup.size());
   const std::string app = "synthetic app"; result.appSize = app.size();
-  result.appHash = sd::Sha256(reinterpret_cast<const uint8_t*>(app.data()), app.size()); result.url = "https://assets.example/setup.exe";
+  result.appHash = sd::Sha256(reinterpret_cast<const uint8_t*>(app.data()), app.size());
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+  result.url = "https://github.com/serverdeck-app/client/releases/download/v" + result.version.text + "/ServerDeckSetup.exe";
+#else
+  result.url = "https://assets.example/setup.exe";
+#endif
   return result;
 }
 struct Registration : sd::install::Registration {
@@ -117,16 +132,65 @@ std::vector<uint8_t> ResourceFixture() {
   return bytes;
 }
 }
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+int wmain(int argc, wchar_t** argv) {
+#else
 int main() {
+#endif
   using namespace sd::updates;
   std::filesystem::path root;
   try {
     wchar_t temp[32768]{}; Require(GetTempPathW(32768, temp) != 0, "temp");
     root = std::filesystem::path(temp) / (L"ServerDeckPendingUnit-" + sd::Uuid()); sd::SecureDirectory(root);
-    Signer signer; const auto policy = signer.Policy();
+    Signer signer;
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+    Require(argc == 2, "installed resource fixture required");
+    const std::filesystem::path installedImage(argv[1]);
+    std::ifstream imageFile(installedImage, std::ios::binary);
+    const std::vector<uint8_t> imageBytes((std::istreambuf_iterator<char>(imageFile)), {});
+    const sd::install::Identity identity{imageBytes.size(), sd::Sha256(imageBytes.data(), imageBytes.size())};
+    const auto installedPolicy = sd::install::ReadFilePolicy(installedImage, identity);
+    Require(installedPolicy && installedPolicy->authority == CatalogAuthority::pq, "installed PQ authority");
+    const auto policy = *installedPolicy;
+#else
+    const auto policy = signer.Policy();
+#endif
     const std::string oldBytes = "verified old synthetic setup", newBytes(131073, 'n');
     const auto old = MakeRelease("0.2.0", oldBytes), next = MakeRelease("0.3.0", newBytes);
     const auto oldCatalog = signer.Catalog(old), newCatalog = signer.Catalog(next);
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+    {
+      const auto scenario = root / L"pq-authority-reject-legacy"; sd::SecureDirectory(scenario);
+      const sd::install::Paths paths{scenario / L"install", scenario / L"data", scenario / L"programs", sd::UserSid()};
+      const auto validator = [](const std::filesystem::path&, const Version&, const sd::install::Identity&) {};
+      PendingStore pqStore(paths, policy, validator); Transport transport; transport.body = oldBytes; std::atomic<bool> cancel{false};
+      const PendingCommit commit = [](const PendingWrite& write) { write([] {}); };
+      const auto ready = pqStore.Download(old, oldCatalog, 100000, transport, cancel, commit);
+      sd::install::Files files(paths); const auto consent = files.ReadRecord(L"pending/consent.v1");
+      auto corrupt = oldCatalog; corrupt.back() = 'x'; const auto requests = transport.requests;
+      Reject([&] { pqStore.Download(old, corrupt, 100000, transport, cancel, commit); }, "INVALID_CATALOG");
+      Require(transport.requests == requests && files.ReadRecord(L"pending/consent.v1") == consent,
+        "bad003 touched pending or transferred bytes");
+      // Valid legacy002 stays signed and intact, but cannot become installed-PQ authority.
+      LegacySigner legacy; auto legacyPolicy = legacy.Policy(); legacyPolicy.downloadHosts.push_back("github.com");
+      const auto legacyCatalog = legacy.Catalog(old, true);
+      Require(ParseCatalog(legacyCatalog, legacyPolicy, 100000).protocol == 2, "valid002 fixture");
+      Reject([&] { pqStore.Download(old, legacyCatalog, 100000, transport, cancel, commit); }, "INVALID_CATALOG");
+      Require(transport.requests == requests && files.ReadRecord(L"pending/consent.v1") == consent &&
+        pqStore.Restore()->consent.id == ready.consent.id, "legacy002 replaced PQ consent");
+      // Persist002 using its explicit authority, then reopen with installed-PQ roots.
+      const auto legacyScenario = root / L"old-pending-new-roots"; sd::SecureDirectory(legacyScenario);
+      const sd::install::Paths legacyPaths{legacyScenario / L"install", legacyScenario / L"data", legacyScenario / L"programs", sd::UserSid()};
+      PendingStore oldStore(legacyPaths, legacyPolicy, validator);
+      const auto oldReady = oldStore.Download(old, legacyCatalog, 100000, transport, cancel, commit);
+      sd::install::Files oldFiles(legacyPaths); const auto oldConsent = oldFiles.ReadRecord(L"pending/consent.v1");
+      PendingStore currentStore(legacyPaths, policy, validator);
+      Reject([&] { currentStore.Restore(); }, "INVALID_CATALOG");
+      Require(oldFiles.ReadRecord(L"pending/consent.v1") == oldConsent &&
+        oldFiles.Inspect(PendingPath(oldReady.consent.slot, L"ServerDeckSetup.exe")) == oldReady.consent.setup,
+        "PQ rejection deleted old signed bytes/consent");
+    }
+#endif
     {
       const auto scenario = root / L"static-catalog"; sd::SecureDirectory(scenario);
       const sd::install::Paths paths{scenario / L"install", scenario / L"data", scenario / L"programs", sd::UserSid()};
@@ -207,9 +271,11 @@ int main() {
       const PendingCommit cancelGate = [&](const PendingWrite&) { cancel = true; throw Failure("CANCELLED"); };
       Reject([&] { store.Download(next, newCatalog, 100000, transport, cancel, cancelGate); }, "CANCELLED"); cancel = false;
       Reject([&] { store.Download(next, oldCatalog, 100000, transport, cancel, commit); }, "RECOVERY_REQUIRED");
+#ifndef SERVERDECK_PQ_TEST_CATALOG
       const auto requests = transport.requests;
       Reject([&] { store.Download(next, newCatalog, 100101, transport, cancel, commit); }, "SOURCE_EXPIRED");
       Require(requests == transport.requests, "expired consent downloaded");
+#endif
       sd::install::Files files(paths); const auto inactive = 1 - first.consent.slot;
       const std::string foreign = "foreign bytes"; bool inserted = false;
       Reject([&] { store.Download(next, newCatalog, 100000, transport, cancel, commit, [&](uint64_t bytes, std::optional<uint64_t>) {
@@ -338,7 +404,11 @@ int main() {
     for (const auto* invalid : {"SDBUILD001\n0.2\n", "SDBUILD001\n0.2.0\nextra\n", "SDBUILD001\n0.2.0\r\n"})
       Reject([&] { sd::install::DecodeBuildVersion(invalid); }, "INVALID_ARTIFACT");
     for (const auto* scenarioName : {"restart-ready", "restart-timeout", "restart-invalid", "gui-ready", "gui-unconfigured", "gui-timeout", "gui-timeout-defer-io", "gui-timeout-defer-checkpoint", "gui-bad-cache", "helper-offline", "helper-invalid",
-        "helper-success", "helper-stale", "helper-registered", "helper-committed"}) {
+        "helper-success", "helper-stale", "helper-registered", "helper-committed"
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+        , "helper-pq-invalid-source", "helper-pq-legacy-source"
+#endif
+        }) {
       const auto scenario = root / sd::Wide(scenarioName); sd::SecureDirectory(scenario);
       const sd::install::Paths paths{scenario / L"install", scenario / L"data", scenario / L"programs", sd::UserSid()};
       const std::string app = "synthetic app", initialSetup = "initial installed setup";
@@ -408,6 +478,21 @@ int main() {
         Source source; source.bytes = signer.Catalog(old, true);
         std::vector<sd::install::MaintenanceStage> stages;
         const auto report = [&](sd::install::MaintenanceStage stage) { stages.push_back(stage); };
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+        if (mode == "helper-pq-invalid-source" || mode == "helper-pq-legacy-source") {
+          if (mode == "helper-pq-invalid-source") source.bytes.back() = 'x';
+          else { LegacySigner legacy; source.bytes = legacy.Catalog(old, true); }
+          const auto beforeConsent = files.ReadRecord(L"pending/consent.v1");
+          const auto before = *executor.Current();
+          Require(!sd::install::ApplySelectedPending(executor, pending, lease, ready.consent, candidate, policy, source, {}, report),
+            "untrusted fresh source applied");
+          Require(source.calls == 1 && executor.Current()->version == before.version && executor.Current()->app == before.app &&
+            executor.Current()->setup == before.setup && executor.Current()->consumedVersion.empty() &&
+            files.ReadRecord(L"pending/consent.v1") == beforeConsent && pending.Read(lease)->consent.id == ready.consent.id &&
+            files.Inspect(PendingPath(ready.consent.slot, L"ServerDeckSetup.exe")) == ready.consent.setup,
+            "untrusted fresh003/legacy002 changed installation or consent bytes");
+        } else
+#endif
         if (mode == "helper-offline") {
           source.failure = "NETWORK_UNAVAILABLE";
           Require(!sd::install::ApplySelectedPending(executor, pending, lease, ready.consent, candidate, policy, source, {}, report) &&

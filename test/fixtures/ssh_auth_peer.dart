@@ -17,6 +17,7 @@ import 'package:dartssh2/src/ssh_message.dart';
 import 'package:dartssh2/src/ssh_packet.dart';
 import 'package:dartssh2/src/utils/cipher_ext.dart';
 import 'package:pointycastle/export.dart';
+import 'package:pinenacl/tweetnacl.dart';
 
 enum SyntheticAuthReply { success, failure, partial }
 
@@ -31,6 +32,7 @@ final class MemoryAuthPeer implements SSHSocket {
     this.serverSignatureAlgorithms,
     this.fragmentSize,
     this.replyToPing = true,
+    this.syntheticHybridSecret,
   }) : _hostKey = hostKey {
     _sink = _MemorySink(_write, close, _closed.future);
   }
@@ -40,6 +42,7 @@ final class MemoryAuthPeer implements SSHSocket {
   final List<String>? serverSignatureAlgorithms;
   final int? fragmentSize;
   bool replyToPing;
+  final Uint8List? syntheticHybridSecret;
   bool authSuccessBeforeRequest = false;
   final _incoming = StreamController<Uint8List>();
   final _closed = Completer<void>();
@@ -72,7 +75,12 @@ final class MemoryAuthPeer implements SSHSocket {
   Future<void> get done => _closed.future;
 
   Uint8List _kexInit() => SSH_Message_KexInit(
-    kexAlgorithms: [SSHKexType.x25519Rfc.name, 'ext-info-s'],
+    kexAlgorithms: [
+      syntheticHybridSecret == null
+          ? SSHKexType.x25519Rfc.name
+          : SSHKexType.mlkem768x25519.name,
+      'ext-info-s',
+    ],
     serverHostKeyAlgorithms: [
       _hostKey is OpenSSHRsaKeyPair
           ? SSHHostkeyType.rsaSha256.name
@@ -157,7 +165,32 @@ final class MemoryAuthPeer implements SSHSocket {
         }
         final clientPublic = SSH_Message_KexECDH_Init.decode(payload)
             .ecdhPublicKey;
-        final secret = _kex.computeSecret(clientPublic);
+        late Uint8List encodedSecret, serverPublic;
+        if (syntheticHybridSecret == null) {
+          encodedSecret = SSHKexUtils.encodeClassicSecret(
+            _kex.computeSecret(clientPublic),
+          );
+          serverPublic = _kex.publicKey;
+        } else {
+          if (clientPublic.length != 1216)
+            throw StateError('Invalid hybrid client message');
+          final xSecret = Uint8List(32), combined = Uint8List(64);
+          TweetNaCl.crypto_scalarmult(
+            xSecret,
+            _kex.privateKey,
+            Uint8List.sublistView(clientPublic, 1184),
+          );
+          combined.setRange(0, 32, syntheticHybridSecret!);
+          combined.setRange(32, 64, xSecret);
+          encodedSecret = SSHKexUtils.encodeHybridSecret(
+            SHA256Digest().process(combined),
+          );
+          serverPublic = Uint8List(1120)
+            ..fillRange(0, 1088, 0x66)
+            ..setRange(1088, 1120, _kex.publicKey);
+          xSecret.fillRange(0, 32, 0);
+          combined.fillRange(0, 64, 0);
+        }
         final hostBlob = _hostKey.toPublicKey().encode();
         final hash = SSHKexUtils.computeExchangeHash(
           digest: SHA256Digest(),
@@ -167,14 +200,14 @@ final class MemoryAuthPeer implements SSHSocket {
           serverKexInit: _serverKex!,
           hostKey: hostBlob,
           clientPublicKey: clientPublic,
-          serverPublicKey: _kex.publicKey,
-          sharedSecret: secret,
+          serverPublicKey: serverPublic,
+          encodedSharedSecret: encodedSecret,
         );
         _sessionId ??= Uint8List.fromList(hash);
         Uint8List derive(SSHDeriveKeyType type, int length) =>
             SSHKexUtils.deriveKey(
               digest: SHA256Digest(),
-              sharedSecret: secret,
+              encodedSharedSecret: encodedSecret,
               exchangeHash: hash,
               keyType: type,
               sessionId: _sessionId!,
@@ -195,7 +228,7 @@ final class MemoryAuthPeer implements SSHSocket {
         _send(
           SSH_Message_KexECDH_Reply(
             hostPublicKey: hostBlob,
-            ecdhPublicKey: _kex.publicKey,
+            ecdhPublicKey: serverPublic,
             signature: _hostKey.sign(hash).encode(),
           ).encode(),
         );

@@ -707,6 +707,7 @@ Profile copyProfile(Profile p) => Profile()
   ..authKind = p.authKind
   ..credentialId = p.credentialId
   ..syncAutoBlocked = p.syncAutoBlocked
+  ..allowClassicalSsh = p.allowClassicalSsh
   ..endpointId = p.endpointId
   ..createdAt = p.createdAt
   ..updatedAt = p.updatedAt;

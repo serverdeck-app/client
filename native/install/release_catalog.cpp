@@ -1,4 +1,5 @@
 #include "release_catalog.h"
+#include "pq_signature.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "security.h"
@@ -81,7 +82,7 @@ struct Key {
   BCRYPT_KEY_HANDLE value = nullptr;
   ~Key() { if (value) BCryptDestroyKey(value); }
 };
-bool Verify(const std::string& publicHex, const std::string& payload,
+bool VerifyLegacy(const std::string& publicHex, const std::string& payload,
             const std::string* signatureHex) {
   Algorithm algorithm;
   const auto coordinates = Unhex(publicHex, 64);
@@ -167,14 +168,15 @@ bool AllowedDownload(const Policy& policy, const std::string& url) {
   const auto host = HttpsHost(url);
   return std::find(policy.downloadHosts.begin(), policy.downloadHosts.end(), host) != policy.downloadHosts.end();
 }
-Policy ParsePolicy(const std::string& text) {
+static Policy ParsePolicyImpl(const std::string& text, bool pq) {
   try {
-    if (text.empty() || text.size() > 8192) Invalid();
+    if (text.empty() || text.size() > (pq ? kPqPolicyLimit : 8192)) Invalid();
     const auto json = mcp::Decode(text);
-    if (json.object().size() != 5 || json.at("schema").integer() != 1) Invalid();
+    if (json.object().size() != 5 || json.at("schema").integer() != (pq ? 2 : 1)) Invalid();
     Policy policy;
-    policy.endpoint = json.at("endpoint").string();
-    HttpsHost(policy.endpoint);
+    policy.authority = pq ? CatalogAuthority::pq : CatalogAuthority::legacyBootstrap;
+    policy.sourceBytes = text;
+    policy.endpoint = json.at("endpoint").string(); HttpsHost(policy.endpoint);
     const auto format = json.at("storeFormat").integer();
     if (format <= 0 || format > UINT32_MAX) Invalid();
     policy.storeFormat = static_cast<uint32_t>(format);
@@ -190,30 +192,40 @@ Policy ParsePolicy(const std::string& text) {
     for (const auto& entry : keys) {
       if (entry.object().size() != 2) Invalid();
       const auto& id = entry.at("id").string();
-      const auto& key = entry.at("p256").string();
-      if (!KeyId(id) || !Verify(key, {}, nullptr) || !policy.publicKeys.emplace(id, key).second) Invalid();
+      const auto& key = entry.at(pq ? "mldsa65" : "p256").string();
+      if (!KeyId(id) || (pq ? !LowerHex(key, 1952 * 2) : !VerifyLegacy(key, {}, nullptr)) ||
+          !policy.publicKeys.emplace(id, key).second) Invalid();
     }
     return policy;
   } catch (const Failure&) { throw; }
   catch (...) { Invalid(); }
 }
+Policy ParsePolicy(const std::string& text) { return ParsePolicyImpl(text, true); }
+Policy ParseLegacyPolicy(const std::string& text) { return ParsePolicyImpl(text, false); }
 Catalog ParseCatalog(const std::string& envelope, const Policy& policy, uint64_t now) {
   Lines header(envelope);
   const auto format = header.Next();
-  if (format != "SDCATALOG001" && format != "SDCATALOG002") Invalid();
+  const bool pq = policy.authority == CatalogAuthority::pq;
+  if ((pq && format != "SDCATALOG003") ||
+      (!pq && (policy.authority != CatalogAuthority::legacyBootstrap ||
+        (format != "SDCATALOG001" && format != "SDCATALOG002")))) Invalid();
   const auto id = header.Next(), signature = header.Next();
-  if (!KeyId(id) || !LowerHex(signature, 128)) Invalid();
+  if (!KeyId(id) || !LowerHex(signature, pq ? 6618 : 128)) Invalid();
   const auto key = policy.publicKeys.find(id);
   if (key == policy.publicKeys.end()) throw Failure("SOURCE_UNTRUSTED");
   size_t offset = 0;
   for (int i = 0; i < 3; ++i) offset = envelope.find('\n', offset) + 1;
   const auto payload = envelope.substr(offset);
-  if (!Verify(key->second, payload, &signature)) throw Failure("SOURCE_UNTRUSTED");
+  if (pq) {
+    const auto publicKey = Unhex(key->second, 1952), signatureBytes = Unhex(signature, 3309);
+    if (sd_mldsa65_verify(publicKey.data(), publicKey.size(), signatureBytes.data(), signatureBytes.size(),
+        reinterpret_cast<const uint8_t*>(payload.data()), payload.size())) throw Failure("SOURCE_UNTRUSTED");
+  } else if (!VerifyLegacy(key->second, payload, &signature)) throw Failure("SOURCE_UNTRUSTED");
   Lines lines(payload);
-  const bool staticCatalog = format == "SDCATALOG002";
+  const bool staticCatalog = pq || format == "SDCATALOG002";
   if (lines.Next() != (staticCatalog ? "SDRELEASES002" : "SDRELEASES001")) Invalid();
   Catalog catalog;
-  catalog.protocol = staticCatalog ? 2 : 1;
+  catalog.protocol = pq ? 3 : staticCatalog ? 2 : 1;
   catalog.issued = Number(lines.Next());
   if (!staticCatalog) catalog.expires = Number(lines.Next());
   if ((catalog.issued > now && catalog.issued - now > 300) ||

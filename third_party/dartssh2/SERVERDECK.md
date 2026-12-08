@@ -1,7 +1,7 @@
 # ServerDeck policy variant
 
 Upstream source and MIT license are preserved. UPSTREAM.json records archive and
-per-file pristine hashes; patches/dartssh2-4.1.0-policy.patch records the three
+per-file pristine hashes; patches/dartssh2-4.1.0-policy.patch records the reviewed
 changed library files. Upstream README examples describe upstream defaults, not
 this stricter application variant.
 
@@ -75,3 +75,13 @@ injection exists only on the owned PTY options for adapter units. A timed-out
 queued gate callback is latched inactive; up to64 such active/retired admissions
 are retained until their original callbacks settle. Committed ciphertext keeps
 its flush/FIFO reservation independently from an action's returned unknown outcome.
+
+## Hybrid client exchange (2026-12-08)
+
+Injected async SSHKexHybrid owns ephemeral state; vendor never loads native code.
+Registered mlkem768x25519-sha256 uses exact byte-preserving SSH string K in H and
+all derivation/rekey paths, unlike classical mpint. Closed or replaced exchanges
+dispose private state and encoded secret buffers. Signature checks precede exposing
+negotiated method; application policy controls whether classical KEX is offered.
+No alternate retry after a hybrid error. Public registry is contractVersion5 with
+unchanged MCP protocol2025-11-25; policy mutation remains local UI only.

@@ -154,11 +154,12 @@ final class ProfileView extends PublicValue {
     required this.authKind,
     required this.hasCredential,
     required this.endpointId,
+    this.allowClassicalSsh = false,
   });
   final String profileId, displayName, host, username, endpointId;
   final int revision, connectionRevision, port;
   final AuthKind authKind;
-  final bool hasCredential;
+  final bool hasCredential, allowClassicalSsh;
   @override
   Map<String, Object?> toJson() => {
     'profileId': profileId,
@@ -171,6 +172,7 @@ final class ProfileView extends PublicValue {
     'authKind': authKind.name,
     'hasCredential': hasCredential,
     'endpointId': endpointId,
+    'allowClassicalSsh': allowClassicalSsh,
   };
 }
 
@@ -258,9 +260,10 @@ final class ConnectionView extends PublicValue {
     this.challenge,
     this.pendingInput,
     this.reconnectAttempt,
+    this.negotiatedKex,
   });
   final ConnectionState state;
-  final String? attemptId, sessionId;
+  final String? attemptId, sessionId, negotiatedKex;
   final FailureCode? failureCode;
   final TrustChallenge? challenge;
   final PendingInput? pendingInput;
@@ -270,6 +273,7 @@ final class ConnectionView extends PublicValue {
   @override
   Map<String, Object?> toJson() => {
     'state': state.name,
+    if (negotiatedKex != null) 'negotiatedKex': negotiatedKex,
     if (attemptId != null) 'attemptId': attemptId,
     if (sessionId != null) 'sessionId': sessionId,
     if (failureCode != null) 'failureCode': failureCode!.wire,
@@ -450,16 +454,19 @@ final class ProfilePatch {
     this.port,
     this.username,
     this.authentication,
+    this.allowClassicalSsh,
   });
   final String? displayName, host, username;
   final int? port;
   final AuthenticationInput? authentication;
+  final bool? allowClassicalSsh;
   bool get isEmpty =>
       displayName == null &&
       host == null &&
       port == null &&
       username == null &&
-      authentication == null;
+      authentication == null &&
+      allowClassicalSsh == null;
 }
 
 class TrustDecision {

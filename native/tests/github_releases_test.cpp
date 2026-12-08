@@ -28,7 +28,7 @@ struct Signer {
   Policy PolicyValue() {
     uint8_t blob[72]{}; ULONG length = 0;
     Require(BCryptExportKey(key, nullptr, BCRYPT_ECCPUBLIC_BLOB, blob, 72, &length, 0) >= 0 && length == 72, "public");
-    return ParsePolicy(sd::mcp::Encode(Json::Object{{"schema", 1}, {"endpoint", kGitHubLatest}, {"storeFormat", 2},
+    return ParseLegacyPolicy(sd::mcp::Encode(Json::Object{{"schema", 1}, {"endpoint", kGitHubLatest}, {"storeFormat", 2},
       {"downloadHosts", Json::Array{"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github-releases.githubusercontent.com"}},
       {"keys", Json::Array{Json::Object{{"id", "unit"}, {"p256", Hex(blob + 8, 64)}}}}}));
   }

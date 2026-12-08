@@ -1,19 +1,20 @@
 #include "update_service.h"
 #include "security.h"
 #include <bcrypt.h>
+#include "pq_unit_signer.h"
 #include <condition_variable>
 #include <iostream>
 
 namespace {
 void Require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
-struct Signer {
+struct LegacySigner {
   BCRYPT_ALG_HANDLE algorithm = nullptr;
   BCRYPT_KEY_HANDLE key = nullptr;
-  Signer() {
+  LegacySigner() {
     Require(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) >= 0, "algorithm");
     Require(BCryptGenerateKeyPair(algorithm, &key, 256, 0) >= 0 && BCryptFinalizeKeyPair(key, 0) >= 0, "key");
   }
-  ~Signer() { if (key) BCryptDestroyKey(key); if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0); }
+  ~LegacySigner() { if (key) BCryptDestroyKey(key); if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0); }
   static std::string Hex(const uint8_t* bytes, size_t length) {
     std::string result; constexpr char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < length; ++i) { result += hex[bytes[i] >> 4]; result += hex[bytes[i] & 15]; }
@@ -22,7 +23,7 @@ struct Signer {
   sd::updates::Policy Policy() {
     uint8_t blob[72]{}; ULONG length = 0;
     Require(BCryptExportKey(key, nullptr, BCRYPT_ECCPUBLIC_BLOB, blob, sizeof(blob), &length, 0) >= 0 && length == 72, "export");
-    return sd::updates::ParsePolicy("{\"schema\":1,\"endpoint\":\"https://updates.example/stable\",\"downloadHosts\":[\"assets.example\"],"
+    return sd::updates::ParseLegacyPolicy("{\"schema\":1,\"endpoint\":\"https://updates.example/stable\",\"downloadHosts\":[\"assets.example\"],"
       "\"storeFormat\":2,\"keys\":[{\"id\":\"unit\",\"p256\":\"" + Hex(blob + 8, 64) + "\"}]}");
   }
   std::string Catalog(const std::string& records, int count = 1) {
@@ -34,6 +35,12 @@ struct Signer {
     return "SDCATALOG001\nunit\n" + Hex(signature, 64) + '\n' + bytes;
   }
 };
+
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+using Signer = sd::test::PqUnitSigner;
+#else
+using Signer = LegacySigner;
+#endif
 std::string Record(const char* version = "0.2.0", const char* abi = "1") {
   return std::string(version) + "\nwindows-x64\n" + abi + "\n2\n99900\n12\n" + std::string(64, 'a') +
     "\n10\n" + std::string(64, 'b') + "\nhttps://assets.example/setup.exe\n0KLQtdGB0YI=\n";
@@ -118,7 +125,7 @@ struct Backend : sd::updates::PendingPersistence {
 };
 template<class F> void Reject(F action, const char* code) {
   try { action(); } catch (const sd::updates::Failure& error) { Require(std::string(error.what()) == code, "wrong code"); return; }
-  throw std::runtime_error("operation accepted");
+  throw std::runtime_error(std::string("operation accepted; expected ") + code);
 }
 }
 int main() {
@@ -197,7 +204,12 @@ int main() {
       source.bytes = signer.Catalog(Record("0.3.0") + Record(), 2);
       Require(Revalidate(source, policy, consent, cancelled, clock).version == consent.version, "consent retargeted");
       source.beforeReturn = [&] { now = 100101; };
+#ifdef SERVERDECK_PQ_TEST_CATALOG
+      Require(Revalidate(source, policy, consent, cancelled, clock).version == consent.version,
+        "static003 freshness incorrectly inherited legacy001 expiry");
+#else
       Reject([&] { Revalidate(source, policy, consent, cancelled, clock); }, "SOURCE_EXPIRED");
+#endif
       source.beforeReturn = {}; now = 100001;
       source.failure = "NETWORK_UNAVAILABLE"; Reject([&] { Revalidate(source, policy, consent, cancelled, clock); }, "NETWORK_UNAVAILABLE");
     }
@@ -287,12 +299,14 @@ int main() {
       backend.failRestore = false; service.Check(); service.Drain();
       Require(service.Read().state == "available", "restore failure not retryable");
     }
+#ifndef SERVERDECK_PQ_TEST_CATALOG
     {
       Backend backend; Artifacts artifacts; Source source; source.bytes = oldCatalog; now = 100000;
       UpdateService service(policy, current, store, &source, clock, &backend, &artifacts); service.Drain(); service.Check(); service.Drain();
       now = 100101; service.Download(oldRelease.version.text); service.Drain();
       Require(service.Read().code == "SOURCE_EXPIRED" && backend.downloads == 0, "expired consent reached persistence"); now = 100001;
     }
+#endif
     {
       Source source; source.bytes = oldCatalog; UpdateService service(policy, current, store, &source, clock);
       service.Check(); service.Drain();

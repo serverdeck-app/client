@@ -716,6 +716,10 @@ final class SyncApply implements RuntimeCapability {
       ..updatedAt = content.profile['updatedAt']! as int;
     if (old != null) {
       value.id = old.id;
+      value.allowClassicalSsh =
+          old.allowClassicalSsh &&
+          old.endpointId == fields.endpointId &&
+          old.username == fields.username;
       final credential = _domain.read((r) => r.credential(old.credentialId));
       if (credential == null) throw _storage;
       _secretRevisions[old.profileId] = credential.secretRevision;

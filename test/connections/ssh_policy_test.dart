@@ -9,6 +9,8 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/connections/host_signature.dart';
 import 'package:serverdeck/connections/private_signer.dart';
+import 'package:serverdeck/connections/pq_kex.dart';
+import 'package:serverdeck/crypto/native_crypto.dart';
 import 'package:serverdeck/connections/ssh_transport.dart';
 import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/profiles/credential_parser.dart';
@@ -34,9 +36,13 @@ final class Harness {
     Duration Function()? budget,
     AdmitSshWrite? admit,
     SSHSocket Function(MemoryAuthPeer)? wrap,
+    bool allowClassicalSsh = true,
+    PqCryptoPool? pqCrypto,
+    Uint8List? hybridSecret,
   }) {
     peer = MemoryAuthPeer(
       hostKey: host.key,
+      syntheticHybridSecret: hybridSecret,
       authReply: reply,
       expectedPassword: ' exact password ',
       serverSignatureAlgorithms: [
@@ -63,6 +69,8 @@ final class Harness {
             ).inspection,
           );
     transport = StrictSshTransport(
+      allowClassicalSsh: allowClassicalSsh,
+      pqCrypto: pqCrypto,
       socket: wrap?.call(peer) ?? peer,
       username: 'synthetic',
       credential: credential,
@@ -110,6 +118,16 @@ final class Harness {
     host.dispose();
     expect(peer.codecFailure, isNull);
   }
+}
+
+final class SyntheticPqWorker implements OwnedWorker<PqCryptoResult> {
+  SyntheticPqWorker(this.result) {
+    result.ignore();
+  }
+  @override
+  final Future<PqCryptoResult> result;
+  @override
+  Future<void> stop() async {}
 }
 
 final class DeferredSocket implements SSHSocket {
@@ -423,6 +441,10 @@ void main() {
       'hmac-sha2-512',
     ]);
     expect(strictSshAlgorithms.kex.map((a) => a.name), [
+      'mlkem768x25519-sha256',
+    ]);
+    expect(compatibleSshAlgorithms.kex.map((a) => a.name), [
+      'mlkem768x25519-sha256',
       'curve25519-sha256',
       'curve25519-sha256@libssh.org',
       'ecdh-sha2-nistp521',
@@ -438,6 +460,85 @@ void main() {
       'aes256-ctr',
       'aes128-ctr',
     ]);
+  });
+  test(
+    'default hybrid requirement rejects a classical peer before userauth',
+    () async {
+      final h = Harness(allowClassicalSsh: false);
+      try {
+        await expectLater(
+          h.transport.authenticated,
+          throwsA(failure(FailureCode.unsupportedServer)),
+        );
+        expect(h.peer.authRequests, isEmpty);
+        expect(h.observations, isEmpty);
+      } finally {
+        await h.close();
+      }
+    },
+  );
+  test('hybrid initial exchange and rekey authenticate the RFC10042 transcript and keys', () async {
+    final shared = Uint8List.fromList(List.generate(32, (n) => n + 4));
+    var pairs = 0, decapsulations = 0;
+    final pool = PqCryptoPool(
+      libraryPath: 'synthetic-only',
+      spawn: (request) async {
+        late PqCryptoResult result;
+        if (request.ciphertext == null) {
+          pairs++;
+          result = PqCryptoResult(
+            Uint8List.fromList(List.filled(1184, pairs)),
+            Uint8List.fromList(List.filled(2400, pairs + 10)),
+          );
+        } else {
+          expect(request.ciphertext!.length, 1088);
+          expect(request.ciphertext!.every((b) => b == 0x66), isTrue);
+          expect(request.secretKey!.every((b) => b == pairs + 10), isTrue);
+          decapsulations++;
+          result = PqCryptoResult(Uint8List.fromList(shared));
+        }
+        return SyntheticPqWorker(Future.value(result));
+      },
+    );
+    final h = Harness(
+      allowClassicalSsh: false,
+      pqCrypto: pool,
+      hybridSecret: shared,
+    );
+    try {
+      await h.transport.authenticated;
+      expect(h.transport.negotiatedKex, 'mlkem768x25519-sha256');
+      expect(h.peer.authenticated, isTrue);
+      h.peer.beginRekey(h.host.key);
+      await h.transport.ping();
+      expect(pairs, 2);
+      expect(decapsulations, 2);
+      expect(h.peer.exchanges, 2);
+      expect(h.peer.authRequests, hasLength(1));
+      expect(h.transport.negotiatedKex, 'mlkem768x25519-sha256');
+    } finally {
+      await h.close();
+      await pool.dispose();
+    }
+  });
+  test('hybrid backend failure never retries classical despite explicit compatibility', () async {
+    final pool = PqCryptoPool(
+      libraryPath: 'synthetic-only',
+      spawn: (_) async =>
+          SyntheticPqWorker(Future.error(const NativeCryptoFailure())),
+    );
+    final h = Harness(pqCrypto: pool, hybridSecret: Uint8List(32));
+    try {
+      await expectLater(
+        h.transport.authenticated,
+        throwsA(failure(FailureCode.unsupportedServer)),
+      );
+      expect(h.peer.authRequests, isEmpty);
+      expect(h.peer.clientMessageIds.where((id) => id == 20), hasLength(1));
+    } finally {
+      await h.close();
+      await pool.dispose();
+    }
   });
   for (final key in <String?>[null, 'ed25519-encrypted', 'rsa2048-encrypted']) {
     test(
@@ -772,6 +873,7 @@ void main() {
       final entered = Completer<void>(), trust = Completer<bool>();
       var hosts = 0;
       final transport = StrictSshTransport(
+        allowClassicalSsh: true,
         socket: peer,
         username: 'synthetic',
         credential: PasswordCredential(Uint8List.fromList([120])),
