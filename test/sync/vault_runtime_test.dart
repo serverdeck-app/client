@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:serverdeck/domain/app_operations.dart';
 import 'package:serverdeck/runtime/platform_ports.dart';
+import 'package:serverdeck/runtime/update_activity.dart';
 import 'package:serverdeck/sync/sync_http.dart';
 import 'package:serverdeck/sync/sync_owner.dart';
 import 'package:serverdeck/sync/sync_recovery.dart';
@@ -47,6 +49,7 @@ class _Secrets implements PlatformSecretPort {
 
 class _Harness {
   final h = LifecycleHarness(), life = _Life();
+  final updateActivity = UpdateActivity();
   late final SyncRuntime runtime;
   late final _Secrets secrets;
   late final Map<String, Object?> head;
@@ -115,7 +118,11 @@ class _Harness {
     };
     runtime = SyncRuntime(
       domain: h.local.feature.repository,
-      gate: h.local.feature.gate,
+      gate: DomainCommandGate(
+        actors: h.local.feature.actors,
+        state: h.local.feature.state,
+        updateActivity: updateActivity,
+      ),
       actor: h.local.feature.actors.owner,
       connections: h.local.batches,
       secrets: secrets,
@@ -149,6 +156,7 @@ class _Harness {
   int get heads => h.count('/v1/vault/head');
   Future<void> dispose() async {
     await runtime.dispose();
+    updateActivity.dispose();
     await life.controller.close();
     await h.dispose();
   }
@@ -161,6 +169,22 @@ void main() {
     await h.setup();
   });
   tearDown(() async => h.dispose());
+  test(
+    'vault restore timer resumes after denied Windows restart admission',
+    () async {
+      await h.start();
+      h.admitted = false;
+      h.updateActivity.closeAdmission();
+      await h.tick();
+      expect(h.heads, 0);
+      expect(h.runtime.owner.vault.view.phase, SyncVaultPhase.unavailable);
+      h.admitted = true;
+      h.updateActivity.resolveAdmission(true);
+      await featureTurns(32);
+      expect(h.heads, greaterThan(0));
+      expect(h.runtime.owner.vault.view.phase, SyncVaultPhase.ready);
+    },
+  );
   test('explicit inspect/cancel after resume owns the key even while old native unprotect is pending', () async {
     final native = Completer<void>();
     h.secrets.hold = native;

@@ -8,6 +8,7 @@ import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/profiles/profile_controller.dart';
 import 'package:serverdeck/profiles/profile_form.dart';
 import 'package:serverdeck/profiles/profile_view.dart';
+import 'package:serverdeck/runtime/platform_ports.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/ui/deck_components.dart';
 
@@ -431,6 +432,7 @@ Future<ProfileController> mount(
   WidgetTester tester,
   WorkflowOperations operations, {
   Future<void> Function()? applicationSettings,
+  PlatformCapabilities capabilities = PlatformCapabilities.windows,
 }) async {
   var counter = 10;
   final controller = ProfileController(
@@ -449,12 +451,21 @@ Future<ProfileController> mount(
           controller: controller,
           pickKey: () async => null,
           onApplicationSettings: applicationSettings,
+          capabilities: capabilities,
         ),
       ),
     ),
   );
   await tester.pumpAndSettle();
   return controller;
+}
+
+Future<void> chooseProfileAction(WidgetTester tester, String action) async {
+  final menu = find.byTooltip('Действия профиля');
+  await tester.ensureVisible(menu);
+  await tester.tap(menu);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(action));
 }
 
 Future<void> saveNew(WidgetTester tester) async {
@@ -480,6 +491,43 @@ Future<void> finish(WidgetTester tester) async {
 }
 
 void main() {
+  for (final capabilities in PlatformCapabilities.values) {
+    testWidgets(
+      'SSH actions are available from the default workspace on ${capabilities.name}',
+      (tester) async {
+        final ops = WorkflowOperations()..pin = 'SHA256:public-pin';
+        ops.profile = ops.make();
+        await mount(tester, ops, capabilities: capabilities);
+        expect(find.text('Подключиться'), findsNothing);
+        await tester.tap(find.text('Synthetic server'));
+        await tester.pumpAndSettle();
+        expect(find.text('Задания'), findsNothing);
+        final header = find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.label == 'Подключение сервера',
+        );
+        Finder inHeader(String label) =>
+            find.descendant(of: header, matching: find.text(label));
+        expect(inHeader('Synthetic server'), findsOneWidget);
+        expect(inHeader('Не подключён'), findsOneWidget);
+        await tester.tap(inHeader('Подключиться'));
+        await tester.pumpAndSettle();
+        expect(ops.connects, 1);
+        await tester.tap(inHeader('Проверить и принять ключ'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Принять ключ').last);
+        await tester.pumpAndSettle();
+        expect(inHeader('Отключиться'), findsOneWidget);
+        final tabs = tester.widget<DeckTabs>(find.byType(DeckTabs));
+        expect(tabs.selected, 0);
+        if (capabilities == PlatformCapabilities.android) {
+          expect(tabs.labels, ['ПО', 'Настройки']);
+        }
+        await finish(tester);
+      },
+    );
+  }
   testWidgets(
     'classical SSH exception requires affirmative local confirmation and can be revoked',
     (tester) async {
@@ -676,13 +724,9 @@ void main() {
           } else {
             await tester.tap(find.text('Synthetic server'));
             await tester.pumpAndSettle();
-            await tester.tap(find.text('Настройки'));
-            await tester.pumpAndSettle();
-            await tester.ensureVisible(
-              find.text(dialog == 'edit' ? 'Изменить' : 'Удалить'),
-            );
-            await tester.tap(
-              find.text(dialog == 'edit' ? 'Изменить' : 'Удалить'),
+            await chooseProfileAction(
+              tester,
+              dialog == 'edit' ? 'Изменить профиль' : 'Удалить профиль',
             );
           }
           await tester.pumpAndSettle();
@@ -803,7 +847,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Synthetic server'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Задания'));
+      expect(find.text('Задания'), findsNothing);
+      await tester.tap(find.text('Мониторинг'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Настройки приложения'));
       await tester.pumpAndSettle();
@@ -815,7 +860,7 @@ void main() {
     },
   );
   testWidgets(
-    'server selection scopes all four tabs, search does not select or connect',
+    'server selection scopes available tabs, search does not select or connect',
     (tester) async {
       final ops = TwoProfileOperations()..profile = WorkflowOperations().make();
       final c = await mount(tester, ops);
@@ -840,7 +885,8 @@ void main() {
       await tester.pump();
       expect(c.selected, TwoProfileOperations.secondaryId);
       expect(ops.connects, 0);
-      for (final section in ['ПО', 'Задания']) {
+      expect(find.text('Задания'), findsNothing);
+      for (final section in ['ПО', 'Мониторинг']) {
         await tester.tap(find.text(section));
         await tester.pumpAndSettle();
         expect(
@@ -850,7 +896,7 @@ void main() {
       }
       await tester.tap(find.text('Настройки'));
       await tester.pumpAndSettle();
-      expect(find.text('Изменить'), findsOneWidget);
+      expect(find.byTooltip('Действия профиля'), findsOneWidget);
       expect(find.text('Nginx'), findsNothing);
       await finish(tester);
     },
@@ -910,8 +956,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Настройки'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Изменить'));
-      await tester.tap(find.text('Изменить'));
+      await chooseProfileAction(tester, 'Изменить профиль');
       await tester.pumpAndSettle();
       final fields = find.descendant(
         of: find.byType(ProfileForm),
@@ -952,8 +997,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Настройки'));
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Изменить'));
-        await tester.tap(find.text('Изменить'));
+        await chooseProfileAction(tester, 'Изменить профиль');
         await tester.pumpAndSettle();
         final fields = find.descendant(
           of: find.byType(ProfileForm),
@@ -1010,8 +1054,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Настройки'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Изменить'));
-      await tester.tap(find.text('Изменить'));
+      await chooseProfileAction(tester, 'Изменить профиль');
       await tester.pumpAndSettle();
       final fields = find.descendant(
         of: find.byType(ProfileForm),
@@ -1047,7 +1090,7 @@ void main() {
       expect(find.byType(Dialog), findsOneWidget);
       await tester.tap(find.text('Принять ключ').last);
       await tester.pumpAndSettle();
-      expect(ops.accepts, 1);
+      expect(ops.accepts, 0);
       expect(ops.pin, isNull);
       expect(find.byType(Dialog), findsOneWidget);
       await tester.tap(find.text('Отмена').last);
@@ -1077,7 +1120,7 @@ void main() {
       expect(ops.accepts, 1);
       expect(ops.pin, 'SHA256:first-public');
       expect(find.byType(Dialog), findsNothing);
-      expect(find.byTooltip('Подключён'), findsOneWidget);
+      expect(find.text('Подключён'), findsOneWidget);
       await tester.ensureVisible(find.byTooltip('Снять выбор сервера'));
       await tester.tap(find.byTooltip('Снять выбор сервера'));
       await tester.pumpAndSettle();
@@ -1215,8 +1258,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Настройки'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Изменить'));
-      await tester.tap(find.text('Изменить'));
+      await chooseProfileAction(tester, 'Изменить профиль');
       await tester.pumpAndSettle();
       final fields = find.descendant(
         of: find.byType(ProfileForm),
@@ -1283,7 +1325,7 @@ void main() {
       await tester.tap(find.text('Продолжить'));
       await tester.pumpAndSettle();
       expect(ops.phrases, 1);
-      expect(find.byTooltip('Подключён'), findsOneWidget);
+      expect(find.text('Подключён'), findsOneWidget);
       await finish(tester);
     },
   );

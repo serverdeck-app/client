@@ -14,11 +14,12 @@ class FakePlatform implements RuntimePlatform {
   bool exitLatch = false, failActivation = false, failExit = false;
   int activationCloses = 0, exits = 0, restartRequests = 0;
   bool acceptRestart = true, restartIntent = false;
-  String? restartVersion;
+  String? restartVersion, restartPreparedId;
   @override
-  Future<bool> requestUpdateRestart(String version) async {
+  Future<bool> requestUpdateRestart(String version, String preparedId) async {
     restartRequests++;
     restartVersion = version;
+    restartPreparedId = preparedId;
     restartIntent = acceptRestart;
     return acceptRestart;
   }
@@ -48,7 +49,7 @@ class FakePlatform implements RuntimePlatform {
   }
 
   @override
-  Future<bool> restore() async {
+  Future<bool> restore({bool afterShutdownFailure = false}) async {
     visible = true;
     return true;
   }

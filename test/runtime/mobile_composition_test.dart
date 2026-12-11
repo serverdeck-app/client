@@ -26,7 +26,7 @@ const _epoch = '00000000-0000-4000-8000-000000000001';
 class _MobilePlatform extends FakePlatform {
   int restores = 0;
   @override
-  Future<bool> restore() async {
+  Future<bool> restore({bool afterShutdownFailure = false}) async {
     restores++;
     throw UnsupportedError('No desktop window');
   }

@@ -15,6 +15,7 @@ import '../profiles/key_envelope.dart';
 import '../profiles/profile_owner.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 import '../monitoring/linux_metrics.dart';
 import '../monitoring/monitoring_job.dart';
 import '../monitoring/monitoring_models.dart';
@@ -229,6 +230,7 @@ final class ConnectionOwner
   Duration get _elapsed => _now?.call() ?? _clock.elapsed;
   final _entries = <String, _ConnectionEntry>{}, _generations = <String, int>{};
   final _live = <_ConnectionEntry>{}, _pending = <Future<void>>{};
+  UpdateActivity? updateActivity;
   final _quarantine = <String, Set<_ConnectionEntry>>{};
   final _profileBatches = <String, _ProfileMutationBatch>{};
   final _changes = StreamController<void>.broadcast();
@@ -765,6 +767,8 @@ final class ConnectionOwner
     _Reconnect? reconnect,
   }) async {
     _ConnectionEntry? started;
+    final background =
+        autoCancellation != null || (reconnect?.entry.background ?? false);
     final result = await getGate().submit(actor, (context) {
       _admit();
       void checkAuto() {
@@ -797,7 +801,15 @@ final class ConnectionOwner
         );
       if (isQuarantined(versions.endpointId)) throw _cleanup;
       final old = _entries[profileId];
-      if (old != null && _live.contains(old)) return _view(old);
+      if (old != null && _live.contains(old)) {
+        if (old.background && !background) {
+          old.background = false;
+          old.releaseUpdateActivity = updateActivity?.begin(
+            UpdateBlocker.connection,
+          );
+        }
+        return _view(old);
+      }
       if (_live.length >= maxLive)
         throw const OperationFailure(
           FailureCode.resourceExhausted,
@@ -827,6 +839,7 @@ final class ConnectionOwner
             _id(),
             _advance(profileId),
             automatic: autoCancellation != null || reconnect != null,
+            background: background,
             manualApproval:
                 actor is UiActor &&
                 autoCancellation == null &&
@@ -842,6 +855,11 @@ final class ConnectionOwner
           );
           _entries[profileId] = e;
           _live.add(e);
+          if (!e.background) {
+            e.releaseUpdateActivity = updateActivity?.begin(
+              UpdateBlocker.connection,
+            );
+          }
           // This dial factory starts inside the actual guarded admission effect.
           e.dial = OwnedSshDial(e.host, e.port, begin: _beginDial);
           started = e;
@@ -853,7 +871,7 @@ final class ConnectionOwner
           profileRevision: reconnect == null ? expectedRevision : null,
         ),
       );
-    });
+    }, blocksUpdate: !background);
     if (started != null) _track(_run(started!));
     return result;
   }
@@ -868,6 +886,7 @@ final class ConnectionOwner
       _validateProfile(profileId);
       return connection(profileId);
     }),
+    blocksUpdate: false,
   );
 
   Future<void> _run(_ConnectionEntry e) async {
@@ -1688,6 +1707,7 @@ final class ConnectionOwner
       capture(); // Retain any exact handle created before the invalidation latch.
       await Future.wait(operations);
       _live.remove(e);
+      e.releaseUpdateActivity?.call();
       _quarantine[e.endpointId]?.remove(e);
       if (!isQuarantined(e.endpointId)) _quarantine.remove(e.endpointId);
       e.state = e.targetState;
@@ -1832,6 +1852,7 @@ final class _ConnectionEntry {
     this.attemptId,
     this.startGeneration, {
     required this.automatic,
+    required this.background,
     required this.manualApproval,
   }) : profileId = p.profileId,
        endpointId = p.endpointId,
@@ -1865,6 +1886,8 @@ final class _ConnectionEntry {
       attemptId;
   final int port, credentialRevision, connectionRevision, startGeneration;
   final bool automatic, manualApproval;
+  bool background;
+  void Function()? releaseUpdateActivity;
   final bool allowClassicalSsh;
   final String? keyType;
   final int? keyBits;

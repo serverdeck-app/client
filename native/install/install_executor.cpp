@@ -1,6 +1,10 @@
 #include "install_executor.h"
 #include "mcp_json.h"
+#include "update_records.h"
+#include "update_service.h"
+#include <exception>
 #include <sstream>
+#include <string_view>
 
 namespace sd::install {
 namespace {
@@ -17,6 +21,61 @@ bool ManagesStartup(const updates::Version& version) {
   static const auto first = updates::ParseVersion("0.3.12");
   return !(version < first);
 }
+struct CommitMetadata { std::string id, installationHash; };
+std::optional<CommitMetadata> ReadCommit(const Files& files) {
+  const auto text = files.ReadInstallationRecord(L"commit.v1");
+  if (!text) return {};
+  if (text->empty() || text->back() != '\n' || text->find('\r') != std::string::npos || text->find('\0') != std::string::npos) Block();
+  std::istringstream lines(*text); std::string header, id, hash, extra;
+  if (!std::getline(lines, header) || header != "SDCOMMIT001" || !std::getline(lines, id) ||
+      !mcp::CanonicalUuid(id) || !std::getline(lines, hash) || hash.size() != 64 ||
+      hash.find_first_not_of("0123456789abcdef") != std::string::npos || std::getline(lines, extra)) Block();
+  return CommitMetadata{std::move(id), std::move(hash)};
+}
+std::optional<std::string> ReadVerifiedCommit(const Files& files, const Installation& record) {
+  auto commit = ReadCommit(files);
+  if (!commit || commit->installationHash != RecordHash(record)) return {};
+  return std::move(commit->id);
+}
+}
+std::optional<CommittedInstallation> ReadCommittedInstallation(const Files& files) {
+  std::exception_ptr unreadable;
+  const auto observe = [&](auto read) -> decltype(read()) {
+    try { return read(); }
+    catch (const std::exception& error) {
+      if (std::string_view(error.what()) == "RECOVERY_REQUIRED") throw;
+      if (!unreadable) unreadable = std::current_exception();
+      return {};
+    }
+  };
+  const auto present = [&](const wchar_t* name) {
+    return observe([&] { return std::optional<bool>{files.HasInstallationObject(name)}; });
+  };
+  if (present(L"journal.v1") == true) Block();
+  const auto installationPresent = present(L"installation.v1");
+  const auto commitPresent = present(L"commit.v1");
+  if (installationPresent == false || commitPresent == false) {
+    if (installationPresent == true || commitPresent == true ||
+        present(L"ServerDeck.exe") == true || present(L"ServerDeckSetup.exe") == true) Block();
+    if (unreadable) std::rethrow_exception(unreadable);
+    return {};
+  }
+  auto record = observe([&]() -> std::optional<Installation> {
+    const auto text = files.ReadInstallationRecord(L"installation.v1");
+    if (!text) Block();
+    auto installed = DecodeInstallation(*text);
+    if (installed.sid != Utf8(files.roots().sid)) Block();
+    return installed;
+  });
+  auto commit = observe([&] {
+    auto result = ReadCommit(files);
+    if (!result) Block();
+    return result;
+  });
+  if (record && commit && commit->installationHash != RecordHash(*record)) Block();
+  if (unreadable) std::rethrow_exception(unreadable);
+  if (!record || !commit) Block();
+  return CommittedInstallation{std::move(*record), std::move(commit->id)};
 }
 Executor::Executor(Files& files, Lease& lease, Registration& registration, SetupValidator validator, Checkpoint checkpoint)
     : files_(files), lease_(lease), registration_(registration), validateSetup_(std::move(validator)), checkpoint_(std::move(checkpoint)) {
@@ -31,15 +90,12 @@ void Executor::CheckSid(const Installation& record) const { if (record.sid != Ut
 bool Executor::Matches(const std::wstring& path, const Identity& identity) {
   return files_.Exists(path) && files_.Inspect(path) == identity;
 }
+std::optional<std::string> Executor::VerifiedCommitId(const Installation& record) {
+  return ReadVerifiedCommit(files_, record);
+}
 bool Executor::Committed(const Installation& record, const std::string& transaction) {
-  if (!files_.Exists(L"commit.v1")) return false;
-  const auto text = files_.ReadRecord(L"commit.v1");
-  if (text.size() > kRecordLimit || text.empty() || text.back() != '\n' || text.find('\r') != std::string::npos || text.find('\0') != std::string::npos) Block();
-  std::istringstream lines(text); std::string header, id, hash, extra;
-  if (!std::getline(lines, header) || header != "SDCOMMIT001" || !std::getline(lines, id) ||
-      !mcp::CanonicalUuid(id) || !std::getline(lines, hash) || hash.size() != 64 ||
-      hash.find_first_not_of("0123456789abcdef") != std::string::npos || std::getline(lines, extra)) Block();
-  return (transaction.empty() || id == transaction) && hash == RecordHash(record);
+  const auto id = VerifiedCommitId(record);
+  return id && (transaction.empty() || *id == transaction);
 }
 void Executor::Commit(const Installation& record, const std::string& id) {
   if (!mcp::CanonicalUuid(id)) Block();
@@ -48,14 +104,10 @@ void Executor::Commit(const Installation& record, const std::string& id) {
 }
 std::optional<Installation> Executor::Current() {
   Guard();
-  if (files_.Exists(L"journal.v1")) Block();
-  if (!files_.Exists(L"installation.v1")) {
-    if (files_.Exists(L"ServerDeck.exe") || files_.Exists(L"ServerDeckSetup.exe") || files_.Exists(L"commit.v1")) Block();
-    return {};
-  }
-  auto record = DecodeInstallation(files_.ReadRecord(L"installation.v1")); CheckSid(record);
-  if (!Committed(record) || !Matches(L"ServerDeck.exe", record.app) || !Matches(L"ServerDeckSetup.exe", record.setup)) Block();
-  return record;
+  auto current = ReadCommittedInstallation(files_);
+  if (!current) return {};
+  if (!files_.MatchesInstalledArtifacts(current->installed)) Block();
+  return std::move(current->installed);
 }
 void Executor::CleanupTransaction() {
   for (const auto* name : {L"ServerDeck.new", L"ServerDeckSetup.new", L"ServerDeck.previous", L"ServerDeckSetup.previous"}) files_.Remove(name);
@@ -64,12 +116,64 @@ void Executor::CleanupTransaction() {
 }
 Installation Executor::PrepareStartup() {
   Guard(); files_.CleanupStaging(); Recover();
+  return VerifyStartup();
+}
+Installation Executor::VerifyStartup() {
   const auto current = Current(); if (!current) Block();
   validateSetup_(files_.Path(L"ServerDeckSetup.exe"), current->version, current->app);
   return *current;
 }
+std::string Executor::CurrentCommitId(const Installation& record) {
+  Guard();
+  CheckSid(record);
+  const auto id = VerifiedCommitId(record);
+  if (!id) Block();
+  return *id;
+}
 void Executor::Recover() {
   Guard();
+  RecoverJournal();
+  ReconcileApplyOutcome();
+}
+void Executor::ReconcileApplyOutcome() {
+  updates::OutcomeStore outcomes(files_.roots());
+  auto outcome = outcomes.ReadApply();
+  if (!outcome || outcome->state != updates::ApplyState::applying) return;
+  const auto current = Current();
+  if (!current) Block();
+  validateSetup_(files_.Path(L"ServerDeckSetup.exe"), current->version, current->app);
+  const bool installed = current->version == outcome->target && current->app == outcome->app &&
+    current->setup == outcome->setup && Committed(*current, outcome->attempt);
+  outcome->state = installed ? updates::ApplyState::installed : updates::ApplyState::failed;
+  if (!installed) outcome->code = "UPDATE_INTERRUPTED";
+  outcomes.Save(*outcome, lease_);
+}
+void Executor::ReconcileUpdateSchedule(const Journal& journal) {
+#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
+  // The legacy channel's migration helper cannot register automatic updates.
+  (void)journal;
+#else
+  if (journal.kind != Operation::update) return;
+  try {
+    auto store = updates::MakeFilePreferenceStore(files_.roots());
+    auto preferences = store->Load();
+    if (!preferences.policyGeneration) return;
+    const bool enabled = preferences.mode == updates::UpdateMode::automatic;
+    const bool wasUnconfirmed = !preferences.schedulerCode.empty();
+    if (!wasUnconfirmed) {
+      preferences.schedulerCode = "SCHEDULER_UNAVAILABLE";
+      store->Save(preferences);
+    }
+    registration_.SetUpdateSchedule(enabled, enabled && wasUnconfirmed);
+    preferences.schedulerCode.clear();
+    store->Save(preferences);
+  } catch (const std::exception&) {
+    // The installation is committed. A failed operation leaves its
+    // diagnostic and a revoked task has no permission to update.
+  }
+#endif
+}
+void Executor::RecoverJournal() {
   if (!files_.Exists(L"journal.v1")) return;
   auto journal = DecodeJournal(files_.ReadRecord(L"journal.v1"));
   CheckSid(journal.target); if (journal.previous) CheckSid(*journal.previous);
@@ -89,7 +193,9 @@ void Executor::Recover() {
     validateSetup_(files_.Path(L"ServerDeckSetup.exe"), journal.target.version, journal.target.app);
     if (!observed.registrationMatchesTarget) registration_.Set(journal.target);
     if (!registration_.Matches(journal.target)) Block();
-    Commit(journal.target, journal.id); CleanupTransaction(); return;
+    Commit(journal.target, journal.id);
+    ReconcileUpdateSchedule(journal);
+    CleanupTransaction(); return;
   }
   const auto startupMatches = [&] {
     if (!ManagesStartup(journal.target.version)) return true;
@@ -103,7 +209,9 @@ void Executor::Recover() {
     if (registration_.Matches(journal.target) && startupMatches()) {
       journal.stage = Stage::registered;
       files_.WriteRecord(L"journal.v1", EncodeJournal(journal));
-      Commit(journal.target, journal.id); CleanupTransaction(); return;
+      Commit(journal.target, journal.id);
+      ReconcileUpdateSchedule(journal);
+      CleanupTransaction(); return;
     }
     observed.registrationMatchesTarget = false;
     plan = PlanRecovery(journal, observed);
@@ -175,7 +283,9 @@ InstallResult Executor::Repair() {
     if (!registration_.Matches(*current) || (configureStartup && !registration_.StartupMatches()))
       throw updates::Failure("STORAGE_IO");
     repair.stage = Stage::registered; files_.WriteRecord(L"journal.v1", EncodeJournal(repair)); Point("registered");
-    Commit(*current, repair.id); CleanupTransaction(); return InstallResult::repaired;
+    Commit(*current, repair.id);
+    ReconcileUpdateSchedule(repair);
+    CleanupTransaction(); return InstallResult::repaired;
   } catch (const std::exception&) {
     Recover();
     if (registration_.Matches(*current) &&
@@ -185,7 +295,8 @@ InstallResult Executor::Repair() {
     throw;
   }
 }
-InstallResult Executor::Apply(const Package& package, bool confirmed, const updates::Release* consented) {
+InstallResult Executor::Apply(const Package& package, bool confirmed, const updates::Release* consented,
+    const UpdateAdmission* admission) {
   if (!confirmed) return InstallResult::cancelled;
   Guard(); Recover(); files_.CleanupStaging(); registration_.CheckOwnership();
   const auto previous = Current();
@@ -196,6 +307,8 @@ InstallResult Executor::Apply(const Package& package, bool confirmed, const upda
     target.consumedVersion = target.version.text; target.consumedSetupHash = target.setup.hash;
   }
   EncodeInstallation(target);
+  if (admission && (!consented || !admission->beforePrepared || !mcp::CanonicalUuid(admission->attempt) ||
+      !previous || !(previous->version < target.version))) throw updates::Failure("SOURCE_CHANGED");
   if (previous && target.version < previous->version) throw updates::Failure("RELEASE_INCOMPATIBLE");
   const bool configureStartup = ManagesStartup(target.version);
   if (configureStartup) registration_.CheckStartup();
@@ -210,8 +323,11 @@ InstallResult Executor::Apply(const Package& package, bool confirmed, const upda
     target.setup.size + 64ull * 1024 * 1024;
   if (files_.FreeBytes() < required) throw updates::Failure("DISK_SPACE");
   PrepareRecovery(previous, package, target); Point("recovery");
-  Journal journal{Utf8(Uuid()), previous ? Operation::update : Operation::install, Stage::prepared, previous, target};
-  files_.WriteRecord(L"journal.v1", EncodeJournal(journal)); Point("journal");
+  Journal journal{admission ? admission->attempt : Utf8(Uuid()), previous ? Operation::update : Operation::install,
+    Stage::prepared, previous, target};
+  const auto prepared = EncodeJournal(journal);
+  if (admission) { admission->beforePrepared(); Point("update-admitted"); }
+  files_.WriteRecord(L"journal.v1", prepared); Point("journal");
   try {
     files_.WriteArtifact(L"ServerDeck.new", package.app.data, package.app.size);
     files_.WriteArtifact(L"ServerDeckSetup.new", package.setup.data, package.setup.size);
@@ -230,12 +346,14 @@ InstallResult Executor::Apply(const Package& package, bool confirmed, const upda
     if (!registration_.Matches(target) || (configureStartup && !registration_.StartupMatches()))
       throw updates::Failure("STORAGE_IO");
     journal.stage = Stage::registered; files_.WriteRecord(L"journal.v1", EncodeJournal(journal)); Point("registered");
-    Commit(target, journal.id); Point("committed"); CleanupTransaction();
+    Commit(target, journal.id); Point("committed");
+    ReconcileUpdateSchedule(journal);
+    CleanupTransaction();
     return InstallResult::installed;
   } catch (const std::exception&) {
     try {
       Recover();
-      if (Committed(target) && Matches(L"ServerDeck.exe", target.app) && Matches(L"ServerDeckSetup.exe", target.setup) &&
+      if (Committed(target, admission ? journal.id : std::string{}) && Matches(L"ServerDeck.exe", target.app) && Matches(L"ServerDeckSetup.exe", target.setup) &&
           registration_.Matches(target))
         return InstallResult::installed;
     } catch (...) { Block(); }

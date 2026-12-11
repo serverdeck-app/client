@@ -2,6 +2,7 @@
 #include "../../native/include/setup_package.h"
 #include "../../native/include/mcp_json.h"
 #include "../../native/include/github_releases.h"
+#include "../../native/include/update_schedule.h"
 #include <sstream>
 
 sd::updates::Version UpdateBuildVersion() {
@@ -62,8 +63,13 @@ std::unique_ptr<UpdateRuntime> CreateUpdateRuntime(const ServerDeckHostArgsV1& a
   }
   auto runtime = std::make_unique<UpdateRuntime>();
   runtime->preferences = sd::updates::MakeFilePreferenceStore(paths);
+  runtime->outcomes = std::make_unique<sd::updates::OutcomeStore>(paths);
   if (policy) runtime->pending = std::make_unique<sd::updates::PendingStore>(paths, *policy, sd::install::ValidateEmbeddedSetup);
   runtime->service = std::make_unique<sd::updates::UpdateService>(policy, current, *runtime->preferences,
-    nullptr, sd::updates::UpdateService::Clock{}, runtime->pending.get(), nullptr, installed);
+    nullptr, sd::updates::UpdateService::Clock{}, runtime->pending.get(), nullptr, installed, runtime->outcomes.get(),
+    sd::updates::UpdateService::WorkerLauncher{}, [paths](bool enabled, bool revalidate) {
+      sd::install::Lease maintenance(paths, false, 0);
+      sd::install::ReconcileWindowsUpdateTask(paths, enabled, revalidate);
+    });
   return runtime;
 }

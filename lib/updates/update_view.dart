@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../ui/deck_components.dart';
+import '../runtime/update_activity.dart';
 import 'update_owner.dart';
 
 String _failure(String? code) => switch (code) {
@@ -22,18 +24,44 @@ String _failure(String? code) => switch (code) {
   'DISK_SPACE' => 'Недостаточно свободного места для обновления.',
   'OWNER_RUNNING' => 'Для установки выйдите из ServerDeck через меню трея.',
   'BUSY' => 'Другая операция обновления ещё не завершена.',
+  'SCHEDULER_UNAVAILABLE' => 'Windows не подтвердила задачу автообновления.',
+  'AUTO_HELPER_UNSUPPORTED' => 'Для этого выпуска доступна ручная загрузка.',
+  'LEGACY_HELPER_UNSUPPORTED' => 'Установщик этого выпуска не поддерживает проверку при отзыве последней версии. Повторите проверку позже.',
+  'MANUAL_PENDING' => 'Ожидает применения вручную подготовленный выпуск.',
+  'OWNER_OTHER_LOGON' => 'Обновление ждёт активного сеанса Windows.',
+  'GUI_LAUNCH_FAILED' => 'Не удалось снова открыть ServerDeck.',
+  'UPDATE_INTERRUPTED' => 'Установка обновления прервалась.',
   'CANCELLED' => 'Проверка или скачивание отменены.',
   'RECOVERY_REQUIRED' =>
     'Файлы установки требуют восстановления полным доверенным установщиком.',
   _ => 'Не удалось прочитать или сохранить состояние обновления.',
 };
+String _modeLabel(UpdateMode mode) => switch (mode) {
+  UpdateMode.automatic => 'Автоматически',
+  UpdateMode.notify => 'Только уведомлять',
+  UpdateMode.manual => 'Вручную',
+};
+
+String _installerSize(int bytes) {
+  const kib = 1024, mib = kib * 1024, gib = mib * 1024;
+  if (bytes >= gib) return '${(bytes / gib).toStringAsFixed(1)} ГиБ';
+  if (bytes >= mib) return '${(bytes / mib).toStringAsFixed(1)} МиБ';
+  if (bytes >= kib) return '${(bytes / kib).toStringAsFixed(1)} КиБ';
+  return '$bytes Б';
+}
 
 /// Global settings content. The runtime owns its route and every nested prompt;
 /// this widget only presents state and requests explicit consent through C14.
 class UpdateView extends StatefulWidget {
-  const UpdateView({super.key, required this.owner, this.onRestart});
+  const UpdateView({
+    super.key,
+    required this.owner,
+    this.onRestart,
+    this.automaticUpdateWait,
+  });
   final UpdateOwner owner;
-  final Future<bool> Function(String version)? onRestart;
+  final Future<bool> Function(String version, String preparedId)? onRestart;
+  final ValueListenable<UpdateBlocker?>? automaticUpdateWait;
   @override
   State<UpdateView> createState() => _UpdateViewState();
 }
@@ -54,9 +82,21 @@ class _UpdateViewState extends State<UpdateView> {
 
   Future<void> _restartConfirmed() async {
     final owner = widget.owner, version = widget.owner.snapshot.preparedVersion;
+    final preparedId = owner.snapshot.preparedId;
+    final authority = owner.snapshot.preparedAuthority;
+    final policyGeneration = owner.snapshot.policyGeneration;
+    const changedSelection =
+        'Готовность выбранного выпуска изменилась. Если установка ещё доступна, подтвердите её заново.';
+    bool matchesSelection() =>
+        owner.snapshot.preparedVersion == version &&
+        owner.snapshot.preparedId == preparedId &&
+        owner.snapshot.preparedAuthority == authority &&
+        (authority != 'automatic' ||
+            owner.snapshot.policyGeneration == policyGeneration);
     if (_pending ||
         !owner.canRestart ||
         version == null ||
+        preparedId == null ||
         widget.onRestart == null)
       return;
     final callback = widget.onRestart!;
@@ -85,15 +125,24 @@ class _UpdateViewState extends State<UpdateView> {
     if (!mounted ||
         !identical(owner, widget.owner) ||
         confirmed != true ||
-        !owner.canRestart ||
-        owner.snapshot.preparedVersion != version ||
         callback != widget.onRestart)
       return;
+    if (!owner.canRestart || !matchesSelection()) {
+      setState(() => _restartError = changedSelection);
+      return;
+    }
     await _run(() async {
-      final accepted = await callback(version);
-      if (mounted)
+      final accepted = await callback(version, preparedId);
+      if (!accepted) await owner.refresh();
+      if (mounted && identical(owner, widget.owner))
         setState(
-          () => _restartError = accepted ? null : 'Не удалось начать обновление. Обновите состояние и повторите попытку.',
+          () => _restartError = accepted
+              ? null
+              : owner.error != null
+              ? 'Не удалось прочитать состояние пакета после отказа в перезапуске.'
+              : !matchesSelection()
+              ? changedSelection
+              : 'Перезапуск отклонён. Если пакет по-прежнему готов, можно повторить попытку.',
         );
     });
   }
@@ -106,48 +155,6 @@ class _UpdateViewState extends State<UpdateView> {
     } finally {
       if (mounted) setState(() => _pending = false);
     }
-  }
-
-  Future<void> _confirm() async {
-    final owner = widget.owner, offer = widget.owner.snapshot.offer;
-    if (offer == null) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      useRootNavigator: false,
-      builder: (dialogContext) => DeckDialogLayout(
-        title: 'Подготовить обновление ${offer.version}?',
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Будет скачан полный установщик: ${offer.setupSize} байт.'),
-            const Text(
-              'После проверки этот выпуск установится при следующем запуске программы. '
-              'После подготовки можно обновить и перезапустить приложение или выйти через меню трея и запустить его позже. '
-              'Профили, настройки и защищённые учётные данные сохранятся.',
-            ),
-          ],
-        ),
-        actions: [
-          DeckButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Отмена'),
-          ),
-          DeckButton(
-            kind: DeckButtonKind.primary,
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Скачать и установить при следующем запуске'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted ||
-        !identical(owner, widget.owner) ||
-        confirmed != true ||
-        owner.snapshot.state != UpdateState.available ||
-        !identical(owner.snapshot.offer, offer))
-      return;
-    unawaited(owner.download(offer));
   }
 
   @override
@@ -165,16 +172,47 @@ class _UpdateViewState extends State<UpdateView> {
               label: 'Текущая версия',
               value: snapshot.currentVersion,
             ),
-            SwitchListTile(
-              title: const Text('Проверять обновления автоматически'),
-              subtitle: const Text(
-                'Раз в час. Скачивание начинается только после вашего подтверждения.',
-              ),
-              value: snapshot.enabled,
+            const Text('Режим обновлений'),
+            DropdownButton<UpdateMode>(
+              isExpanded: true,
+              value: snapshot.mode,
+              items: [
+                for (final mode in UpdateMode.values)
+                  DropdownMenuItem(value: mode, child: Text(_modeLabel(mode))),
+              ],
               onChanged: _pending
                   ? null
-                  : (value) => unawaited(owner.setEnabled(value)),
+                  : (value) {
+                      if (value != null)
+                        unawaited(_run(() => owner.setMode(value)));
+                    },
             ),
+            Text(switch (snapshot.mode) {
+              UpdateMode.automatic => 'ServerDeck проверяет, скачивает и устанавливает обновления, когда приложение свободно.',
+              UpdateMode.notify => 'ServerDeck проверяет выпуски раз в час. Скачивание запускается вручную.',
+              UpdateMode.manual => 'Проверка и скачивание запускаются вручную.',
+            }),
+            if (snapshot.schedulerCode != null) ...[
+              DeckNotice(
+                title: snapshot.mode == UpdateMode.automatic
+                    ? 'Фоновое расписание недоступно'
+                    : 'Не удалось удалить задачу автообновления',
+                message: snapshot.mode == UpdateMode.automatic
+                    ? _failure(snapshot.schedulerCode)
+                    : 'Автообновление выключено. Windows ещё не подтвердила удаление задачи.',
+                tone: DeckTone.warning,
+              ),
+              DeckButton(
+                onPressed: _pending
+                    ? null
+                    : () => unawaited(_run(owner.retrySchedule)),
+                child: Text(
+                  snapshot.mode == UpdateMode.automatic
+                      ? 'Повторить настройку расписания'
+                      : 'Повторить удаление задачи',
+                ),
+              ),
+            ],
             DeckTimestamp(
               label: 'Последняя попытка',
               value: _date(snapshot.lastAttempt),
@@ -201,6 +239,38 @@ class _UpdateViewState extends State<UpdateView> {
                   ? DeckTone.warning
                   : DeckTone.neutral,
             ),
+            if (snapshot.lastOutcome case final outcome?)
+              DeckNotice(
+                title: switch (outcome.state) {
+                  'installed' => 'Обновление установлено',
+                  'applying' => 'Применяется обновление',
+                  'waiting' => 'Установка ожидает',
+                  _ => 'Обновление не установлено',
+                },
+                message: [
+                  if (outcome.targetVersion != null)
+                    'Версия ${outcome.targetVersion}.',
+                  if (outcome.code != null) _failure(outcome.code),
+                ].join(' '),
+                tone: outcome.state == 'failed'
+                    ? DeckTone.warning
+                    : DeckTone.neutral,
+              ),
+            if (snapshot.lastCheckOutcome case final check?
+                when check.code != null &&
+                    check.code != snapshot.code &&
+                    check.code != snapshot.lastOutcome?.code)
+              DeckNotice(
+                title: check.stage == 'handoff'
+                    ? 'Установка обновления не началась'
+                    : check.state == 'waiting'
+                    ? 'Проверка ждёт продолжения'
+                    : 'Последняя проверка не завершилась',
+                message: check.stage == 'handoff' && check.code == 'CANCELLED'
+                    ? 'Разрешение на автоматическое обновление изменилось.'
+                    : _failure(check.code),
+                tone: DeckTone.warning,
+              ),
             if (owner.error != null || snapshot.code != null)
               DeckNotice(
                 title: 'Обновление не завершено',
@@ -226,7 +296,7 @@ class _UpdateViewState extends State<UpdateView> {
               DeckKeyValue(label: 'Новая версия', value: offer.version),
               DeckKeyValue(
                 label: 'Размер установщика',
-                value: '${offer.setupSize} байт',
+                value: _installerSize(offer.setupSize),
               ),
               DeckTimestamp(
                 label: 'Дата выпуска',
@@ -265,11 +335,26 @@ class _UpdateViewState extends State<UpdateView> {
             if (snapshot.state == UpdateState.ready)
               DeckNotice(
                 title: 'Установщик проверен',
-                message: widget.onRestart == null
+                message: snapshot.preparedAuthority == 'automatic'
+                    ? 'Выпуск готов к автоматическому применению.'
+                    : widget.onRestart == null
                     ? 'Когда будете готовы, выйдите из ServerDeck через меню трея, затем снова запустите программу. Обновление применится до открытия данных.'
                     : 'Можно обновить и перезапустить приложение сейчас или продолжить работу и запустить его позже. Обновление применится до открытия данных.',
                 nextStep: 'Текущие SSH-подключения продолжают работать до вашего выхода.',
                 tone: DeckTone.success,
+              ),
+            if (owner.canRestart &&
+                snapshot.preparedAuthority == 'automatic' &&
+                widget.automaticUpdateWait != null)
+              ValueListenableBuilder<UpdateBlocker?>(
+                valueListenable: widget.automaticUpdateWait!,
+                builder: (context, blocker, _) => blocker == null
+                    ? const SizedBox.shrink()
+                    : Text(blocker.message),
+              ),
+            if (snapshot.state == UpdateState.available)
+              const Text(
+                'После скачивания и проверки выпуск установится при следующем запуске. Профили, настройки и учётные данные сохранятся.',
               ),
             DeckActions(
               children: [
@@ -288,10 +373,14 @@ class _UpdateViewState extends State<UpdateView> {
                 if (snapshot.state == UpdateState.available) ...[
                   DeckButton(
                     kind: DeckButtonKind.primary,
-                    onPressed: _pending || owner.error != null
+                    onPressed:
+                        _pending ||
+                            owner.error != null ||
+                            offer == null ||
+                            snapshot.code == 'LEGACY_HELPER_UNSUPPORTED'
                         ? null
-                        : () => _run(_confirm),
-                    child: const Text('Подготовить обновление'),
+                        : () => unawaited(owner.download(offer)),
+                    child: const Text('Скачать обновление'),
                   ),
                   DeckButton(
                     onPressed: _pending ? null : () => unawaited(owner.defer()),

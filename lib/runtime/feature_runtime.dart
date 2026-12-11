@@ -34,6 +34,7 @@ import 'native_platform.dart';
 import 'local_diagnostics.dart';
 import 'platform_ports.dart';
 import 'owned_work.dart';
+import 'update_activity.dart';
 import '../sync/sync_runtime.dart';
 import '../sync/sync_http.dart';
 import '../sync/sync_transport.dart';
@@ -53,6 +54,7 @@ final class FeatureRuntime implements RuntimeCapability {
     required this.repository,
     required this.signer,
     required this.isRunning,
+    this.updateActivity,
   }) : _windows = platform,
        secrets = platform,
        keyPicker = platform,
@@ -80,6 +82,7 @@ final class FeatureRuntime implements RuntimeCapability {
     Duration Function()? connectionClock,
     ScheduleOwnedDeadline? connectionSchedule,
   }) : _windows = null,
+       updateActivity = null,
        _ownerEpoch = ownerEpoch,
        _dataRoot = dataRoot,
        _beginDial = beginDial,
@@ -117,6 +120,7 @@ final class FeatureRuntime implements RuntimeCapability {
       monotonicNow: _connectionClock,
       schedule: _connectionSchedule,
     );
+    connections.updateActivity = updateActivity;
     state = CanonicalOperationState(
       actors: actors,
       repository: repository,
@@ -128,6 +132,7 @@ final class FeatureRuntime implements RuntimeCapability {
     gate = DomainCommandGate(
       actors: actors,
       state: state,
+      updateActivity: updateActivity,
       onFailure: (error, stack) => diagnostics.record('command', error, stack),
     );
     final receipts = ReceiptBook(signer, utcNow);
@@ -145,6 +150,7 @@ final class FeatureRuntime implements RuntimeCapability {
       receipts: receipts,
       newId: newId,
       utcNow: utcNow,
+      updateActivity: updateActivity,
     );
     profiles = ProfileOwner(
       onFailure: (error, stack) => diagnostics.record('profile', error, stack),
@@ -155,6 +161,7 @@ final class FeatureRuntime implements RuntimeCapability {
       connections: connections,
       newId: newId,
       utcNow: utcNow,
+      updateActivity: updateActivity,
     );
     operations = OwnedAppOperations(profiles, connections, trust);
     _capabilities = [
@@ -177,6 +184,7 @@ final class FeatureRuntime implements RuntimeCapability {
       getGrants: () => grants,
       getRouter: () => router,
       utcNow: utcNow,
+      updateActivity: updateActivity,
       onUnavailable: () =>
           mcpError = 'Канал MCP недоступен. Повторите его запуск в настройках.',
     );
@@ -209,6 +217,7 @@ final class FeatureRuntime implements RuntimeCapability {
       connections: connections,
       configuration: () => consoleSettings.snapshot,
       newId: newId,
+      updateActivity: updateActivity,
     );
     monitoring = MonitoringOwner(
       historyStore: repository,
@@ -224,6 +233,7 @@ final class FeatureRuntime implements RuntimeCapability {
       connections: connections,
       newId: newId,
       utcNow: utcNow,
+      updateActivity: updateActivity,
     );
     updates = UpdateOwner(
       port: NativeUpdatePort(platform),
@@ -296,6 +306,12 @@ final class FeatureRuntime implements RuntimeCapability {
 
   final ReceiptSigner signer;
   final bool Function() isRunning;
+  final UpdateActivity? updateActivity;
+  UpdateBlocker? automaticUpdateBlocker() {
+    if (!_initialized || _stopped) return UpdateBlocker.unknown;
+    return sync?.loginInProgress == true ? UpdateBlocker.data : null;
+  }
+
   late final ActorAuthority actors;
   late final CanonicalOperationState state;
   late final DomainCommandGate gate;
@@ -372,14 +388,21 @@ final class FeatureRuntime implements RuntimeCapability {
   Future<void> retryMcp() async {
     if (_stopped) return;
     if (!capabilities.supportsMcp) throw UnsupportedError('MCP unavailable');
+    final reservation = updateActivity?.pendingAdmission;
+    if (reservation != null && !await reservation) return;
+    final release = updateActivity?.begin(UpdateBlocker.mcp);
     try {
-      await pipe.setEnabled(false);
-    } catch (_) {
-      mcpError = 'Не удалось закрыть прежние каналы MCP. Повторите закрытие.';
-      return;
+      try {
+        await pipe.setEnabled(false);
+      } catch (_) {
+        mcpError = 'Не удалось закрыть прежние каналы MCP. Повторите закрытие.';
+        return;
+      }
+      _initialized = false;
+      await initialize();
+    } finally {
+      release?.call();
     }
-    _initialized = false;
-    await initialize();
   }
 
   Future<void> _each(Future<void> Function(RuntimeCapability) action) async {

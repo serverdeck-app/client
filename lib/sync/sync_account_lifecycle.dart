@@ -79,7 +79,11 @@ final class SyncAccountLifecycle implements RuntimeCapability {
   String get id => 'sync-account-lifecycle';
 
   void _alive() {
-    if (_stopped || _disposed || owner._disposed || owner._paused)
+    if (_stopped ||
+        _disposed ||
+        owner._disposed ||
+        owner._paused ||
+        owner.updateActivity?.pendingAdmission != null)
       throw const SyncTransportCancelled();
   }
 
@@ -190,6 +194,10 @@ final class SyncAccountLifecycle implements RuntimeCapability {
       );
     if (preview._used || !identical(preview._owner, this))
       return Future.error(_disconnectConflict);
+    if (owner.updateActivity?.pendingAdmission != null) {
+      return Future.error(const SyncTransportCancelled());
+    }
+    final release = owner.updateActivity?.begin(UpdateBlocker.data);
     preview._used = true;
     final result = _disconnect(
       preview,
@@ -199,6 +207,7 @@ final class SyncAccountLifecycle implements RuntimeCapability {
     );
     _pending = result;
     void done() {
+      release?.call();
       if (identical(_pending, result)) {
         _pending = null;
         _cancel = null;
@@ -485,9 +494,11 @@ final class SyncAccountLifecycle implements RuntimeCapability {
     _alive();
     final cancel = _cancel = SyncCancellation();
     final unlink = owner._cancel.listen(cancel.cancel);
+    final release = owner.updateActivity?.begin(UpdateBlocker.data);
     final future = _auxiliary = action();
     void done() {
       unlink();
+      release?.call();
       if (identical(_auxiliary, future)) {
         _auxiliary = null;
         _cancel = null;

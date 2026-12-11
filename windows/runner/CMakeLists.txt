@@ -21,8 +21,12 @@ add_library(${BINARY_NAME} SHARED
   "../../native/install/maintenance_handoff.cpp"
   "../../native/install/install_executor.cpp"
   "../../native/install/install_registration.cpp"
+  "../../native/install/update_schedule.cpp"
+  "../../native/install/update_session.cpp"
   "../../native/install/setup_package.cpp"
     "../../native/install/update_service.cpp"
+    "../../native/install/update_records.cpp"
+    "../../native/install/update_resume.cpp"
     "../../native/install/artifact_transfer.cpp"
     "../../native/install/pending_update.cpp"
   "../../native/install/pending_lifecycle.cpp"
@@ -72,7 +76,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
-target_link_libraries(${BINARY_NAME} PRIVATE bcrypt advapi32 ole32 shell32 user32 crypt32 winhttp ws2_32 uuid shlwapi ktmw32)
+target_link_libraries(${BINARY_NAME} PRIVATE bcrypt advapi32 ole32 oleaut32 shell32 user32 crypt32 winhttp ws2_32 uuid shlwapi ktmw32 taskschd wtsapi32)
 target_include_directories(${BINARY_NAME} PRIVATE "../../native/include")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 

@@ -11,12 +11,16 @@ import 'package:serverdeck/updates/update_view.dart';
 
 import '../runtime/fakes.dart';
 
+const _prepared = '20000000-0000-4000-8000-000000000001';
+
 class Port implements UpdatePort {
   UpdateSnapshot value = const UpdateSnapshot(
     currentVersion: '0.1.2',
-    enabled: false,
+    mode: UpdateMode.manual,
     state: UpdateState.idle,
     preparedVersion: '0.1.1',
+    preparedId: _prepared,
+    preparedAuthority: 'manual',
   );
   bool readFails = false;
   @override
@@ -26,15 +30,17 @@ class Port implements UpdatePort {
   }
 
   @override
-  Future<bool> check() async => true;
+  Future<bool> check(UpdateCheckOrigin origin) async => true;
   @override
-  Future<bool> download(String version) async => true;
+  Future<bool> download(String version, String offerId) async => true;
   @override
   Future<void> cancel() async {}
   @override
-  Future<void> defer() async {}
+  Future<UpdateSnapshot> defer() async => value;
   @override
-  Future<void> setEnabled(bool enabled) async {}
+  Future<UpdateSnapshot> setMode(UpdateMode mode) async => value.withMode(mode);
+  @override
+  Future<UpdateSnapshot> retrySchedule() async => value;
 }
 
 void main() {
@@ -45,10 +51,12 @@ void main() {
     for (final code in ['NETWORK_UNAVAILABLE', 'CANCELLED']) {
       port.value = UpdateSnapshot(
         currentVersion: '0.1.2',
-        enabled: false,
+        mode: UpdateMode.manual,
         state: UpdateState.failed,
         code: code,
         preparedVersion: '0.1.1',
+        preparedId: _prepared,
+        preparedAuthority: 'manual',
       );
       await owner.start();
       await owner.refresh();
@@ -56,18 +64,22 @@ void main() {
     }
     port.value = const UpdateSnapshot(
       currentVersion: '0.1.2',
-      enabled: false,
+      mode: UpdateMode.manual,
       state: UpdateState.failed,
       preparedVersion: '0.1.1',
+      preparedId: _prepared,
+      preparedAuthority: 'manual',
       preparedCode: 'RELEASE_REVOKED',
     );
     await owner.refresh();
     expect(owner.canRestart, isFalse);
     port.value = const UpdateSnapshot(
       currentVersion: '0.1.2',
-      enabled: false,
+      mode: UpdateMode.manual,
       state: UpdateState.checking,
       preparedVersion: '0.1.1',
+      preparedId: _prepared,
+      preparedAuthority: 'manual',
     );
     await owner.refresh();
     expect(owner.canRestart, isFalse);
@@ -92,12 +104,12 @@ void main() {
     addTearDown(runtime.dispose);
     addTearDown(platform.controller.close);
     await runtime.start();
-    expect(await runtime.requestUpdateRestart('0.1.1'), isFalse);
+    expect(await runtime.requestUpdateRestart('0.1.1', _prepared), isFalse);
     expect(runtime.acceptsOperations, isTrue);
     expect(store.closed, isFalse);
     platform.acceptRestart = true;
     store.failWrites = true;
-    expect(await runtime.requestUpdateRestart('0.1.1'), isTrue);
+    expect(await runtime.requestUpdateRestart('0.1.1', _prepared), isTrue);
     expect(runtime.state, RuntimeState.shutdownBlocked);
     expect(platform.exits, 0);
     expect(
@@ -124,8 +136,8 @@ void main() {
       addTearDown(runtime.dispose);
       addTearDown(platform.controller.close);
       await runtime.start();
-      final a = runtime.requestUpdateRestart('0.1.1');
-      final b = runtime.requestUpdateRestart('0.1.1');
+      final a = runtime.requestUpdateRestart('0.1.1', _prepared);
+      final b = runtime.requestUpdateRestart('0.1.1', _prepared);
       await Future<void>.delayed(Duration.zero);
       expect(platform.restartRequests, 1);
       expect(platform.exits, 0);
@@ -200,21 +212,22 @@ void main() {
     },
   );
   testWidgets(
-    'restart confirmation cancel, stale prepared version, and accepted callback',
+    'restart confirmation rejects a replacement package of the same version',
     (tester) async {
       final port = Port();
       final owner = UpdateOwner(port: port, currentVersion: '0.1.2');
       addTearDown(owner.dispose);
       await owner.start();
-      final calls = <String>[];
+      const replacementId = '20000000-0000-4000-8000-000000000002';
+      final calls = <(String, String)>[];
       await tester.pumpWidget(
         MaterialApp(
           theme: BrandTheme.light,
           home: Scaffold(
             body: UpdateView(
               owner: owner,
-              onRestart: (version) async {
-                calls.add(version);
+              onRestart: (version, preparedId) async {
+                calls.add((version, preparedId));
                 return true;
               },
             ),
@@ -234,9 +247,11 @@ void main() {
       await open();
       port.value = const UpdateSnapshot(
         currentVersion: '0.1.2',
-        enabled: false,
+        mode: UpdateMode.manual,
         state: UpdateState.idle,
-        preparedVersion: '0.1.4',
+        preparedVersion: '0.1.1',
+        preparedId: replacementId,
+        preparedAuthority: 'manual',
       );
       await owner.refresh();
       await tester.pump();
@@ -250,7 +265,7 @@ void main() {
         find.widgetWithText(DeckButton, 'Обновить и перезапустить').last,
       );
       await tester.pumpAndSettle();
-      expect(calls, ['0.1.4']);
+      expect(calls, [('0.1.1', replacementId)]);
       await tester.pumpWidget(const SizedBox());
     },
   );

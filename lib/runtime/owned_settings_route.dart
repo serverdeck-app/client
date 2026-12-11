@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../ui/deck_components.dart';
+import 'update_activity.dart';
+import 'update_activity_scope.dart';
 
 /// A single owner-bound MCP route. Its nested Navigator owns every child prompt.
 class OwnedSettingsRoute {
@@ -14,9 +16,11 @@ class OwnedSettingsRoute {
     required Widget child,
     String title = 'Настройки приложения',
     required VoidCallback onChanged,
+    UpdateActivity? updateActivity,
   }) async {
     if (_retired || _route != null) return;
     final navigator = Navigator.of(context, rootNavigator: true);
+    final dialogs = UpdateDialogObserver(updateActivity);
     late final DialogRoute<void> route;
     route = DialogRoute<void>(
       context: context,
@@ -25,6 +29,7 @@ class OwnedSettingsRoute {
         child: SizedBox(
           height: MediaQuery.sizeOf(dialogContext).height * .6,
           child: Navigator(
+            observers: [dialogs],
             onGenerateRoute: (_) =>
                 MaterialPageRoute<void>(builder: (_) => child),
           ),
@@ -45,6 +50,7 @@ class OwnedSettingsRoute {
     try {
       await navigator.push<void>(route);
     } finally {
+      dialogs.dispose();
       if (identical(_route, route)) {
         _route = null;
         _navigator = null;

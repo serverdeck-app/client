@@ -1,4 +1,5 @@
 #include "install_registration.h"
+#include "update_schedule.h"
 #include "uninstall.h"
 #include <ktmw32.h>
 #include <shobjidl.h>
@@ -286,6 +287,9 @@ void WindowsRegistration::CheckStartup() {
 void WindowsRegistration::SetStartup() { registry_->EnsureStartup(StartupCommand(paths_)); }
 bool WindowsRegistration::StartupMatches() { return registry_->Startup() == StartupCommand(paths_); }
 void WindowsRegistration::RemoveStartup() { registry_->RemoveStartup(StartupCommand(paths_)); }
+void WindowsRegistration::SetUpdateSchedule(bool enabled, bool revalidate) {
+  ReconcileWindowsUpdateTask(paths_, enabled, revalidate);
+}
 void WindowsRegistration::Remove() {
   CheckOwnership(); shortcuts_->Remove(paths_.programs / L"ServerDeck.lnk"); registry_->Remove();
 }

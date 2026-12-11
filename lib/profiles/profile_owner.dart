@@ -1,4 +1,5 @@
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -57,6 +58,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
     required this.newId,
     required this.utcNow,
     this.onFailure,
+    this.updateActivity,
   });
   final DomainCommandGate gate;
   final DomainRepository repository;
@@ -66,6 +68,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
   final String Function() newId;
   final int Function() utcNow;
   final void Function(Object, StackTrace)? onFailure;
+  final UpdateActivity? updateActivity;
   final Set<WorkCancellation> _tokens = {};
   final Set<Future<void>> _pending = {};
   bool _stopped = false;
@@ -143,6 +146,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
         );
       }),
     ),
+    blocksUpdate: false,
   );
 
   @override
@@ -162,6 +166,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
         );
       }),
     ),
+    blocksUpdate: false,
   );
 
   @override
@@ -486,6 +491,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
     Future<OperationResult<MutationValue>> Function(WorkCancellation) body,
   ) async {
     final cancellation = WorkCancellation();
+    final release = updateActivity?.begin(UpdateBlocker.data);
     final done = Completer<void>();
     _tokens.add(cancellation);
     _pending.add(done.future);
@@ -512,6 +518,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
       _tokens.remove(cancellation);
       _pending.remove(done.future);
       done.complete();
+      release?.call();
     }
   }
 

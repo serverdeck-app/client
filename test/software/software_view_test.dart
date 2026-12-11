@@ -4,6 +4,8 @@ import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/receipt_book.dart';
+import 'package:serverdeck/runtime/update_activity.dart';
+import 'package:serverdeck/runtime/update_activity_scope.dart';
 import 'package:serverdeck/software/software_models.dart';
 import 'package:serverdeck/software/software_owner.dart';
 import 'package:serverdeck/software/software_view.dart';
@@ -124,12 +126,16 @@ void main() {
     VoidCallback? console,
     ValueChanged<String>? logs,
     ProfileView? target,
+    UpdateActivity? updateActivity,
     bool settle = true,
   }) async {
     final projection = target ?? h.profile;
     await tester.pumpWidget(
       MaterialApp(
         theme: BrandTheme.dark,
+        builder: (context, child) => updateActivity == null
+            ? child!
+            : UpdateActivityScope(activity: updateActivity, child: child!),
         home: Scaffold(
           body: SingleChildScrollView(
             child: SoftwareView(
@@ -151,8 +157,14 @@ void main() {
     }
   }
 
-  Future<void> click(WidgetTester tester, String text) async {
-    final target = find.text(text);
+  Future<void> click(
+    WidgetTester tester,
+    String text, {
+    bool dialog = false,
+  }) async {
+    final target = dialog
+        ? find.descendant(of: find.byType(Dialog), matching: find.text(text))
+        : find.text(text);
     await tester.ensureVisible(target.first);
     await tester.tap(target.first);
     for (var i = 0; i < 6; i++) {
@@ -160,6 +172,11 @@ void main() {
       await tester.runAsync(() => featureTurns());
     }
     await tester.pumpAndSettle();
+  }
+
+  Future<void> deleteSelected(WidgetTester tester) async {
+    await click(tester, 'Удалить карточку');
+    await click(tester, 'Удалить карточку', dialog: true);
   }
 
   Future<String> seed(
@@ -197,6 +214,24 @@ void main() {
     open.onPressed!();
     await tester.pumpAndSettle();
   }
+
+  testSoftwareWidgets('delete cannot use consent across a changed SSH target', (
+    tester,
+  ) async {
+    final id = await seed(tester);
+    await show(tester);
+    await toggle(tester, id);
+    await click(tester, 'Удалить карточку');
+    h.repository.state.profiles[profile]!.connectionRevision++;
+    await click(tester, 'Удалить карточку', dialog: true);
+    expect(h.repository.state.softwareCards, contains(id));
+    expect(
+      h.repository.state.softwareEvents.values.where(
+        (event) => event.kind == 'deleted',
+      ),
+      isEmpty,
+    );
+  });
 
   Finder action(String id, String label) => find.descendant(
     of: cardPanel(id),
@@ -817,7 +852,11 @@ void main() {
       ..username = other.username;
     await show(tester);
     await toggle(tester, id);
+    await click(tester, 'Удалить карточку');
+    expect(find.byType(Dialog), findsOneWidget);
     await show(tester, target: other);
+    expect(find.byType(Dialog), findsNothing);
+    expect(h.repository.state.softwareCards, contains(id));
     expect(card(id), findsNothing);
     expect(find.text('Карточек ПО нет'), findsOneWidget);
     await show(tester);
@@ -876,7 +915,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Изменить карточку'), findsNothing);
       await toggle(tester, id);
-      await click(tester, 'Удалить карточку');
+      await deleteSelected(tester);
       expect(card(id), findsNothing);
       expect(action(newId, 'Изменить карточку'), findsNothing);
     },
@@ -1033,6 +1072,8 @@ void main() {
         () => h.repository.write(
           (r) => r.putProfile(
             r.profile(profile)!
+              ..profileRevision = 2
+              ..connectionRevision = 2
               ..endpointId = '1' * 64
               ..normalizedHost = 'changed.invalid',
           ),
@@ -1073,7 +1114,7 @@ void main() {
             .onPressed,
         isNull,
       );
-      await click(tester, 'Удалить карточку');
+      await deleteSelected(tester);
       expect(h.repository.state.softwareCards, isEmpty);
       await tester.pumpWidget(const SizedBox());
     },
@@ -1105,7 +1146,7 @@ void main() {
       expect(find.text('Сообщённый исход'), findsOneWidget);
       expect(find.text('unknown'), findsOneWidget);
       expect(find.text('Пользователь'), findsWidgets);
-      await click(tester, 'Удалить карточку');
+      await deleteSelected(tester);
       expect(
         eventValue(tester, noteId, 'Сообщение').value,
         'Изменён конфиг Redis',
@@ -1153,9 +1194,38 @@ void main() {
         h.repository.state.softwareCards.values.single.softwareId,
       );
       await click(tester, 'Удалить карточку');
+      expect(find.text('Удалить карточку «Redis»?'), findsOneWidget);
+      expect(find.textContaining('Сервер: Synthetic.'), findsOneWidget);
+      await click(tester, 'Отмена', dialog: true);
+      expect(h.repository.state.softwareCards, isNotEmpty);
+      await deleteSelected(tester);
       expect(h.repository.state.softwareCards, isEmpty);
       expect(h.repository.state.softwareEvents.length, 2);
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testSoftwareWidgets(
+    'inline card, report and analysis drafts block automatic restart',
+    (tester) async {
+      final activity = UpdateActivity();
+      addTearDown(activity.dispose);
+      final id = await seed(tester);
+      await show(tester, updateActivity: activity);
+      expect(activity.blocker, isNull);
+      await click(tester, 'Добавить ПО');
+      expect(activity.blocker, UpdateBlocker.dialog);
+      await click(tester, 'Отмена');
+      expect(activity.blocker, isNull);
+      await toggle(tester, id);
+      await click(tester, 'История карточки');
+      await click(tester, 'Написать сообщение');
+      expect(activity.blocker, UpdateBlocker.dialog);
+      await click(tester, 'Отменить сообщение');
+      expect(activity.blocker, isNull);
+      await click(tester, 'Анализ сервера');
+      expect(activity.blocker, UpdateBlocker.dialog);
+      await tester.pumpWidget(const SizedBox());
+      expect(activity.blocker, isNull);
     },
   );
   testSoftwareWidgets('analysis is copied explicitly and invokes no shell', (

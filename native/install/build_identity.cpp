@@ -1,5 +1,6 @@
 #include "build_identity.h"
 #include "github_releases.h"
+#include <algorithm>
 #include <cstring>
 
 namespace sd::install {
@@ -149,19 +150,32 @@ std::optional<updates::Policy> ReadFileLegacyPolicy(const std::filesystem::path&
 }
 updates::Policy ReadInstallerPolicy(HMODULE trustedSetup,
     const std::filesystem::path& installedImage, const Identity& expected) {
-  // Only a new dual-resource setup can perform this handoff. The ordinary app
-  // loader calls ReadEmbeddedPolicy directly and never calls this function.
+#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
+  // The same 0.3.6 setup serves both repositories and embeds the new origin.
+  const auto ownLegacy = Resource(trustedSetup, L"SERVERDECK_TRUST_V1", kRecordLimit);
+  if (!ownLegacy) throw updates::Failure("SOURCE_UNTRUSTED");
+  const auto canonical = updates::ParseLegacyPolicy(*ownLegacy);
+  if (canonical.endpoint != updates::kGitHubCanonicalLatest)
+    throw updates::Failure("SOURCE_UNTRUSTED");
+  const auto installed = ReadFileLegacyPolicy(installedImage, expected);
+  if (!installed || installed->publicKeys != canonical.publicKeys ||
+      installed->storeFormat != canonical.storeFormat ||
+      !std::is_permutation(installed->downloadHosts.begin(), installed->downloadHosts.end(),
+        canonical.downloadHosts.begin(), canonical.downloadHosts.end()))
+    throw updates::Failure("SOURCE_UNTRUSTED");
+  return *installed;
+#else
   const auto ownPq = Resource(trustedSetup, L"SERVERDECK_PQ_TRUST_V1", updates::kPqPolicyLimit);
   if (!ownPq) throw updates::Failure("SOURCE_UNTRUSTED");
   updates::ValidateGitHubPolicy(updates::ParsePolicy(*ownPq));
   const auto original = ReadEmbeddedLegacyPolicy(trustedSetup);
   if (!original) throw updates::Failure("SOURCE_UNTRUSTED");
-  auto current = ReadFilePolicy(installedImage, expected);
-  if (current) return *current;
+  if (auto current = ReadFilePolicy(installedImage, expected)) return *current;
   auto legacy = ReadFileLegacyPolicy(installedImage, expected);
-  if (!original || !legacy || original->sourceBytes != legacy->sourceBytes)
+  if (!legacy || original->sourceBytes != legacy->sourceBytes)
     throw updates::Failure("SOURCE_UNTRUSTED");
   return *legacy;
+#endif
 }
 bool SameInstallPath(const std::filesystem::path& a, const std::filesystem::path& b) {
   const auto first = ExtendedPath(a).lexically_normal().wstring(), second = ExtendedPath(b).lexically_normal().wstring();

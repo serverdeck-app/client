@@ -1,4 +1,5 @@
 #include "build_identity.h"
+#include "github_releases.h"
 #include "setup_package.h"
 #include "security.h"
 #include <functional>
@@ -27,6 +28,27 @@ void Reject(const std::function<void()>& operation, const char* code = nullptr) 
   throw std::runtime_error("PQ_RESOURCE_ACCEPTED_INVALID");
 }
 }
+#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
+int wmain(int argc, wchar_t** argv) {
+  try {
+    Require(argc == 5);
+    const std::filesystem::path canonical = argv[1], legacy = argv[2], foreign = argv[3], dual = argv[4];
+    DataModule setup(canonical), old(legacy);
+    const sd::install::LoadedSetup helper(setup.value, canonical);
+    Require(helper.package().version == sd::updates::ParseVersion("0.9.9"));
+    const auto policy = sd::install::ReadInstallerPolicy(setup.value, legacy, Identity(legacy));
+    Require(policy.authority == sd::updates::CatalogAuthority::legacyBootstrap &&
+      policy.endpoint == sd::updates::kGitHubLatest);
+    Reject([&] { sd::install::ReadInstallerPolicy(setup.value, foreign, Identity(foreign)); }, "SOURCE_UNTRUSTED");
+    Reject([&] { sd::install::ReadInstallerPolicy(setup.value, dual, Identity(dual)); }, "SOURCE_UNTRUSTED");
+    Reject([&] { sd::install::ReadInstallerPolicy(setup.value, canonical, Identity(canonical)); });
+    Reject([&] { sd::install::ReadInstallerPolicy(setup.value, legacy, Identity(foreign)); }, "SOURCE_CHANGED");
+    Reject([&] { sd::install::ReadInstallerPolicy(old.value, legacy, Identity(legacy)); }, "SOURCE_UNTRUSTED");
+    std::cout << "canonical migration setup reuses the installed legacy channel with unchanged signing authority\n";
+    return 0;
+  } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
+}
+#else
 int wmain(int argc, wchar_t** argv) {
   int phase = 0;
   try {
@@ -72,3 +94,4 @@ int wmain(int argc, wchar_t** argv) {
     return 0;
   } catch (const std::exception& error) { std::cerr << "phase " << phase << ": " << error.what() << '\n'; return 1; }
 }
+#endif

@@ -9,6 +9,7 @@ import '../domain/app_operations.dart';
 import '../domain/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 import '../storage/domain_repository.dart';
 import 'console_models.dart';
 import 'console_port.dart';
@@ -31,6 +32,7 @@ final class ConsoleOwner
     required this.connections,
     required this.configuration,
     required this.newId,
+    this.updateActivity,
     Duration Function()? monotonicNow,
     ScheduleOwnedDeadline? schedule,
   }) : _monotonic = monotonicNow,
@@ -44,6 +46,7 @@ final class ConsoleOwner
   final ConsoleConnectionPort connections;
   final ConsoleConfiguration Function() configuration;
   final String Function() newId;
+  final UpdateActivity? updateActivity;
   final Duration Function()? _monotonic;
   final ScheduleOwnedDeadline _schedule;
   final _clock = Stopwatch()..start();
@@ -51,6 +54,7 @@ final class ConsoleOwner
   final _notifier = _ConsoleNotifier();
   static const _perProfileLimit = 8, _globalLimit = 32;
   final _sessions = <String, _ConsoleSession>{};
+  final _updateSessions = <String, VoidCallback>{};
   final _history = <String, _ConsoleSession>{};
 
   final _selectedSessions = <String, String>{};
@@ -88,12 +92,16 @@ final class ConsoleOwner
   }
 
   void _track(Future<void> pending) {
+    final release = updateActivity?.begin(UpdateBlocker.console);
     final handled = pending.then<void>(
       (_) {},
       onError: (Object _, StackTrace __) {},
     );
     _pending.add(handled);
-    handled.whenComplete(() => _pending.remove(handled));
+    handled.whenComplete(() {
+      _pending.remove(handled);
+      release?.call();
+    });
   }
 
   void _checkCaller(ConsoleCaller caller) {
@@ -277,6 +285,10 @@ final class ConsoleOwner
         engine: model,
       );
       _sessions[sessionId] = session;
+      final activity = updateActivity;
+      if (activity != null) {
+        _updateSessions[sessionId] = activity.begin(UpdateBlocker.console);
+      }
       final lease = _issue(session, caller);
       model.terminal.onOutput = (text) => _keyboard(session, text);
       session.deadline = _schedule(const Duration(seconds: 15), () {
@@ -451,6 +463,7 @@ final class ConsoleOwner
     required bool abort,
   }) {
     _sessions.remove(session.id);
+    _updateSessions.remove(session.id)?.call();
     _visible.remove(session.id);
     if (!session.ready.isCompleted)
       session.ready.completeError(const WorkCancelled());

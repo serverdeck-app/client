@@ -15,6 +15,7 @@ import 'domain/mutation_receipts.dart';
 import 'runtime/feature_runtime.dart';
 import 'storage/domain_repository.dart';
 import 'runtime/android_bootstrap.dart';
+import 'runtime/update_activity.dart';
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -29,7 +30,15 @@ Future<void> main(List<String> arguments) async {
     store: store,
     epoch: platform.epoch,
   );
-  store.isRunning = () => runtime.acceptsOperations;
+  platform.updateActivity = runtime.updateActivity;
+  store.updateActivity = runtime.updateActivity;
+  store.isRunning = () => runtime.admitsNewWork;
+  store.onReady = (features) {
+    runtime.bindAutomaticUpdates(
+      features.updates,
+      features.automaticUpdateBlocker,
+    );
+  };
   runtime.register(store);
   runApp(
     ServerDeckApp(
@@ -49,6 +58,8 @@ class DesktopWorkspace implements RuntimeStore, RuntimeCapability {
   WorkspaceStore? _store;
   bool _stopped = false;
   bool Function() isRunning = () => false;
+  UpdateActivity? updateActivity;
+  void Function(FeatureRuntime)? onReady;
   FeatureRuntime? features;
   Future<void>? _opening;
   @override
@@ -88,6 +99,7 @@ class DesktopWorkspace implements RuntimeStore, RuntimeCapability {
           repository: repository,
           signer: ReceiptSigner(key),
           isRunning: isRunning,
+          updateActivity: updateActivity,
         );
         final clock = Stopwatch()..start();
         features!.configureSync(
@@ -100,7 +112,10 @@ class DesktopWorkspace implements RuntimeStore, RuntimeCapability {
         key?.fillRange(0, key.length, 0);
       }
     }
-    if (!_stopped) await features!.initialize();
+    if (!_stopped) {
+      await features!.initialize();
+      if (!_stopped) onReady?.call(features!);
+    }
   }
 
   @override

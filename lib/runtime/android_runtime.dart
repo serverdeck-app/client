@@ -49,12 +49,12 @@ final class AndroidRuntimePlatform implements RuntimePlatform {
   @override
   Future<bool> hideToTray() => throw UnsupportedError('Tray unavailable');
   @override
-  Future<bool> restore() =>
+  Future<bool> restore({bool afterShutdownFailure = false}) =>
       throw UnsupportedError('Window activation unavailable');
   @override
   Future<bool> retryTray() => throw UnsupportedError('Tray unavailable');
   @override
-  Future<bool> requestUpdateRestart(String version) =>
+  Future<bool> requestUpdateRestart(String version, String preparedId) =>
       throw UnsupportedError('Desktop updates unavailable');
   @override
   Future<void> closeActivation() => _subscription.cancel();

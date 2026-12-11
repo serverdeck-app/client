@@ -261,10 +261,12 @@ bool SameIdentity(const Release& a, const Release& b) {
     a.storeFormat == b.storeFormat && a.published == b.published && a.setupSize == b.setupSize &&
     a.appSize == b.appSize && a.setupHash == b.setupHash && a.appHash == b.appHash && a.url == b.url && a.notes == b.notes;
 }
-const Release* LatestCompatible(const Catalog& catalog, const Policy& policy, const Version& installed) {
+const Release* LatestCompatible(const Catalog& catalog, const Policy& policy, const Version& installed,
+    const std::string& retiredVersion) {
   const Release* latest = nullptr;
   for (const auto& r : catalog.releases)
-    if (Compatible(r, policy) && installed < r.version && (!latest || latest->version < r.version)) latest = &r;
+    if (r.version.text != retiredVersion && Compatible(r, policy) && installed < r.version &&
+        (!latest || latest->version < r.version)) latest = &r;
   return latest;
 }
 const Release* FindConsented(const Catalog& catalog, const Release& consented, const Policy& policy) {

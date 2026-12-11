@@ -11,7 +11,6 @@ import '../profiles/profile_view.dart';
 import '../mcp/settings_controller.dart';
 import 'application_settings_view.dart';
 import '../updates/update_owner.dart';
-import '../updates/update_view.dart';
 import '../monitoring/monitoring_owner.dart';
 import 'native_platform.dart';
 import 'owned_settings_route.dart';
@@ -43,7 +42,6 @@ class _RuntimeViewState extends State<RuntimeView> {
   ProfileController? _profiles;
   McpSettingsController? _settings;
   OwnedSettingsRoute _applicationSettings = OwnedSettingsRoute();
-  OwnedSettingsRoute _updateRoute = OwnedSettingsRoute();
   MonitoringOwner? get _monitoring =>
       widget.monitoring ?? widget.features?.monitoringOwner;
   UpdateOwner? get _updates => widget.updates ?? widget.features?.updateOwner;
@@ -63,8 +61,7 @@ class _RuntimeViewState extends State<RuntimeView> {
     final active =
         runtime.acceptsOperations &&
         runtime.window != WindowState.trayHidden &&
-        !_applicationSettings.isOpen &&
-        !_updateRoute.isOpen;
+        !_applicationSettings.isOpen;
     _monitoring?.setActive(active);
     widget.features?.consoleOwner?.setKeyboardActive(active);
   }
@@ -96,8 +93,6 @@ class _RuntimeViewState extends State<RuntimeView> {
   }
 
   void _release() {
-    _updateRoute.retire();
-    _updateRoute = OwnedSettingsRoute();
     _applicationSettings.retire();
     _applicationSettings = OwnedSettingsRoute();
     _profiles?.dispose();
@@ -113,6 +108,7 @@ class _RuntimeViewState extends State<RuntimeView> {
       operations: f.operations,
       actor: f.actors.ui,
       newId: FeatureRuntime.newId,
+      updateActivity: f.updateActivity,
       changes: f.connections.changes,
       domainChanges: f.repository.domainChanges,
       onAction: () => unawaited(f.monitoringOwner?.reconcile()),
@@ -126,26 +122,6 @@ class _RuntimeViewState extends State<RuntimeView> {
       );
   }
 
-  Future<void> _openUpdates() async {
-    if (_updateRoute.isOpen ||
-        _applicationSettings.isOpen ||
-        !runtime.acceptsOperations ||
-        _updates == null)
-      return;
-    final session = _updateRoute;
-    await session.show(
-      context,
-      title: 'Обновления',
-      child: UpdateView(
-        owner: _updates!,
-        onRestart: runtime.requestUpdateRestart,
-      ),
-      onChanged: () {
-        if (mounted && identical(session, _updateRoute)) _syncMonitoring();
-      },
-    );
-  }
-
   Widget _updateEntry() {
     final owner = _updates;
     if (owner == null) return const SizedBox.shrink();
@@ -153,19 +129,20 @@ class _RuntimeViewState extends State<RuntimeView> {
       listenable: owner,
       builder: (context, _) {
         final snapshot = owner.snapshot;
-        final label =
-            owner.error != null || snapshot.state == UpdateState.failed
+        final label = owner.error != null || snapshot.hasError
             ? 'Ошибка обновления'
             : switch (snapshot.state) {
                 UpdateState.checking => 'Проверка обновлений…',
                 UpdateState.downloading ||
                 UpdateState.verifying => 'Подготовка обновления…',
-                _ when owner.canRestart => 'Обновление готово',
+                _ when owner.hasPreparedPackage => 'Обновление готово',
                 UpdateState.available => 'Доступно обновление',
                 _ => 'Обновления',
               };
         return DeckButton(
-          onPressed: runtime.acceptsOperations ? _openUpdates : null,
+          onPressed: runtime.acceptsOperations
+              ? _openApplicationSettings
+              : null,
           child: Text(label),
         );
       },
@@ -173,14 +150,16 @@ class _RuntimeViewState extends State<RuntimeView> {
   }
 
   Future<void> _openApplicationSettings() async {
-    if (_updateRoute.isOpen ||
-        _applicationSettings.isOpen ||
+    if (_applicationSettings.isOpen ||
         !runtime.acceptsOperations ||
         (_updates == null && widget.features?.sync == null))
       return;
     final session = _applicationSettings;
     await session.show(
       context,
+      updateActivity: widget.capabilities.supportsUpdates
+          ? runtime.updateActivity
+          : null,
       child: ApplicationSettingsView(
         updates: _updates,
         sync: widget.features?.sync,
@@ -193,6 +172,7 @@ class _RuntimeViewState extends State<RuntimeView> {
             ? null
             : FeatureRuntime.newId,
         onUpdateRestart: runtime.requestUpdateRestart,
+        automaticUpdateWait: runtime.automaticUpdateWait,
       ),
       onChanged: () {
         if (mounted && identical(session, _applicationSettings))
@@ -232,9 +212,7 @@ class _RuntimeViewState extends State<RuntimeView> {
         message: runtime.error ?? 'Сохраняем данные и закрываем подключения',
         tone: runtime.error == null ? DeckTone.running : DeckTone.error,
         actions: [
-          if (runtime.state == RuntimeState.shutdownBlocked &&
-              (runtime.updateRestartRequested ||
-                  !widget.capabilities.supportsTray))
+          if (runtime.state == RuntimeState.shutdownBlocked)
             DeckButton(
               onPressed: runtime.requestExit,
               child: Text(

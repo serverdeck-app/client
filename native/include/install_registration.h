@@ -52,6 +52,7 @@ class WindowsRegistration final : public Registration {
   void SetStartup() override;
   bool StartupMatches() override;
   void RemoveStartup() override;
+  void SetUpdateSchedule(bool enabled, bool revalidate = false) override;
   void Remove() override;
   void RemoveRecoveryLink() override;
   void SetRemovalRetry(const Installation& record, const std::filesystem::path& markedHelper);

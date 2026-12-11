@@ -8,6 +8,7 @@ import '../domain/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/native_platform.dart';
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 import 'grant_owner.dart';
 import 'router.dart';
 
@@ -71,6 +72,7 @@ final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
     required this.getRouter,
     required this.utcNow,
     this.onUnavailable,
+    this.updateActivity,
     ScheduleOwnedDeadline? schedule,
   }) : _schedule = schedule ?? _timer;
   final McpPipePort port;
@@ -79,6 +81,7 @@ final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
   final McpRouter Function() getRouter;
   final int Function() utcNow;
   final void Function()? onUnavailable;
+  final UpdateActivity? updateActivity;
   final ScheduleOwnedDeadline _schedule;
   static void Function() _timer(Duration d, void Function() callback) {
     final timer = Timer(d, callback);
@@ -154,7 +157,7 @@ final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
       return;
     }
     channel.pending++;
-    final work = _frame(channel, frame)
+    final work = _admitFrame(channel, frame)
         .catchError((Object _, StackTrace __) => _close(channel))
         .whenComplete(() async {
           channel.pending--;
@@ -167,6 +170,18 @@ final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
     channel.work.add(work);
     work.whenComplete(() => channel.work.remove(work)).ignore();
     _track(work);
+  }
+
+  Future<void> _admitFrame(_PipeChannel channel, String frame) async {
+    final pendingAdmission = updateActivity?.pendingAdmission;
+    if (pendingAdmission != null && !await pendingAdmission) return;
+    if (channel.closed || _stopped) return;
+    final release = updateActivity?.begin(UpdateBlocker.mcp);
+    try {
+      await _frame(channel, frame);
+    } finally {
+      release?.call();
+    }
   }
 
   Future<void> _frame(_PipeChannel c, String line) async {

@@ -46,6 +46,20 @@ class ProfileViewPanel extends StatefulWidget {
   State<ProfileViewPanel> createState() => _ProfileViewPanelState();
 }
 
+enum _ServerSection {
+  software('ПО', Icons.apps_outlined),
+  journals('Журналы', Icons.description_outlined),
+  monitoring('Мониторинг', Icons.monitor_outlined),
+  console('Консоль', Icons.terminal),
+  settings('Настройки', Icons.tune);
+
+  const _ServerSection(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+enum _ProfileAction { edit, delete }
+
 class _ProfileViewPanelState extends State<ProfileViewPanel> {
   final _search = TextEditingController();
   String _query = '';
@@ -53,23 +67,14 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   String? _workspaceProfileId;
   _VerificationLease? _verification;
   final _ownedRoutes = <Route<dynamic>, NavigatorState>{};
-  int _section = 0;
+  _ServerSection _section = _ServerSection.software;
   (String, int, String)? _journalIntent;
-  static const _sections = [
-    'ПО',
-    'Журналы',
-    'Задания',
-    'Мониторинг',
-    'Консоль',
-    'Настройки',
-  ];
-  List<int> get _visibleSections => [
-    0,
-    if (widget.capabilities.supportsJournals) 1,
-    if (widget.capabilities == PlatformCapabilities.windows) 2,
-    if (widget.capabilities.supportsMonitoring) 3,
-    if (widget.capabilities.supportsConsole) 4,
-    5,
+  List<_ServerSection> get _visibleSections => [
+    _ServerSection.software,
+    if (widget.capabilities.supportsJournals) _ServerSection.journals,
+    if (widget.capabilities.supportsMonitoring) _ServerSection.monitoring,
+    if (widget.capabilities.supportsConsole) _ServerSection.console,
+    _ServerSection.settings,
   ];
   final _shownPrompts = <String>{};
   int _navigationGeneration = 0;
@@ -291,11 +296,11 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   Future<void> _delete(ProfileView p) async {
     final controller = widget.controller, navigation = _navigationGeneration;
     final confirmed = await _confirm(
-      'Удалить сервер?',
+      'Удалить профиль «${p.displayName}»?',
       Text(
         '${p.displayName}\n${p.username}@${p.host}:${p.port}\nПодключение будет закрыто. Профиль и его учётные данные будут удалены.',
       ),
-      'Удалить',
+      'Удалить профиль',
     );
     if (!confirmed ||
         !mounted ||
@@ -378,12 +383,20 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         verb,
         prompt: true,
       );
+      final current = controller.details;
+      final challenge =
+          current?.trust.challenge ?? current?.connection.challenge;
       if (!mounted ||
           navigation != _navigationGeneration ||
           controller != widget.controller ||
           !_workspaceOpen ||
           _workspaceProfileId != p.profileId ||
-          widget.controller.details?.profile.profileId != p.profileId)
+          current?.profile.profileId != p.profileId ||
+          challenge?.nonce != c.nonce ||
+          challenge?.attemptId != c.attemptId ||
+          challenge?.profileRevision != c.profileRevision ||
+          challenge?.trustRevision != c.trustRevision ||
+          challenge?.observationRevision != c.observationRevision)
         return;
       if (confirmed)
         await widget.controller.decide(
@@ -412,12 +425,16 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
           return const _PassphraseDialog();
         },
       );
+      final current = controller.details;
+      final input = current?.connection.pendingInput;
       if (!mounted ||
           navigation != _navigationGeneration ||
           controller != widget.controller ||
           !_workspaceOpen ||
           _workspaceProfileId != id ||
-          widget.controller.details?.profile.profileId != id)
+          current?.profile.profileId != id ||
+          input?.nonce != pending.nonce ||
+          input?.attemptId != pending.attemptId)
         return;
       if (phrase != null)
         await widget.controller.providePassphrase(id, pending, phrase);
@@ -458,17 +475,11 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               now: widget.monitoring!.now,
             ),
           ),
-        DeckStatus(
-          label: _state(c.state),
-          tone: c.state == ConnectionState.connected
-              ? DeckTone.available
-              : DeckTone.neutral,
-        ),
         if (c.reconnectAttempt != null)
           DeckNotice(
             title: 'Восстанавливаем SSH-соединение',
             message: 'Автоматическая попытка ${c.reconnectAttempt}.',
-            nextStep: 'Можно остановить повторное подключение кнопкой ниже.',
+            nextStep: 'Остановить подключение можно в шапке сервера.',
             tone: DeckTone.neutral,
           ),
         if (c.failureCode != null && c.reconnectAttempt == null)
@@ -521,70 +532,76 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
                 'Доверенный: ${t.acceptedFingerprint ?? "—"}\nНаблюдаемый: ${t.observedFingerprint ?? "—"}\nПеред решением проверьте ключ через доверенный источник.',
             tone: DeckTone.warning,
           ),
-        if (challenge != null)
-          DeckButton(
-            onPressed: widget.controller.pending
-                ? null
-                : () => _trust(p, challenge),
-            child: Text(switch (challenge.kind) {
-              TrustKind.first => 'Проверить и принять ключ',
-              TrustKind.replace => 'Проверить замену ключа',
-              TrustKind.retain => 'Подтвердить прежний ключ',
-            }),
-          ),
         if (t.changed && challenge == null)
           const Text(
             'Для нового подтверждения повторите подключение. После решения о замене подключитесь снова.',
           ),
-        DeckActions(
-          children: [
-            if (c.state == ConnectionState.disconnected ||
-                c.state == ConnectionState.failed ||
-                c.state == ConnectionState.cancelled)
-              DeckButton(
-                onPressed: widget.controller.pending
-                    ? null
-                    : () => widget.controller.connect(p),
-                kind: DeckButtonKind.primary,
-                child: const Text('Подключиться'),
-              ),
-            if (c.attemptId != null &&
-                c.sessionId == null &&
-                c.state != ConnectionState.connected)
-              DeckButton(
-                onPressed: widget.controller.pending
-                    ? null
-                    : () => widget.controller.cancel(p.profileId, c.attemptId!),
-                child: const Text('Отменить подключение'),
-              ),
-            if (c.sessionId != null)
-              DeckButton(
-                onPressed: widget.controller.pending
-                    ? null
-                    : () => widget.controller.disconnect(
-                        p.profileId,
-                        c.sessionId!,
-                      ),
-                child: const Text('Отключиться'),
-              ),
-            if (c.pendingInput != null)
-              DeckButton(
-                onPressed: widget.controller.pending
-                    ? null
-                    : () => _phrase(p.profileId, c.pendingInput!),
-                child: const Text('Ввести passphrase'),
-              ),
-            DeckButton(
-              onPressed: widget.controller.pending ? null : () => _edit(p),
-              child: const Text('Изменить'),
-            ),
-            DeckButton(
-              onPressed: widget.controller.pending ? null : () => _delete(p),
-              kind: DeckButtonKind.danger,
-              child: const Text('Удалить'),
-            ),
-          ],
+      ],
+    );
+  }
+
+  Widget _connectionActions(ProfileDetails details) {
+    final controller = widget.controller;
+    final profile = details.profile;
+    final connection = details.connection;
+    final challenge = details.trust.challenge ?? connection.challenge;
+    final input = connection.pendingInput;
+    final attemptId = connection.attemptId;
+    final sessionId = connection.sessionId;
+    final activeAttempt = switch (connection.state) {
+      ConnectionState.connecting ||
+      ConnectionState.authenticating ||
+      ConnectionState.needTrust ||
+      ConnectionState.needPassphrase => true,
+      _ => connection.reconnectAttempt != null,
+    };
+    final canCancel = activeAttempt && attemptId != null && sessionId == null;
+    final (String? label, VoidCallback? action) = switch ((challenge, input)) {
+      (final TrustChallenge key, _) => (
+        switch (key.kind) {
+          TrustKind.first => 'Проверить и принять ключ',
+          TrustKind.replace => 'Проверить замену ключа',
+          TrustKind.retain => 'Подтвердить прежний ключ',
+        },
+        () => _trust(profile, key),
+      ),
+      (_, final PendingInput pending) => (
+        'Ввести парольную фразу',
+        () => _phrase(profile.profileId, pending),
+      ),
+      _ when canCancel => (
+        'Отменить подключение',
+        () => controller.cancel(profile.profileId, attemptId),
+      ),
+      _ when sessionId != null => (
+        'Отключиться',
+        () => controller.disconnect(profile.profileId, sessionId),
+      ),
+      _ when !activeAttempt && connection.state != ConnectionState.connected =>
+        ('Подключиться', () => controller.connect(profile)),
+      _ => (null, null),
+    };
+    return DeckActions(
+      children: [
+        DeckStatus(
+          label: _state(connection.state),
+          tone: connection.state == ConnectionState.connected
+              ? DeckTone.available
+              : DeckTone.neutral,
         ),
+        if (label != null)
+          DeckButton(
+            kind: DeckButtonKind.primary,
+            onPressed: controller.pending ? null : action,
+            child: Text(label),
+          ),
+        if (canCancel && (challenge != null || input != null))
+          DeckButton(
+            onPressed: controller.pending
+                ? null
+                : () => controller.cancel(profile.profileId, attemptId),
+            child: const Text('Отменить подключение'),
+          ),
       ],
     );
   }
@@ -759,6 +776,10 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
 
   Widget _workspace(ProfileController c) {
     final d = c.details;
+    final visibleSections = _visibleSections;
+    final section = visibleSections.contains(_section)
+        ? _section
+        : _ServerSection.software;
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -784,14 +805,57 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
           if (c.selected != null && d == null)
             const DeckStatus(label: 'Загружаем сервер', pending: true),
           if (d != null && d.profile.profileId == c.selected) ...[
-            DeckSectionHeader(
-              title: d.profile.displayName,
-              description:
-                  '${d.profile.username}@${d.profile.host}:${d.profile.port}',
-              trailing: IconButton(
-                tooltip: 'Снять выбор сервера',
-                icon: const Icon(Icons.close),
-                onPressed: _clearSelection,
+            Semantics(
+              container: true,
+              explicitChildNodes: true,
+              label: 'Подключение сервера',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  DeckSectionHeader(
+                    title: d.profile.displayName,
+                    description:
+                        '${d.profile.username}@${d.profile.host}:${d.profile.port}',
+                    trailing: Wrap(
+                      children: [
+                        PopupMenuButton<_ProfileAction>(
+                          tooltip: 'Действия профиля',
+                          enabled: !c.pending,
+                          onSelected: (action) {
+                            final current = c.details?.profile;
+                            if (c != widget.controller ||
+                                c.selected != d.profile.profileId ||
+                                current?.revision != d.profile.revision) {
+                              return;
+                            }
+                            switch (action) {
+                              case _ProfileAction.edit:
+                                unawaited(_edit(d.profile));
+                              case _ProfileAction.delete:
+                                unawaited(_delete(d.profile));
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: _ProfileAction.edit,
+                              child: Text('Изменить профиль'),
+                            ),
+                            PopupMenuItem(
+                              value: _ProfileAction.delete,
+                              child: Text('Удалить профиль'),
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          tooltip: 'Снять выбор сервера',
+                          icon: const Icon(Icons.close),
+                          onPressed: _clearSelection,
+                        ),
+                      ],
+                    ),
+                  ),
+                  _connectionActions(d),
+                ],
               ),
             ),
             const SizedBox(height: 12),
@@ -800,49 +864,28 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
                 compact: true,
                 snapshot: widget.monitoring!.snapshot(d.profile.profileId),
                 now: widget.monitoring!.now,
-              )
-            else
-              DeckStatus(
-                label: _state(d.connection.state),
-                icon: d.connection.state == ConnectionState.connected
-                    ? Icons.power_outlined
-                    : Icons.link_off,
-                tone: d.connection.state == ConnectionState.connected
-                    ? DeckTone.available
-                    : DeckTone.neutral,
-                iconOnly: true,
               ),
             const SizedBox(height: 16),
             DeckTabs(
-              labels: [for (final index in _visibleSections) _sections[index]],
-              icons: [
-                for (final index in _visibleSections)
-                  const [
-                    Icons.apps_outlined,
-                    Icons.description_outlined,
-                    Icons.task_alt,
-                    Icons.monitor_outlined,
-                    Icons.terminal,
-                    Icons.tune,
-                  ][index],
-              ],
-              selected: _visibleSections
-                  .indexOf(_section)
-                  .clamp(0, _visibleSections.length - 1),
+              labels: [for (final entry in visibleSections) entry.label],
+              icons: [for (final entry in visibleSections) entry.icon],
+              selected: visibleSections.indexOf(section),
               onSelected: (v) => setState(() {
                 _journalIntent = null;
-                _section = _visibleSections[v];
+                _section = visibleSections[v];
               }),
             ),
             const SizedBox(height: 16),
-            if (_section == 0 && widget.software != null)
+            if (section == _ServerSection.software && widget.software != null)
               SoftwareView(
                 key: ValueKey('software-${d.profile.profileId}'),
                 owner: widget.software!,
                 actor: widget.controller.actor,
                 profile: d.profile,
                 newId: widget.controller.newId,
-                onLogs: widget.journals == null
+                onLogs:
+                    !widget.capabilities.supportsJournals ||
+                        widget.journals == null
                     ? null
                     : (unit) {
                         final current = widget.controller.details?.profile;
@@ -857,16 +900,19 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
                             d.profile.connectionRevision,
                             unit,
                           );
-                          _section = 1;
+                          _section = _ServerSection.journals;
                         });
                       },
-                onConsole: widget.consoles == null
+                onConsole:
+                    !widget.capabilities.supportsConsole ||
+                        widget.consoles == null
                     ? null
-                    : () => setState(() => _section = 4),
+                    : () => setState(() => _section = _ServerSection.console),
               )
-            else if (_section == 5)
+            else if (section == _ServerSection.settings)
               _details(d)
-            else if (_section == 1 && widget.journals != null)
+            else if (section == _ServerSection.journals &&
+                widget.journals != null)
               JournalView(
                 key: ValueKey('journals-${d.profile.profileId}'),
                 owner: widget.journals!,
@@ -878,7 +924,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
                     ? _journalIntent?.$3
                     : null,
               )
-            else if (_section == 4 && widget.consoles != null)
+            else if (section == _ServerSection.console &&
+                widget.consoles != null)
               ConsoleView(
                 key: ValueKey('console-${d.profile.profileId}'),
                 owner: widget.consoles!,
@@ -887,7 +934,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
                 serverLabel: d.profile.displayName,
                 username: d.profile.username,
               )
-            else if (_section == 3 && widget.monitoring != null)
+            else if (section == _ServerSection.monitoring &&
+                widget.monitoring != null)
               MonitoringHistoryPanel(
                 key: ValueKey('history-${d.profile.profileId}'),
                 owner: widget.monitoring!,
@@ -896,7 +944,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               )
             else
               DeckNotice(
-                title: _sections[_section],
+                title: section.label,
                 message:
                     'Раздел пока недоступен для сервера «${d.profile.displayName}».',
               ),

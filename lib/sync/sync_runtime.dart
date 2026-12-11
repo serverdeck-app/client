@@ -10,6 +10,7 @@ import '../profiles/key_parse_worker.dart';
 import '../runtime/capability.dart';
 import '../runtime/platform_ports.dart';
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 import '../storage/domain_repository.dart';
 import 'sync_apply.dart';
 import 'sync_atomic_apply.dart';
@@ -47,6 +48,7 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
     bool Function()? isRunning,
   }) : _schedule = schedule ?? _rootTimer,
        _clock = monotonicMicros,
+       _updateActivity = gate.updateActivity,
        _isRunning = isRunning ?? (() => true) {
     if (lifecycle != null && refreshClock == null) {
       throw ArgumentError('Mobile sync requires foreground clock calibration');
@@ -62,6 +64,7 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
       transport: transport,
       monotonicMicros: monotonicMicros,
       authPollSchedule: schedule,
+      updateActivity: gate.updateActivity,
     );
     transfer = SyncCredentialTransfer(
       repository: domain,
@@ -94,6 +97,11 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
     owner.pause();
     _subscription = lifecycle?.changes.listen(_foreground);
     _authChanges = owner.changes.listen((view) {
+      final busy = loginInProgress;
+      if (_loginWasBusy != busy) {
+        _loginWasBusy = busy;
+        gate.updateActivity?.changed();
+      }
       if (!identical(view, owner.view)) return;
       if (view.phase == SyncAuthPhase.signedIn) {
         _scheduleVaultRestore();
@@ -115,6 +123,7 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
   final ScheduleOwnedDeadline _schedule;
   final int Function() _clock;
   final bool Function() _isRunning;
+  final UpdateActivity? _updateActivity;
   late final SyncRepository repository;
   late final SyncOwner owner;
   late final SyncCredentialTransfer transfer;
@@ -128,6 +137,13 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
   Future<void>? _vaultWork;
   void Function()? _cancelVaultTimer;
   bool _activated = false, _vaultBusy = false, _vaultRetry = false;
+  bool _loginWasBusy = false;
+  bool get loginInProgress =>
+      owner.hasPendingLogin ||
+      switch (owner.view.phase) {
+        SyncAuthPhase.starting || SyncAuthPhase.protecting => true,
+        _ => false,
+      };
   int? _vaultSource;
   int _vaultBackoff = 5, _lastTime = 0, _rootKeyGeneration = 0;
   BigInt _vaultNotBefore = BigInt.zero;
@@ -197,14 +213,14 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
     _scheduleVaultRestore();
   }
 
-  bool get _canRestore =>
+  bool get _canQueueRestore =>
       _activated &&
       !_stopped &&
       !_disposed &&
       _foregroundNow &&
-      _isRunning() &&
       owner.view.phase == SyncAuthPhase.signedIn &&
       _ownsKeyPreparation;
+  bool get _canRestore => _canQueueRestore && _isRunning();
   bool get _ownsKeyPreparation {
     final expected = _rootKeyGeneration > owner.vaultOwnerGeneration
         ? _rootKeyGeneration
@@ -279,7 +295,7 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
     }
     _cancelVaultTimer = _schedule(Duration(seconds: seconds), () {
       _cancelVaultTimer = null;
-      if (!_canRestore ||
+      if (!_canQueueRestore ||
           epoch != _generation ||
           source !=
               repository.domain.read((r) => r.syncState.identityGeneration))
@@ -297,7 +313,7 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
   }
 
   void _startVaultRestore(int epoch, int? source) {
-    if (_vaultBusy || !_canRestore) return;
+    if (_vaultBusy || !_canQueueRestore) return;
     final phase = owner.vault.view.phase;
     if (phase != SyncVaultPhase.unavailable &&
         !(_vaultRetry && phase == SyncVaultPhase.error))
@@ -325,6 +341,13 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
   }
 
   Future<void> _restoreVault(int epoch, int? source) async {
+    final pending = _updateActivity?.pendingAdmission;
+    if (pending != null && !await pending) return;
+    if (!_canRestore ||
+        epoch != _generation ||
+        source != repository.domain.read((r) => r.syncState.identityGeneration))
+      return;
+    final release = _updateActivity?.begin(UpdateBlocker.data);
     try {
       final inspection = owner.vault.inspect();
       _rootKeyGeneration = owner.vault.actionGeneration;
@@ -363,6 +386,8 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
       _vaultNotBefore =
           BigInt.from(_now()) + BigInt.from(delay) * BigInt.from(1000000);
       _armVault();
+    } finally {
+      release?.call();
     }
   }
 

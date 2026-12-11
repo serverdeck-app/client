@@ -362,6 +362,7 @@ final class SoftwareOwner implements RuntimeCapability, Listenable {
     String softwareId, {
     required int expectedRevision,
     required String mutationId,
+    int? expectedConnectionRevision,
   }) => _mutate(
     actor,
     ReceiptMethod.deleteSoftware,
@@ -370,12 +371,18 @@ final class SoftwareOwner implements RuntimeCapability, Listenable {
       'profileId': profileId,
       'softwareId': softwareId,
       'expectedRevision': expectedRevision,
+      if (expectedConnectionRevision != null)
+        'expectedConnectionRevision': expectedConnectionRevision,
     },
     (r) {
       _uuid(profileId);
       _uuid(softwareId, OperationField.softwareId);
       _revision(expectedRevision);
-      _profile(r, profileId);
+      final profile = _profile(r, profileId);
+      if (expectedConnectionRevision != null &&
+          profile.connectionRevision != expectedConnectionRevision) {
+        throw const OperationFailure(FailureCode.conflict);
+      }
       final record = _card(r, softwareId, profileId: profileId);
       if (record.revision != expectedRevision)
         throw const OperationFailure(FailureCode.conflict);

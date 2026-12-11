@@ -146,6 +146,8 @@ class InstallerPackageTest(unittest.TestCase):
         def reader(_, name, resource_type=10):
             if name == 'SERVERDECK_BUILD_V1':
                 return b'SDBUILD001\n0.2.0\n'
+            if name == 'SERVERDECK_AUTO_UPDATE_V1':
+                return b'SD_AUTO_UPDATE_V1'
             if resource_type == 24:
                 self.assertEqual(name, 1)
                 return xml
@@ -153,6 +155,13 @@ class InstallerPackageTest(unittest.TestCase):
 
         self.module.audit_setup(self.app, setup, self.root / 'audit', '0.2.0',
                                 resource_reader=reader, identity_reader=lambda *_: app_id)
+        for invalid in [None, b'SD_AUTO_UPDATE_V1\0']:
+            def invalid_reader(path, name, resource_type=10):
+                return invalid if name == 'SERVERDECK_AUTO_UPDATE_V1' else reader(path, name, resource_type)
+
+            with self.subTest(capability=invalid), self.assertRaisesRegex(ValueError, 'auto-update capability'):
+                self.module.audit_setup(self.app, setup, self.root / 'bad-capability', '0.2.0',
+                                        resource_reader=invalid_reader, identity_reader=lambda *_: app_id)
         with self.assertRaises(ValueError):
             self.module.prepare(self.app, self.root / 'wrong-build-version', '0.3.0', resource_reader=reader)
         self.assertFalse((self.root / 'wrong-build-version').exists())
@@ -191,6 +200,55 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertEqual(self.module.resource_bytes(self.app, 1, 24), b'manifest')
             self.assertEqual(self.module.resource_bytes(str(self.app), 1, 24), b'manifest')
         self.assertEqual(calls, [('map', 0x60), ('free', 1)] * 2)
+
+    def test_auto_update_resource_read_uses_only_one_binary_language(self):
+        data = ctypes.create_string_buffer(b'SD_AUTO_UPDATE_V1')
+        base = ctypes.addressof(data)
+        name = self.module.SETUP_CAPABILITY
+        kernel = mock.Mock()
+        kernel.LoadLibraryExW.return_value = base | 1
+        kernel.FindResourceExW.return_value = 2
+        kernel.SizeofResource.return_value = len(data) - 1
+        kernel.LoadResource.return_value = 3
+        kernel.LockResource.return_value = base
+
+        def enumerate_all(*languages):
+            def enumerate_resources(module, resource_type, resource_name, callback, context, flags, language):
+                self.assertEqual(module, base | 1)
+                self.assertEqual((resource_type.value, resource_name, flags, language), (10, name, 0x09, 0))
+                for entry in languages:
+                    if not callback(module, 10, None, entry, context):
+                        return 0
+                return 1
+            return enumerate_resources
+
+        with mock.patch.object(ctypes, 'WinDLL', return_value=kernel, create=True), \
+                mock.patch.object(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE, create=True), \
+                mock.patch.object(ctypes, 'set_last_error', create=True), \
+                mock.patch.object(ctypes, 'get_last_error', return_value=1814, create=True) as last_error:
+            kernel.EnumResourceLanguagesExW.side_effect = enumerate_all(1049)
+            self.assertEqual(self.module.resource_bytes(self.app, name), b'SD_AUTO_UPDATE_V1')
+            self.assertEqual(kernel.LoadLibraryExW.call_args.args[2], 0x40)
+            self.assertEqual(kernel.FindResourceExW.call_args.args[3], 1049)
+            kernel.FindResourceW.assert_not_called()
+            kernel.FindResourceExW.reset_mock()
+            kernel.EnumResourceLanguagesExW.side_effect = enumerate_all(1033, 1049)
+            with self.assertRaisesRegex(ValueError, 'Multiple embedded'):
+                self.module.resource_bytes(self.app, name)
+            kernel.FindResourceExW.assert_not_called()
+            kernel.EnumResourceLanguagesExW.side_effect = enumerate_all()
+            self.assertIsNone(self.module.resource_bytes(self.app, name))
+            kernel.FindResourceExW.assert_not_called()
+            kernel.EnumResourceLanguagesExW.side_effect = None
+            kernel.EnumResourceLanguagesExW.return_value = 0
+            self.assertIsNone(self.module.resource_bytes(self.app, name))
+            last_error.return_value = 13
+            with self.assertRaisesRegex(ValueError, 'Cannot enumerate'):
+                self.module.resource_bytes(self.app, name)
+            kernel.EnumResourceLanguagesExW.side_effect = enumerate_all(1049)
+            kernel.LockResource.return_value = base + self.app.stat().st_size
+            with self.assertRaisesRegex(ValueError, 'outside the installer image'):
+                self.module.resource_bytes(self.app, name)
 
 
 if __name__ == '__main__':

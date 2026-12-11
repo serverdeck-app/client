@@ -154,13 +154,16 @@ void main() {
     (tester) async {
       late ConsoleActionValue opened;
       await tester.runAsync(() async {
+        final caller = ConsoleCaller.ui(owner.actors.ui);
+        await owner.openConsole(caller, profile);
+        port.openings.single.channel.end();
+        await Future<void>.delayed(Duration.zero);
         opened =
-            (await owner.openConsole(
-                  ConsoleCaller.ui(owner.actors.ui),
-                  profile,
-                )).value!.console
+            (await owner.openConsole(caller, profile)).value!.console
                 as ConsoleActionValue;
       });
+      final shellName = owner.liveSessionsFor(profile).single.shellName;
+      expect(owner.historyFor(profile).single.shellName, shellName);
       await tester.pumpWidget(
         MaterialApp(
           theme: BrandTheme.dark,
@@ -207,10 +210,16 @@ void main() {
           operationSequence: 1,
         );
       });
-      await tester.tap(find.text('Подтвердить'));
+      expect(
+        find.textContaining(
+          'Сервер: Server. Консоль: $shellName · ${opened.sessionId}.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Вставить 2 строки'));
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-      expect(port.openings.single.channel.writes, isEmpty);
+      expect(port.openings.last.channel.writes, isEmpty);
       expect(
         tester.widget<DeckTerminal>(find.byType(DeckTerminal)).readOnly,
         true,
@@ -236,11 +245,11 @@ void main() {
         await Future<void>.delayed(Duration.zero);
       });
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('Подтвердить'));
+      await tester.tap(find.text('Вставить 2 строки'));
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(() => paste!);
       expect(
-        port.openings.single.channel.writes.single,
+        port.openings.last.channel.writes.single,
         'echo one\necho two'.codeUnits,
       );
     },

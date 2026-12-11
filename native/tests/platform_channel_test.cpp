@@ -109,8 +109,12 @@ int main() {
       browser[V("page")] = V("https://other.test/devices");
       if (messenger.Call("browser.openServicePage", browser).error != "INVALID_ARGUMENT") return 51;
       LRESULT result = 0;
-      for (int i = 0; i < 40; ++i)
-        channel.OnMessage(i % 2 ? kActivationMessage : WM_CLOSE, 0, 0, &result);
+      for (int i = 0; i < 40; ++i) {
+        if (i % 2) {
+          channel.OnMessage(kActivationMessage, channel.BeginActivationDispatch(), 0, &result);
+          channel.EndActivationDispatch();
+        } else channel.OnMessage(WM_CLOSE, 0, 0, &result);
+      }
       channel.OnMessage(WM_QUERYENDSESSION, 1, 0, &result);
       if (!result || !messenger.events.empty()) return 7;
       const auto snapshot = messenger.Call("runtime.snapshot", epoch);
@@ -281,29 +285,34 @@ int main() {
         return runtime;
       };
       const M epoch{{V("ownerEpoch"), V(sd::Utf8(args.ownerEpoch))}};
+      const auto updateId = sd::Utf8(sd::Uuid());
+      auto check = epoch; check[V("origin")] = V("manual");
       {
         PlatformChannel channel(nullptr, &marker, args, isolated);
         if (marker.Call("updates.check", {{V("ownerEpoch"), V("stale")}}).error != "STALE_EPOCH") return 44;
-        M restart = epoch; restart.emplace(V("version"), V("0.2.0"));
+        M restart = epoch; restart.emplace(V("version"), V("0.2.0")); restart.emplace(V("preparedId"), V(updateId));
         if (std::get<bool>(marker.Call("runtime.requestUpdateRestart", restart).value) || factories) return 57;
         restart.emplace(V("path"), V("foreign.exe"));
         if (marker.Call("runtime.requestUpdateRestart", restart).error != "INVALID_ARGUMENT") return 58;
         if (marker.Call("runtime.requestUpdateRestart", {{V("ownerEpoch"), V("stale")}, {V("version"), V("0.2.0")}}).error != "STALE_EPOCH") return 59;
         auto extra = epoch; extra[V("url")] = V("https://other.test");
         if (marker.Call("updates.snapshot", extra).error != "INVALID_ARGUMENT") return 45;
-        auto setting = epoch; setting[V("enabled")] = V(1);
-        if (marker.Call("updates.setEnabled", setting).error != "INVALID_ARGUMENT") return 46;
-        auto download = epoch; download[V("version")] = V("0.2");
+        auto setting = epoch; setting[V("mode")] = V(1);
+        if (marker.Call("updates.setMode", setting).error != "INVALID_ARGUMENT") return 46;
+        auto download = epoch; download[V("version")] = V("0.2"); download[V("offerId")] = V(updateId);
         if (marker.Call("updates.download", download).error != "INVALID_ARGUMENT" || factories) return 47;
         if (!marker.Call("updates.cancel", epoch).error.empty() || !std::get<bool>(marker.Call("updates.drained", epoch).value) || factories) return 48;
         auto running = epoch; running[V("runtimeState")] = V("running"); marker.Call("runtime.snapshot", running);
         const auto snapshot = marker.Call("updates.snapshot", epoch);
         if (!snapshot.error.empty() || factories != 1 ||
             std::get<std::string>(std::get<M>(snapshot.value).at(V("code"))) != "UPDATE_NOT_CONFIGURED" ||
-            std::get<bool>(marker.Call("updates.check", epoch).value)) return 49;
-        setting[V("enabled")] = V(false);
-        if (!marker.Call("updates.setEnabled", setting).error.empty()) return 50;
-        if (!marker.Call("updates.stopAdmission", epoch).error.empty() || marker.Call("updates.check", epoch).error != "CANCELLED" ||
+            std::get<bool>(marker.Call("updates.check", check).value)) return 49;
+        setting[V("mode")] = V("manual");
+        const auto changedMode = marker.Call("updates.setMode", setting);
+        if (!changedMode.error.empty() || std::get<std::string>(std::get<M>(changedMode.value).at(V("mode"))) != "manual") return 50;
+        auto scheduled = epoch; scheduled[V("origin")] = V("scheduled");
+        if (std::get<bool>(marker.Call("updates.check", scheduled).value)) return 70;
+        if (!marker.Call("updates.stopAdmission", epoch).error.empty() || marker.Call("updates.check", check).error != "CANCELLED" ||
             !marker.Call("updates.cancel", epoch).error.empty() || !std::get<bool>(marker.Call("updates.drained", epoch).value)) return 51;
       }
       {
@@ -312,13 +321,15 @@ int main() {
         const auto stopped = marker.Call("updates.snapshot", epoch);
         if (!stopped.error.empty() || factories != 1 ||
             std::get<std::string>(std::get<M>(stopped.value).at(V("code"))) != "CANCELLED" ||
-            marker.Call("updates.check", epoch).error != "CANCELLED") return 53;
+            marker.Call("updates.check", check).error != "CANCELLED") return 53;
       }
       sd::updates::Snapshot snapshot; snapshot.current = sd::updates::ParseVersion("0.1.0"); snapshot.state = "available";
       sd::updates::Release release; release.version = sd::updates::ParseVersion("0.2.0");
       release.platform = "windows-x64"; release.bootstrapAbi = 1; release.storeFormat = 2; release.published = 123;
       release.setupSize = 456; release.notes = "signed notes"; release.url = "https://private-source.example/setup";
       release.setupHash.assign(64, 'a'); release.appHash.assign(64, 'b'); snapshot.offer = release;
+      snapshot.offerId = updateId;
+      snapshot.preparedId = sd::Utf8(sd::Uuid());
       snapshot.preparedVersion = "0.1.1"; snapshot.preparedCode = "RELEASE_REVOKED";
       const auto encoded = EncodeUpdateSnapshot(snapshot);
       if (std::get<int64_t>(encoded.at(V("setupSize"))) != 456 || std::get<int64_t>(encoded.at(V("publishedUTC"))) != 123 ||
@@ -329,6 +340,378 @@ int main() {
       snapshot.offer.reset(); bool missingRejected = false;
       try { EncodeUpdateSnapshot(snapshot); } catch (const sd::updates::Failure&) { missingRejected = true; }
       if (!missingRejected) return 56;
+    }
+    {
+      Messenger shell;
+      PlatformChannelHooks resumeHooks;
+      resumeHooks.startWorker = [](std::function<void()>) { return std::thread{}; };
+      resumeHooks.createTray = [](HWND) { return true; };
+      resumeHooks.startTrayMonitor = [](HWND, UINT_PTR id, UINT) { return id; };
+      resumeHooks.stopTrayMonitor = [](HWND, UINT_PTR) {};
+      int restorations = 0;
+      bool visible = false;
+      bool minimized = false;
+      bool restoreWorks = false;
+      resumeHooks.restoreWindow = [&](HWND) {
+        ++restorations;
+        if (restoreWorks) { visible = true; minimized = false; }
+      };
+      resumeHooks.isWindowPresented = [&](HWND) { return visible && !minimized; };
+      auto trayArgs = args;
+      trayArgs.launchMode = SD_HOST_RESUME_TRAY;
+      {
+        PlatformChannel channel(nullptr, &shell, trayArgs, resumeHooks);
+        const M epoch{{V("ownerEpoch"), V(sd::Utf8(args.ownerEpoch))}};
+        const auto snapshot = shell.Call("runtime.snapshot", epoch);
+        if (channel.ShouldShowFirstFrame() || !snapshot.error.empty() ||
+            std::get<std::string>(std::get<M>(snapshot.value).at(V("windowState"))) != "trayHidden") return 57;
+        if (!channel.CanActivate(sd::kActivationVersion) || channel.CanActivate(sd::kReadyActivationVersion)) return 60;
+        if (channel.ObserveFirstFrame() || channel.CanActivate(sd::kReadyActivationVersion)) return 61;
+        LRESULT result{};
+        const auto first = channel.BeginActivationDispatch();
+        channel.OnMessage(kActivationMessage, first, 0, &result);
+        channel.EndActivationDispatch();
+        if (channel.CanActivate(sd::kReadyActivationVersion) || channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, first) != 2)
+          return 58;
+        restoreWorks = true;
+        const auto expired = channel.BeginActivationDispatch();
+        channel.EndActivationDispatch();
+        const auto current = channel.BeginActivationDispatch();
+        channel.OnMessage(kActivationMessage, expired, 0, &result);
+        if (restorations != 1 || channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, current) != 2) return 67;
+        channel.OnMessage(kActivationMessage, current, 0, &result);
+        channel.EndActivationDispatch();
+        if (!channel.ShouldShowFirstFrame() || restorations != 2 || !channel.CanActivate(sd::kReadyActivationVersion) ||
+            channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, current) != 1 ||
+            channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, expired) != 2) return 62;
+        restoreWorks = false;
+        minimized = true;
+        const auto minimizedDispatch = channel.BeginActivationDispatch();
+        channel.OnMessage(kActivationMessage, minimizedDispatch, 0, &result);
+        channel.EndActivationDispatch();
+        if (channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, minimizedDispatch) != 2 ||
+            channel.ActivationStatusAfterDispatch(sd::kActivationVersion, minimizedDispatch) != 1) return 63;
+      }
+      {
+        sd::Handle rendered(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        if (!rendered.valid()) return 71;
+        ServerDeckVisibleResume visibleResume(rendered.get());
+        PlatformChannel channel(nullptr, &shell, args, resumeHooks, &visibleResume);
+        if (channel.ObserveFirstFrame() || channel.CanActivate(sd::kReadyActivationVersion)) return 64;
+        if (WaitForSingleObject(rendered.get(), 0) != WAIT_TIMEOUT) return 72;
+        minimized = false;
+        LRESULT result{};
+        channel.OnMessage(WM_SIZE, SIZE_RESTORED, 0, &result);
+        if (!channel.CanActivate(sd::kReadyActivationVersion)) return 65;
+        if (WaitForSingleObject(rendered.get(), 0) != WAIT_OBJECT_0 || !ResetEvent(rendered.get())) return 73;
+        channel.OnMessage(WM_SIZE, SIZE_RESTORED, 0, &result);
+        if (WaitForSingleObject(rendered.get(), 0) != WAIT_TIMEOUT) return 74;
+      }
+      {
+        PlatformChannel channel(nullptr, &shell, args, resumeHooks);
+        if (!channel.ObserveFirstFrame() || !channel.CanActivate(sd::kReadyActivationVersion)) return 66;
+      }
+      {
+        PlatformChannel* receiving = nullptr;
+        WPARAM expired = 0;
+        WPARAM current = 0;
+        int waits = 0;
+        auto lateHooks = resumeHooks;
+        lateHooks.restoreWindow = [&](HWND) {
+          if (!current) {
+            if (receiving->WaitActivationDispatch(expired)) throw std::runtime_error("expired activation was acknowledged");
+            receiving->EndActivationDispatch();
+            current = receiving->BeginActivationDispatch();
+          }
+        };
+        lateHooks.waitForActivation = [&](HANDLE, HANDLE complete, DWORD) {
+          ++waits;
+          if (waits == 1) return static_cast<DWORD>(WAIT_TIMEOUT);
+          if (waits == 3 && WaitForSingleObject(complete, 0) == WAIT_TIMEOUT) {
+            LRESULT output{};
+            receiving->OnMessage(kActivationMessage, current, 0, &output);
+          }
+          return WaitForSingleObject(complete, 0) == WAIT_OBJECT_0 ? WAIT_OBJECT_0 + 1 : static_cast<DWORD>(WAIT_TIMEOUT);
+        };
+        PlatformChannel channel(nullptr, &shell, args, lateHooks);
+        receiving = &channel;
+        if (!channel.ObserveFirstFrame()) return 68;
+        expired = channel.BeginActivationDispatch();
+        LRESULT result{};
+        // A enters Restore, its deadline expires and B starts waiting before
+        // A returns and signals the shared event.
+        channel.OnMessage(kActivationMessage, expired, 0, &result);
+        if (!current || channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, current) != 2 ||
+            !channel.WaitActivationDispatch(current) || waits != 3 ||
+            channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, current) != 1) return 69;
+        channel.EndActivationDispatch();
+      }
+      resumeHooks.createTray = [](HWND) { return false; };
+      bool rejectedResume = false;
+      try { PlatformChannel channel(nullptr, &shell, trayArgs, resumeHooks); }
+      catch (const std::runtime_error& error) { rejectedResume = std::string(error.what()) == "TRAY_UNAVAILABLE"; }
+      if (!rejectedResume || shell.registered || restorations != 3) return 59;
+    }
+    {
+      PlatformChannelHooks isolated;
+      isolated.startWorker = [](std::function<void()>) { return std::thread{}; };
+      isolated.createTray = [](HWND) { return true; };
+      isolated.isTrayAvailable = [](HWND) { return true; };
+      isolated.startTrayMonitor = [](HWND, UINT_PTR id, UINT) { return id; };
+      isolated.stopTrayMonitor = [](HWND, UINT_PTR) {};
+      int restorations = 0, authorizations = 0;
+      bool unambiguousSession = true;
+      isolated.unambiguousUpdateSession = [&] { return unambiguousSession; };
+      isolated.restoreWindow = [&](HWND) { ++restorations; };
+      const auto targetVersion = sd::updates::ParseVersion("0.2.0");
+      const sd::updates::PendingConsent consent{sd::Utf8(sd::Uuid()), sd::Utf8(sd::UserSid()), 0, targetVersion,
+        {50, std::string(64, 'a')}, {75, std::string(64, 'b')}, std::string(64, 'c'), 100, 1};
+      isolated.reserveAutomaticRestart = [&](const std::string& version, const std::string&, int64_t generation)
+          -> std::optional<sd::updates::PendingConsent> {
+        ++authorizations;
+        if (version == targetVersion.text && generation == 1) return consent;
+        return std::nullopt;
+      };
+      const M epoch{{V("ownerEpoch"), V(sd::Utf8(args.ownerEpoch))}};
+      auto restart = epoch;
+      restart[V("version")] = V(targetVersion.text);
+      restart[V("preparedId")] = V(consent.id);
+      restart[V("policyGeneration")] = V(1);
+      const auto reserve = [&](Messenger& shell) {
+        return std::get<bool>(shell.Call("runtime.requestAutomaticUpdateRestart", restart).value);
+      };
+      const auto begin = [&](Messenger& shell) {
+        return std::get<bool>(shell.Call("runtime.beginAutomaticUpdateShutdown", epoch).value);
+      };
+      auto running = epoch;
+      running[V("runtimeState")] = V("running");
+      auto resumeCancel = epoch;
+      resumeCancel[V("resumeOwner")] = V(true);
+      auto restoreAfterFailure = epoch;
+      restoreAfterFailure[V("afterShutdownFailure")] = V(true);
+      auto completedCleanup = epoch;
+      completedCleanup[V("shutdownComplete")] = V(true);
+      {
+        Messenger shell;
+        PlatformChannel channel(nullptr, &shell, args, isolated);
+        shell.Call("runtime.snapshot", running);
+        if (reserve(shell) || authorizations) return 80;
+        auto stale = restart; stale[V("ownerEpoch")] = V("stale");
+        if (shell.Call("runtime.requestAutomaticUpdateRestart", stale).error != "STALE_EPOCH") return 81;
+        auto invalid = restart; invalid[V("policyGeneration")] = V(0);
+        if (shell.Call("runtime.requestAutomaticUpdateRestart", invalid).error != "INVALID_ARGUMENT") return 82;
+        shell.Call("window.hideToTray", epoch);
+        unambiguousSession = false;
+        if (reserve(shell) || authorizations) return 94;
+        unambiguousSession = true;
+        const auto eventsBeforeSession = shell.events.size();
+        LRESULT result{};
+        channel.OnMessage(WM_WTSSESSION_CHANGE, 0, 0, &result);
+        channel.OnMessage(WM_WTSSESSION_CHANGE, 0, 0, &result);
+        if (shell.events.size() != eventsBeforeSession + 1 ||
+            std::get<std::string>(shell.events.back().at(V("type"))) != "updateSessionChanged") return 97;
+        const auto sessionFacts = std::get<M>(shell.Call("runtime.snapshot", running).value);
+        if (std::get<int64_t>(sessionFacts.at(V("updateSessionRevision"))) !=
+            std::get<int64_t>(shell.events.back().at(V("seq")))) return 98;
+        auto different = restart; different[V("policyGeneration")] = V(int64_t{4294967296});
+        if (std::get<bool>(shell.Call("runtime.requestAutomaticUpdateRestart", different).value) || authorizations != 1) return 83;
+        auto staleId = restart; staleId[V("preparedId")] = V(sd::Utf8(sd::Uuid()));
+        if (std::get<bool>(shell.Call("runtime.requestAutomaticUpdateRestart", staleId).value)) return 99;
+        if (!reserve(shell)) return 84;
+        unambiguousSession = false;
+        if (begin(shell)) return 95;
+        unambiguousSession = true;
+        if (begin(shell) || !reserve(shell)) return 96;
+        channel.OnMessage(kTrayCallback, 0, WM_LBUTTONDBLCLK, &result);
+        if (restorations != 1 || begin(shell)) return 85;
+        shell.Call("window.hideToTray", epoch);
+        if (!reserve(shell) || !begin(shell)) return 86;
+        auto shuttingDown = epoch; shuttingDown[V("runtimeState")] = V("shuttingDown");
+        shell.Call("runtime.snapshot", shuttingDown);
+        const auto first = channel.BeginActivationDispatch();
+        channel.OnMessage(kActivationMessage, first, 0, &result);
+        channel.EndActivationDispatch();
+        if (restorations != 1 || channel.ActivationStatusAfterDispatch(sd::kActivationVersion, first) != 1 ||
+            !shell.Call("runtime.closeActivation", epoch).error.empty()) return 87;
+        const auto later = channel.BeginActivationDispatch();
+        channel.OnMessage(kActivationMessage, later, 0, &result);
+        channel.EndActivationDispatch();
+        ServerDeckHostUpdateTargetV3 target{};
+        if (channel.ActivationStatusAfterDispatch(sd::kActivationVersion, later) != 2 ||
+            !channel.ExportUpdateTarget(target) || target.intent != SD_HOST_RESTART_REOPEN ||
+            target.target.automaticConsent != sd::updates::EncodePending(consent)) return 88;
+        if (!shell.Call("runtime.cancelAutomaticUpdateRestart", epoch).error.empty() || channel.ExportUpdateTarget(target)) return 89;
+        shell.Call("window.restore", restoreAfterFailure);
+        if (restorations != 2) return 90;
+      }
+      for (const bool cleanupStarted : {false, true}) {
+        Messenger shell;
+        auto trayArgs = args;
+        trayArgs.launchMode = SD_HOST_RESUME_TRAY;
+        bool trayAvailable = true;
+        auto losingTray = isolated;
+        losingTray.createTray = [&](HWND) { return trayAvailable; };
+        losingTray.isTrayAvailable = [&](HWND) { return trayAvailable; };
+        PlatformChannel channel(nullptr, &shell, trayArgs, losingTray);
+        shell.Call("runtime.snapshot", running);
+        if (!reserve(shell) || (cleanupStarted && !begin(shell))) return 100;
+        auto restoreCount = restorations;
+        trayAvailable = false;
+        LRESULT result{};
+        channel.OnMessage(RegisterWindowMessageW(L"TaskbarCreated"), 0, 0, &result);
+        const auto interrupted = std::get<M>(shell.Call("runtime.snapshot", epoch).value);
+        if (!cleanupStarted) {
+          if (std::get<bool>(interrupted.at(V("trayAvailable"))) || std::get<bool>(interrupted.at(V("exitRequested"))) ||
+              std::get<std::string>(interrupted.at(V("windowState"))) != "visible" ||
+              restorations != restoreCount + 1 || begin(shell)) return 112;
+          continue;
+        }
+        if (std::get<bool>(interrupted.at(V("trayAvailable"))) || !std::get<bool>(interrupted.at(V("automaticUpdateShutdown"))) ||
+            std::get<bool>(shell.Call("window.restore", epoch).value) || restorations != restoreCount) return 101;
+        if (!shell.Call("runtime.closeActivation", epoch).error.empty()) return 102;
+        ServerDeckHostUpdateTargetV3 target{};
+        if (!channel.ExportUpdateTarget(target) || target.intent != SD_HOST_RESTART_AUTOMATIC_TRAY ||
+            shell.Call("runtime.cancelAutomaticUpdateRestart", resumeCancel).error != "BUSY") return 105;
+        const auto recovered = shell.Call("runtime.recoverAutomaticUpdateShutdown", epoch);
+        if (!recovered.error.empty() || !std::get<bool>(recovered.value) || restorations != restoreCount + 1) return 103;
+        const auto after = std::get<M>(shell.Call("runtime.snapshot", epoch).value);
+        if (channel.ExportUpdateTarget(target) || std::get<bool>(after.at(V("automaticUpdateShutdown"))) ||
+            std::get<std::string>(after.at(V("windowState"))) != "visible") return 104;
+      }
+      for (const bool useTimer : {false, true}) {
+        Messenger shell;
+        auto trayArgs = args;
+        trayArgs.launchMode = SD_HOST_RESUME_TRAY;
+        PlatformChannel channel(nullptr, &shell, trayArgs, isolated);
+        shell.Call("runtime.snapshot", running);
+        if (!reserve(shell) || !begin(shell)) return 113;
+        const auto beforeChange = shell.events.size();
+        unambiguousSession = false;
+        LRESULT result{};
+        channel.OnMessage(useTimer ? WM_TIMER : WM_WTSSESSION_CHANGE,
+          useTimer ? kTrayMonitorTimer : 0, 0, &result);
+        const auto sessionFacts = std::get<M>(shell.Call("runtime.snapshot", epoch).value);
+        if (shell.events.size() != beforeChange + 1 ||
+            std::get<std::string>(shell.events.back().at(V("type"))) != "updateSessionChanged" ||
+            std::get<int64_t>(shell.events.back().at(V("seq"))) != std::get<int64_t>(sessionFacts.at(V("updateSessionRevision"))))
+          return 114;
+        if (!shell.Call("updates.stopAdmission", epoch).error.empty()) return 115;
+        unambiguousSession = true;
+        channel.OnMessage(WM_WTSSESSION_CHANGE, 0, 0, &result);
+        if (shell.events.size() != beforeChange + 1) return 116;
+      }
+      for (const bool opened : {false, true}) {
+        Messenger shell;
+        auto trayArgs = args;
+        trayArgs.launchMode = SD_HOST_RESUME_TRAY;
+        PlatformChannel channel(nullptr, &shell, trayArgs, isolated);
+        shell.Call("runtime.snapshot", running);
+        if (!reserve(shell) || !begin(shell)) return 106;
+        const auto restoreCount = restorations;
+        if (opened) {
+          LRESULT result{};
+          channel.OnMessage(kTrayCallback, 0, WM_LBUTTONDBLCLK, &result);
+          if (restorations != restoreCount) return 107;
+        }
+        if (!shell.Call("runtime.cancelAutomaticUpdateRestart", resumeCancel).error.empty()) return 108;
+        const auto resumed = std::get<M>(shell.Call("runtime.snapshot", running).value);
+        if (std::get<bool>(resumed.at(V("exitRequested"))) || restorations != restoreCount + (opened ? 1 : 0) ||
+            std::get<std::string>(resumed.at(V("windowState"))) != (opened ? "visible" : "trayHidden") ||
+            reserve(shell) == opened) return 109;
+      }
+      for (const bool ending : {false, true}) {
+        Messenger shell;
+        auto trayArgs = args;
+        trayArgs.launchMode = SD_HOST_RESUME_TRAY;
+        PlatformChannel channel(nullptr, &shell, trayArgs, isolated);
+        shell.Call("runtime.snapshot", running);
+        if (!reserve(shell) || !begin(shell)) return 91;
+        if (ending) {
+          LRESULT result{};
+          channel.OnMessage(WM_QUERYENDSESSION, 0, 0, &result);
+          if (!shell.Call("runtime.cancelAutomaticUpdateRestart", resumeCancel).error.empty()) return 110;
+          const auto endingFacts = std::get<M>(shell.Call("runtime.snapshot", epoch).value);
+          if (!std::get<bool>(endingFacts.at(V("exitRequested"))) || !std::get<bool>(endingFacts.at(V("osEnding"))))
+            return 111;
+        }
+        shell.Call("runtime.closeActivation", epoch);
+        if (!shell.Call("runtime.finishExit", completedCleanup).error.empty()) return 121;
+        ServerDeckHostUpdateTargetV3 target{};
+        if (channel.ExportUpdateTarget(target) == ending ||
+            (!ending && target.intent != SD_HOST_RESTART_AUTOMATIC_TRAY)) return 92;
+      }
+      for (const bool ending : {false, true}) {
+        for (const bool explorerRestart : {false, true}) {
+          Messenger shell;
+          auto trayArgs = args;
+          trayArgs.launchMode = SD_HOST_RESUME_TRAY;
+          bool trayAvailable = true;
+          auto losingTray = isolated;
+          losingTray.createTray = [&](HWND) { return trayAvailable; };
+          losingTray.isTrayAvailable = [&](HWND) { return trayAvailable; };
+          losingTray.selectTrayCommand = [](HWND) { return 2U; };
+          PlatformChannel channel(nullptr, &shell, trayArgs, losingTray);
+          shell.Call("runtime.snapshot", running);
+          if (!reserve(shell) || !begin(shell)) return 117;
+          const auto restoreCount = restorations;
+          LRESULT result{};
+          if (ending) channel.OnMessage(WM_QUERYENDSESSION, 0, 0, &result);
+          else channel.OnMessage(kTrayCallback, 0, WM_RBUTTONUP, &result);
+          trayAvailable = false;
+          if (explorerRestart) channel.OnMessage(RegisterWindowMessageW(L"TaskbarCreated"), 0, 0, &result);
+          else channel.OnMessage(WM_TIMER, kTrayMonitorTimer, 0, &result);
+          const auto interrupted = std::get<M>(shell.Call("runtime.snapshot", epoch).value);
+          if (!std::get<bool>(interrupted.at(V("exitRequested"))) ||
+              std::get<bool>(interrupted.at(V("osEnding"))) != ending ||
+              std::get<bool>(interrupted.at(V("trayAvailable"))) || std::get<bool>(interrupted.at(V("automaticUpdateShutdown"))) ||
+              std::get<std::string>(interrupted.at(V("windowState"))) != "trayHidden" || restorations != restoreCount ||
+              std::get<bool>(shell.Call("window.restore", epoch).value)) return 118;
+          if (std::get<bool>(shell.Call("window.restore", restoreAfterFailure).value) == ending ||
+              restorations != restoreCount + (ending ? 0 : 1)) return 119;
+          shell.Call("runtime.closeActivation", epoch);
+          if (!shell.Call("runtime.finishExit", completedCleanup).error.empty()) return 122;
+          ServerDeckHostUpdateTargetV3 target{};
+          if (channel.ExportUpdateTarget(target)) return 120;
+        }
+      }
+      for (const auto scenario : {std::string_view{"reserved"}, std::string_view{"cancelled"}, std::string_view{"explicit"}}) {
+        Messenger shell;
+        auto trayArgs = args;
+        trayArgs.launchMode = SD_HOST_RESUME_TRAY;
+        auto gates = isolated;
+        gates.acceptUpdateRestart = [&](const std::string& version, const std::string& preparedId, std::string&) {
+          return version == targetVersion.text && preparedId == consent.id;
+        };
+        PlatformChannel channel(nullptr, &shell, trayArgs, gates);
+        shell.Call("runtime.snapshot", running);
+        const bool explicitRestart = scenario == "explicit";
+        if (explicitRestart) {
+          M request{{V("ownerEpoch"), V(sd::Utf8(args.ownerEpoch))},
+            {V("version"), V(targetVersion.text)}, {V("preparedId"), V(consent.id)}};
+          if (!std::get<bool>(shell.Call("runtime.requestUpdateRestart", request).value)) return 123;
+        } else {
+          if (!reserve(shell)) return 124;
+          if (scenario == "cancelled" && (!begin(shell) ||
+              !shell.Call("runtime.cancelAutomaticUpdateRestart", resumeCancel).error.empty())) return 125;
+        }
+        if (shell.Call("runtime.finishExit", completedCleanup).error != "INVALID_ARGUMENT" ||
+            !shell.Call("runtime.closeActivation", epoch).error.empty()) return 126;
+        if (explicitRestart != shell.Call("runtime.finishExit", completedCleanup).error.empty()) return 127;
+      }
+      {
+        auto trayArgs = args;
+        trayArgs.launchMode = SD_HOST_RESUME_TRAY;
+        auto previous = consent;
+        previous.id = sd::Utf8(sd::Uuid());
+        const auto exactSkip = sd::updates::EncodePending(consent);
+        const auto earlierSkip = sd::updates::EncodePending(previous);
+        for (const auto* skip : {exactSkip.c_str(), earlierSkip.c_str(), ""}) {
+          Messenger shell;
+          PlatformChannel channel(nullptr, &shell, trayArgs, isolated, nullptr, skip);
+          shell.Call("runtime.snapshot", running);
+          if (reserve(shell) != (skip == earlierSkip.c_str())) return 93;
+        }
+      }
     }
     std::filesystem::remove_all(root);
     return 0;

@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 ARTIFACT_LIMIT = 1024 ** 3
 POLICY_LIMIT = 8192
 PQ_POLICY_LIMIT = 16384
+SETUP_CAPABILITY = 'SERVERDECK_AUTO_UPDATE_V1'
 GITHUB_ENDPOINT = 'https://api.github.com/repos/serverdeck-app/client/releases/latest'
 GITHUB_HOSTS = {'github.com', 'release-assets.githubusercontent.com',
                 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'}
@@ -126,6 +127,40 @@ def canonical_policy(data, current_store_format, publishable=False, *, pq=False)
     return result
 
 
+def _find_setup_capability(kernel, module, name, resource_type):
+    callback_type = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+                                     ctypes.c_void_p, ctypes.c_uint16, ctypes.c_ssize_t)
+    kernel.EnumResourceLanguagesExW.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p,
+        callback_type, ctypes.c_ssize_t, ctypes.c_uint32, ctypes.c_uint16,
+    ]
+    kernel.EnumResourceLanguagesExW.restype = ctypes.c_int
+    kernel.FindResourceExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint16]
+    kernel.FindResourceExW.restype = ctypes.c_void_p
+    languages = []
+
+    @callback_type
+    def collect(_module, _type, _name, language, _parameter):
+        languages.append(language)
+        return len(languages) < 2
+
+    enum_binary_and_validate = 0x01 | 0x08
+    ctypes.set_last_error(0)
+    enumerated = kernel.EnumResourceLanguagesExW(module, resource_type, name, collect, 0, enum_binary_and_validate, 0)
+    if len(languages) > 1:
+        raise ValueError('Multiple embedded auto-update capability resources')
+    if not enumerated:
+        if not languages and ctypes.get_last_error() in (1812, 1813, 1814, 1815):
+            return None
+        raise ValueError('Cannot enumerate embedded auto-update capability')
+    if not languages:
+        return None
+    resource = kernel.FindResourceExW(module, resource_type, name, languages[0])
+    if not resource:
+        raise ValueError('Cannot locate embedded auto-update capability')
+    return resource
+
+
 @contextmanager
 def _resource_view(binary, name, resource_type=10):
     """Map resources as data only; the returned pointer lives within this context."""
@@ -143,14 +178,23 @@ def _resource_view(binary, name, resource_type=10):
     kernel.LockResource.restype = ctypes.c_void_p
     kernel.FreeLibrary.argtypes = [ctypes.c_void_p]
     kernel.FreeLibrary.restype = ctypes.c_int
-    module = kernel.LoadLibraryExW(str(binary.resolve()), None, 0x40 | 0x20)
+    embedded_capability = name == SETUP_CAPABILITY and resource_type == 10
+    datafile_exclusive, image_resource = 0x40, 0x20
+    flags = datafile_exclusive if embedded_capability else datafile_exclusive | image_resource
+    module = kernel.LoadLibraryExW(str(binary.resolve()), None, flags)
     if not module:
         raise ValueError('Cannot map binary resources')
     try:
         resource_name = ctypes.cast(ctypes.c_void_p(name), ctypes.c_wchar_p) if isinstance(name, int) else name
-        resource = kernel.FindResourceW(module, resource_name, ctypes.c_void_p(resource_type))
+        type_id = ctypes.c_void_p(resource_type)
+        if embedded_capability:
+            if (module & 3) != 1:
+                raise ValueError('Installer capability audit requires a data-file mapping')
+            resource = _find_setup_capability(kernel, module, resource_name, type_id)
+        else:
+            resource = kernel.FindResourceW(module, resource_name, type_id)
         if not resource:
-            if ctypes.get_last_error() in (1812, 1813, 1814, 1815):
+            if embedded_capability or ctypes.get_last_error() in (1812, 1813, 1814, 1815):
                 yield None
                 return
             raise ValueError('Required embedded policy resource missing')
@@ -160,6 +204,12 @@ def _resource_view(binary, name, resource_type=10):
         pointer = kernel.LockResource(kernel.LoadResource(module, resource))
         if not pointer:
             raise ValueError('Cannot read embedded resource')
+        if embedded_capability:
+            # A data-file mapping exposes raw file offsets. Reject a pointer into
+            # a different mapping even if language-specific lookup returned it.
+            base = module & ~3
+            if pointer < base or pointer + length > base + binary.stat().st_size:
+                raise ValueError('Auto-update capability is outside the installer image')
         yield pointer, length
     finally:
         kernel.FreeLibrary(module)
@@ -199,6 +249,12 @@ def _as_invoker(data):
         raise ValueError('Product must not auto-elevate')
 
 
+def audit_setup_capability(setup, version, reader):
+    expected = None if version == '0.3.6' else b'SD_AUTO_UPDATE_V1'
+    if reader(setup, SETUP_CAPABILITY) != expected:
+        raise ValueError('Installer auto-update capability does not match the setup version')
+
+
 def audit_setup(application, setup, output, version, policy_path=None, current_store_format=None,
                publishable=False, resource_reader=None, identity_reader=None, pq_policy_path=None):
     version_tuple(version)
@@ -220,6 +276,7 @@ def audit_setup(application, setup, output, version, policy_path=None, current_s
     expected = f"SDSETUP001\n{version}\n{app['size']}\n{app['sha256']}\n".encode('ascii')
     if reader(setup, 'SERVERDECK_SETUP_V1') != expected:
         raise ValueError('Setup resource manifest does not match the application')
+    audit_setup_capability(setup, version, reader)
     if publishable and (policy_path is None or pq_policy_path is None):
         raise ValueError('Publishable audit requires policy')
     policy = canonical_policy(Path(policy_path).read_bytes(), current_store_format, publishable) if policy_path else None

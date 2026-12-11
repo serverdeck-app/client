@@ -51,7 +51,7 @@ Catalog ParseCatalog(const std::string& envelope, const Policy& policy, uint64_t
 bool Compatible(const Release& release, const Policy& policy);
 bool SameIdentity(const Release& a, const Release& b);
 const Release* LatestCompatible(const Catalog& catalog, const Policy& policy,
-                                const Version& installed);
+                                const Version& installed, const std::string& retiredVersion = {});
 const Release* FindConsented(const Catalog& catalog, const Release& consented,
                              const Policy& policy);
 }  // namespace sd::updates

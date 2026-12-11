@@ -9,6 +9,7 @@ import '../domain/receipt_book.dart';
 import '../profiles/key_envelope.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 import '../storage/domain_repository.dart';
 import '../storage/records.dart';
 
@@ -21,6 +22,7 @@ final class TrustOwner
     required this.receipts,
     required this.newId,
     required this.utcNow,
+    this.updateActivity,
     Duration Function()? monotonicNow,
     ScheduleOwnedDeadline? schedule,
   }) : _now = monotonicNow ?? (() => _clock.elapsed),
@@ -35,6 +37,7 @@ final class TrustOwner
   final int Function() utcNow;
   final Duration Function() _now;
   final ScheduleOwnedDeadline _schedule;
+  final UpdateActivity? updateActivity;
   final _challenges = <String, _Consent>{};
   final _pendingWarnings = <String, _PendingObservation>{};
   final _deciding = <_Consent>{};
@@ -146,6 +149,7 @@ final class TrustOwner
               return view(profileId, _endpoint(r, p.endpointId));
             }),
           ),
+          blocksUpdate: false,
         ),
       );
   @override
@@ -477,6 +481,7 @@ final class TrustOwner
     TrustKind kind,
     ReceiptMethod method,
   ) async {
+    final release = updateActivity?.begin(UpdateBlocker.connection);
     ReceiptTicket? ticket;
     _Consent? selected;
     try {
@@ -584,6 +589,7 @@ final class TrustOwner
     } finally {
       if (selected != null) _deciding.remove(selected);
       ticket?.dispose();
+      release?.call();
     }
   }
 

@@ -8,6 +8,8 @@ import '../domain/models.dart';
 import '../domain/error_presentation.dart';
 import '../ui/deck_components.dart';
 import '../journals/journal_models.dart';
+import '../runtime/update_activity.dart';
+import '../runtime/update_activity_scope.dart';
 import 'software_models.dart';
 import 'software_owner.dart';
 import 'software_analysis.dart';
@@ -65,6 +67,7 @@ class _SoftwareViewState extends State<SoftwareView> {
       _cardMutationId,
       _noteMutationId;
   int? _expectedRevision;
+  (DialogRoute<bool>, NavigatorState)? _deletePrompt;
   bool _loading = true,
       _pending = false,
       _form = false,
@@ -72,6 +75,35 @@ class _SoftwareViewState extends State<SoftwareView> {
       _analysis = false,
       _copied = false,
       _editConflict = false;
+  UpdateActivity? _updateActivity;
+  VoidCallback? _releaseDraft;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final activity = UpdateActivityScope.of(context);
+    if (_updateActivity != activity) {
+      _releaseDraft?.call();
+      _releaseDraft = null;
+      _updateActivity = activity;
+      _syncDraft();
+    }
+  }
+
+  void _syncDraft() {
+    if (_form || _note || _analysis) {
+      _releaseDraft ??= _updateActivity?.begin(UpdateBlocker.dialog);
+    } else {
+      _releaseDraft?.call();
+      _releaseDraft = null;
+    }
+  }
+
+  void _setDraftState(VoidCallback change) {
+    setState(change);
+    _syncDraft();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -94,9 +126,11 @@ class _SoftwareViewState extends State<SoftwareView> {
       old.owner.removeListener(_changed);
       widget.owner.addListener(_changed);
       _epoch++;
+      _closeDeletePrompt();
       _form = false;
       _note = false;
       _analysis = false;
+      _syncDraft();
       _pending = false;
       _editing = null;
       _historySoftwareId = null;
@@ -121,7 +155,9 @@ class _SoftwareViewState extends State<SoftwareView> {
 
   @override
   void dispose() {
+    _releaseDraft?.call();
     _epoch++;
+    _closeDeletePrompt();
     widget.owner.removeListener(_changed);
     _search.dispose();
     _request.dispose();
@@ -182,7 +218,7 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   void _start(SoftwareCardView? card) {
-    setState(() {
+    _setDraftState(() {
       _form = true;
       _editConflict = false;
       _actionError = null;
@@ -284,7 +320,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         mutationId: _cardMutationId ??= widget.newId(),
       );
       if (!_current(epoch)) return;
-      setState(() {
+      _setDraftState(() {
         _pending = false;
         _actionError = result.error;
         _editConflict = result.error?.code == FailureCode.conflict;
@@ -314,8 +350,69 @@ class _SoftwareViewState extends State<SoftwareView> {
     }
   }
 
+  void _closeDeletePrompt() {
+    final prompt = _deletePrompt;
+    _deletePrompt = null;
+    if (prompt == null) return;
+    final (route, navigator) = prompt;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
   Future<void> _delete(SoftwareCardView card) async {
+    if (_deletePrompt != null || _pending) return;
     final epoch = _epoch;
+    final profile = widget.profile;
+    final navigator = Navigator.of(context);
+    final route = DialogRoute<bool>(
+      context: context,
+      builder: (context) => DeckDialogLayout(
+        title: 'Удалить карточку «${card.card.name}»?',
+        child: Text(
+          'Сервер: ${profile.displayName}. '
+          'ПО на сервере и история карточки сохранятся.',
+        ),
+        actions: [
+          DeckButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена'),
+          ),
+          DeckButton(
+            kind: DeckButtonKind.danger,
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Удалить карточку'),
+          ),
+        ],
+      ),
+    );
+    final prompt = (route, navigator);
+    _deletePrompt = prompt;
+    final bool? confirmed;
+    try {
+      confirmed = await navigator.push(route);
+    } finally {
+      if (_deletePrompt == prompt) _deletePrompt = null;
+    }
+    if (confirmed != true ||
+        !_current(epoch) ||
+        _pending ||
+        _selectedSoftwareId != card.softwareId)
+      return;
+    final stillCurrent =
+        !_loading &&
+        _cards?.items.whereType<SoftwareCardView>().any(
+              (item) =>
+                  item.softwareId == card.softwareId &&
+                  item.revision == card.revision,
+            ) ==
+            true;
+    if (!stillCurrent) {
+      setState(
+        () => _actionError = const OperationFailure(FailureCode.conflict),
+      );
+      return;
+    }
     setState(() {
       _pending = true;
       _actionError = null;
@@ -325,10 +422,11 @@ class _SoftwareViewState extends State<SoftwareView> {
       widget.profile.profileId,
       card.softwareId,
       expectedRevision: card.revision,
+      expectedConnectionRevision: profile.connectionRevision,
       mutationId: widget.newId(),
     );
     if (!_current(epoch)) return;
-    setState(() {
+    _setDraftState(() {
       _pending = false;
       _actionError = result.error;
       if (result.ok && _editing == card.softwareId) _form = false;
@@ -355,7 +453,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         mutationId: _noteMutationId ??= widget.newId(),
       );
       if (!_current(epoch)) return;
-      setState(() {
+      _setDraftState(() {
         _pending = false;
         _actionError = result.error;
         if (result.ok) {
@@ -374,7 +472,7 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   void _historyFor(SoftwareCardView? card) {
-    setState(() {
+    _setDraftState(() {
       if (_historySoftwareId != card?.softwareId) _resetEventExpansion();
       _historySoftwareId = card?.softwareId;
       _historyName = card?.card.name;
@@ -704,7 +802,9 @@ class _SoftwareViewState extends State<SoftwareView> {
               child: const Text('Перечитать карточку'),
             ),
           DeckButton(
-            onPressed: _pending ? null : () => setState(() => _form = false),
+            onPressed: _pending
+                ? null
+                : () => _setDraftState(() => _form = false),
             child: const Text('Отмена'),
           ),
         ],
@@ -766,7 +866,9 @@ class _SoftwareViewState extends State<SoftwareView> {
             child: const Text('Добавить сообщение'),
           ),
           DeckButton(
-            onPressed: _pending ? null : () => setState(() => _note = false),
+            onPressed: _pending
+                ? null
+                : () => _setDraftState(() => _note = false),
             child: const Text('Отменить сообщение'),
           ),
         ],
@@ -807,7 +909,7 @@ class _SoftwareViewState extends State<SoftwareView> {
               child: const Text('Скопировать задание проверки обновлений ОС'),
             ),
             DeckButton(
-              onPressed: () => setState(() {
+              onPressed: () => _setDraftState(() {
                 _analysis = !_analysis;
                 _copied = false;
               }),
@@ -909,7 +1011,7 @@ class _SoftwareViewState extends State<SoftwareView> {
             DeckButton(
               onPressed: _pending || !canNote
                   ? null
-                  : () => setState(() {
+                  : () => _setDraftState(() {
                       _note = true;
                       _noteMutationId = null;
                     }),

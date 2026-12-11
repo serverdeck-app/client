@@ -80,13 +80,21 @@ class Files {
   const Paths& roots() const { return paths_; }
   std::filesystem::path Path(const std::wstring& relative) const;
   bool Exists(const std::wstring& relative) const;
+  // Detect leftovers without following or reading a malformed object.
+  bool HasInstallationObject(const std::wstring& relative) const;
+  // Absence is distinct from a confirmed invalid object and transient I/O.
+  std::optional<std::string> ReadInstallationRecord(const std::wstring& relative) const;
   std::string ReadRecord(const std::wstring& relative) const;
-  // Pending consent alone may report its successful durable rename before
+  // Empty only for an oversized record whose contents could be opened for reading.
+  std::optional<std::string> ReadBoundedRecord(const std::wstring& relative) const;
+  // Pending consent and update policy can report their durable rename before
   // fallible staging cleanup. The notification is synchronous.
   void WriteRecord(const std::wstring& relative, const std::string& value, const std::function<void()>& published = {});
   void WriteArtifact(const std::wstring& relative, const uint8_t* bytes, size_t length);
   void StreamDownload(const std::wstring& relative, uint64_t length, const std::function<void(HANDLE)>& writer);
   Identity Inspect(const std::wstring& relative) const;
+  bool MatchesArtifact(const std::wstring& relative, const Identity& expected) const;
+  bool MatchesInstalledArtifacts(const Installation& expected) const;
   void Copy(const std::wstring& source, const std::wstring& target);
   DWORD Publish(const std::wstring& candidate, const std::wstring& target);
   void Remove(const std::wstring& relative);

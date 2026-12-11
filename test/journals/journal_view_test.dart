@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/journals/journal_models.dart';
 import 'package:serverdeck/journals/journal_view.dart';
 import 'package:serverdeck/journals/journal_protocol.dart';
+import 'package:serverdeck/runtime/update_activity.dart';
+import 'package:serverdeck/runtime/update_activity_scope.dart';
 import 'package:serverdeck/storage/records.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/ui/deck_components.dart';
@@ -15,8 +17,10 @@ Widget screen(
   JournalHarness h, {
   String profile = 'a',
   String? initialService,
+  NavigatorObserver? observer,
 }) => MaterialApp(
   theme: BrandTheme.dark,
+  navigatorObservers: [if (observer != null) observer],
   home: Scaffold(
     body: SingleChildScrollView(
       child: JournalView(
@@ -447,10 +451,17 @@ void main() {
     (tester) async {
       final h = JournalHarness();
       addTearDown(h.dispose);
+      final activity = UpdateActivity();
+      final observer = UpdateDialogObserver(activity);
+      addTearDown(() {
+        observer.dispose();
+        activity.dispose();
+      });
       await h.owner.start();
-      await tester.pumpWidget(screen(h));
+      await tester.pumpWidget(screen(h, observer: observer));
       await tester.tap(find.text('Добавить файл'));
       await tester.pumpAndSettle();
+      expect(activity.blocker, UpdateBlocker.dialog);
       await tester.enterText(field('Название источника'), 'App');
       await tester.enterText(field('Абсолютный путь на сервере'), 'relative');
       await tester.tap(find.text('Сохранить источник'));
@@ -465,9 +476,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('App'), findsOneWidget);
       expect(find.text('/opt/app.log'), findsOneWidget);
+      expect(activity.blocker, UpdateBlocker.dialog);
       await tester.tap(find.text('Сохранить источник'));
       await tester.pumpAndSettle();
       expect(find.text('Источник: App'), findsOneWidget);
+      expect(activity.blocker, isNull);
       await tester.ensureVisible(find.text('Выключить сбор'));
       await tester.tap(find.text('Выключить сбор'));
       await tester.pumpAndSettle();

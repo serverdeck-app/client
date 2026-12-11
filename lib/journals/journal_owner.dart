@@ -7,6 +7,7 @@ import '../domain/actor.dart';
 import '../domain/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 import '../storage/domain_repository.dart';
 import '../storage/records.dart';
 import 'journal_models.dart';
@@ -21,6 +22,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     required this.connections,
     required this.newId,
     required this.utcNow,
+    this.updateActivity,
     Duration Function()? monotonicNow,
     ScheduleOwnedDeadline? schedule,
   }) : _monotonic = monotonicNow,
@@ -30,6 +32,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
   final JournalConnectionPort connections;
   final String Function() newId;
   final int Function() utcNow;
+  final UpdateActivity? updateActivity;
   final Duration Function()? _monotonic;
   final ScheduleOwnedDeadline _schedule;
   final _clock = Stopwatch()..start(), _notifier = _JournalNotifier();
@@ -273,20 +276,35 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     JournalKind kind,
     String target,
     String name,
-  ) => _add(profileId, kind, target, name);
+  ) => _mutation(() => _add(profileId, kind, target, name));
 
   Future<String> ensureService(
     String profileId,
     String unit, {
     required int connectionRevision,
-  }) => _add(
-    profileId,
-    JournalKind.journal,
-    unit,
-    String.fromCharCodes(unit.runes.take(80)),
-    expectedRevision: connectionRevision,
-    reuse: true,
+  }) => _mutation(
+    () => _add(
+      profileId,
+      JournalKind.journal,
+      unit,
+      String.fromCharCodes(unit.runes.take(80)),
+      expectedRevision: connectionRevision,
+      reuse: true,
+    ),
   );
+
+  Future<T> _mutation<T>(Future<T> Function() action) async {
+    final pending = updateActivity?.pendingAdmission;
+    if (pending != null && !await pending) {
+      throw const OperationFailure(FailureCode.shuttingDown);
+    }
+    final release = updateActivity?.begin(UpdateBlocker.data);
+    try {
+      return await action();
+    } finally {
+      release?.call();
+    }
+  }
 
   Future<String> _add(
     String profileId,
@@ -395,20 +413,25 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
 
   Future<void> rename(String id, String name) {
     final label = validateJournalName(name);
-    return _change(id, (s) => s.name = label);
+    return _mutation(() => _change(id, (s) => s.name = label));
   }
 
-  Future<void> setEnabled(String id, bool enabled) =>
-      _change(id, (s) => s.enabled = enabled, resetSession: true);
-  Future<void> deleteSource(String id) => _change(id, (_) {}, remove: true);
-  Future<void> retry(String id) async {
+  Future<void> setEnabled(String id, bool enabled) => _mutation(
+    () => _change(id, (s) => s.enabled = enabled, resetSession: true),
+  );
+  Future<void> deleteSource(String id) =>
+      _mutation(() => _change(id, (_) {}, remove: true));
+  Future<void> retry(String id) => _mutation(() async {
     _ensureOpen(); // cooldown also applies to manual retry
     if (_source(id) == null) throw StateError('Источник больше не существует');
     _retrySource = id;
     await reconcile();
-  }
+  });
 
-  Future<void> discover(String profileId) async {
+  Future<void> discover(String profileId) =>
+      _mutation(() => _discover(profileId));
+
+  Future<void> _discover(String profileId) async {
     _ensureOpen();
     if (_discovery.containsKey(profileId) ||
         _jobs.values.any(

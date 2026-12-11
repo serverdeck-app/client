@@ -1,6 +1,7 @@
 #include "setup_package.h"
 #include <cstring>
 #include <sstream>
+#include <string_view>
 
 namespace sd::install {
 namespace {
@@ -32,6 +33,23 @@ SetupManifest ValidateResources(HMODULE module, bool ownImage) {
   (void)ownImage;
 #endif
   return result;
+}
+BOOL CALLBACK CheckAutomaticResource(HMODULE module, LPCWSTR type, LPCWSTR name, WORD language, LONG_PTR parameter) {
+  constexpr std::string_view expected = "SD_AUTO_UPDATE_V1";
+  const auto resource = FindResourceExW(module, type, name, language);
+  if (!resource || SizeofResource(module, resource) != expected.size()) return TRUE;
+  const auto bytes = static_cast<const char*>(LockResource(LoadResource(module, resource)));
+  MEMORY_BASIC_INFORMATION memory{};
+  // The resource loader can consult language satellites. Accept bytes only
+  // from the mapped setup image whose complete identity the caller verified.
+  const auto mapping = reinterpret_cast<ULONG_PTR>(module) & ~ULONG_PTR{3};
+  if (bytes && VirtualQuery(bytes, &memory, sizeof(memory)) == sizeof(memory) &&
+      reinterpret_cast<ULONG_PTR>(memory.AllocationBase) == mapping &&
+      std::string_view(bytes, expected.size()) == expected) {
+    *reinterpret_cast<bool*>(parameter) = true;
+    return FALSE;
+  }
+  return TRUE;
 }
 }
 SetupManifest DecodeSetupManifest(const std::string& text) {
@@ -88,6 +106,17 @@ void ValidateEmbeddedSetup(const std::filesystem::path& path, const updates::Ver
     if (!(manifest.version == version) || (app.size && !(manifest.app == app)) || (!app.size && !app.hash.empty())) Invalid();
   } catch (...) { FreeLibrary(module); throw; }
   FreeLibrary(module);
+}
+void RequireAutomaticSetupResource(const std::filesystem::path& path) {
+  RejectReparse(path);
+  const auto module = LoadLibraryExW(ExtendedPath(path).c_str(), nullptr,
+    LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+  if (!module) Invalid();
+  bool supported = false;
+  EnumResourceLanguagesExW(module, RT_RCDATA, L"SERVERDECK_AUTO_UPDATE_V1", CheckAutomaticResource,
+    reinterpret_cast<LONG_PTR>(&supported), RESOURCE_ENUM_LN | RESOURCE_ENUM_VALIDATE, 0);
+  FreeLibrary(module);
+  if (!supported) throw updates::Failure("AUTO_HELPER_UNSUPPORTED");
 }
 std::filesystem::path ModuleFile() {
   std::wstring path(32768, L'\0'); const auto size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));

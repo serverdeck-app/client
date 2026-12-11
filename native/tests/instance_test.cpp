@@ -11,7 +11,7 @@ int main() {
   try {
     auto owner = sd::AcquireOwner(root, L"C:\\synthetic\\ServerDeck.exe");
     if (!owner) return 2;
-    std::thread peer([&] {
+    const auto serve = [&](uint32_t status) {
       sd::Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
       OVERLAPPED operation{}; operation.hEvent = event.get();
       DWORD transferred = 0;
@@ -34,7 +34,7 @@ int main() {
       }
       if (read && transferred == sizeof(request) && request.epoch[36] == 0 &&
           std::wstring(request.epoch) == owner->epoch) {
-        const sd::ActivationAck ack{1, 1};
+        const sd::ActivationAck ack{1, status};
         operation = {}; operation.hEvent = event.get(); ResetEvent(event.get());
         if (!WriteFile(owner->pipe->get(), &ack, sizeof(ack), &transferred, &operation) &&
             GetLastError() == ERROR_IO_PENDING)
@@ -42,12 +42,19 @@ int main() {
       }
       FlushFileBuffers(owner->pipe->get());
       DisconnectNamedPipe(owner->pipe->get());
-    });
+    };
+    std::thread peer(serve, 1);
     try {
       const auto duplicate = sd::AcquireOwner(root, L"D:\\other-copy\\ServerDeck.exe");
       if (duplicate) result = 3;
     } catch (...) { result = 4; }
     peer.join();
+    std::thread busyPeer(serve, 2);
+    bool activationBusy = false;
+    try { sd::ActivateOwner(root); }
+    catch (const std::runtime_error& error) { activationBusy = std::string(error.what()) == "OWNER_UNAVAILABLE"; }
+    busyPeer.join();
+    if (!activationBusy) result = 17;
     owner.reset();
     auto reopened = sd::AcquireOwner(root, L"C:\\new-path\\ServerDeck.exe");
     if (!reopened) result = 5;

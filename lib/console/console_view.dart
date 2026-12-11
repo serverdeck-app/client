@@ -24,6 +24,7 @@ class ConsoleView extends StatefulWidget {
 
 class _ConsoleViewState extends State<ConsoleView> {
   String? _selected, _shellId, _error;
+  int _selectionEpoch = 0;
   bool _busy = false;
   final _routes = <(DialogRoute<bool>, NavigatorState)>{};
   ConsoleCaller get _caller => ConsoleCaller.ui(widget.owner.actors.ui);
@@ -39,6 +40,13 @@ class _ConsoleViewState extends State<ConsoleView> {
 
   void _hide() {
     if (_selected != null) widget.owner.setVisible(_selected!, false);
+  }
+
+  void _select(String? sessionId) {
+    if (_selected != sessionId) {
+      _selected = sessionId;
+      _selectionEpoch++;
+    }
   }
 
   void _closeRoutes() {
@@ -60,7 +68,7 @@ class _ConsoleViewState extends State<ConsoleView> {
       if (_selected != null) old.owner.setVisible(_selected!, false);
       old.owner.removeListener(_changed);
       widget.owner.addListener(_changed);
-      _selected = null;
+      _select(null);
       _shellId = null;
       _error = null;
       _busy = false;
@@ -68,7 +76,11 @@ class _ConsoleViewState extends State<ConsoleView> {
     }
   }
 
-  Future<bool> _confirm(String title, String message) async {
+  Future<bool> _confirm(
+    String title,
+    String message, {
+    String action = 'Подтвердить',
+  }) async {
     final navigator = Navigator.of(context);
     final route = DialogRoute<bool>(
       context: context,
@@ -83,7 +95,7 @@ class _ConsoleViewState extends State<ConsoleView> {
           DeckButton(
             onPressed: () => Navigator.pop(context, true),
             kind: DeckButtonKind.primary,
-            child: const Text('Подтвердить'),
+            child: Text(action),
           ),
         ],
       ),
@@ -122,7 +134,7 @@ class _ConsoleViewState extends State<ConsoleView> {
             _error = 'Ввод отменён до отправки.';
           if (action.state != 'closed' && (_selected == null || selectOpened)) {
             _hide();
-            _selected = action.sessionId;
+            _select(action.sessionId);
             widget.owner.selectSession(widget.profileId, action.sessionId);
           }
         }
@@ -141,7 +153,8 @@ class _ConsoleViewState extends State<ConsoleView> {
   Future<void> _paste(ConsoleSessionView session, String text) async {
     final owner = widget.owner,
         profile = widget.profileId,
-        revision = widget.connectionRevision;
+        revision = widget.connectionRevision,
+        selection = _selectionEpoch;
     String leaseToken;
     try {
       leaseToken = await owner.claimUiInput(session.sessionId);
@@ -154,14 +167,36 @@ class _ConsoleViewState extends State<ConsoleView> {
         owner != widget.owner ||
         profile != widget.profileId ||
         revision != widget.connectionRevision ||
+        selection != _selectionEpoch ||
         _selected != session.sessionId)
       return;
     final multiline = text.contains('\n') || text.contains('\r');
     if (multiline) {
       final count = text.split(RegExp(r'\r\n|\r|\n')).length;
+      final sessions = [
+        ...owner.liveSessionsFor(profile),
+        ...owner.historyFor(profile),
+      ];
+      final duplicateName = sessions.any(
+        (item) =>
+            item.sessionId != session.sessionId &&
+            item.shellName == session.shellName,
+      );
+      final console = duplicateName
+          ? '${session.shellName} · ${session.sessionId}'
+          : session.shellName;
+      final lines = count % 100 >= 11 && count % 100 <= 14
+          ? 'строк'
+          : switch (count % 10) {
+              1 => 'строку',
+              2 || 3 || 4 => 'строки',
+              _ => 'строк',
+            };
       if (!await _confirm(
         'Вставить несколько строк?',
-        'Будет отправлено строк: $count. Переводы строки могут выполнить команды.',
+        'Сервер: ${widget.serverLabel}. Консоль: $console. '
+            'Будет отправлено строк: $count. Переводы строки могут выполнить команды.',
+        action: 'Вставить $count $lines',
       ))
         return;
     }
@@ -169,9 +204,19 @@ class _ConsoleViewState extends State<ConsoleView> {
         owner != widget.owner ||
         profile != widget.profileId ||
         revision != widget.connectionRevision ||
+        selection != _selectionEpoch ||
         _selected != session.sessionId)
       return;
-    if (owner.uiLeaseToken(session.sessionId) != leaseToken) return;
+    if (owner.uiLeaseToken(session.sessionId) != leaseToken ||
+        !owner
+            .liveSessionsFor(profile)
+            .any(
+              (item) =>
+                  item.sessionId == session.sessionId &&
+                  item.generation == session.generation &&
+                  item.state == 'active',
+            ))
+      return;
     await _run(
       () => owner.writeConsole(
         _caller,
@@ -235,7 +280,7 @@ class _ConsoleViewState extends State<ConsoleView> {
       ],
       onChanged: (value) => setState(() {
         _hide();
-        _selected = value;
+        _select(value);
         widget.owner.selectSession(widget.profileId, value);
       }),
     );
@@ -248,7 +293,7 @@ class _ConsoleViewState extends State<ConsoleView> {
     final sessions = [...live, ...history];
     if (!sessions.any((s) => s.sessionId == _selected)) {
       _hide();
-      _selected = widget.owner.selectedSession(widget.profileId);
+      _select(widget.owner.selectedSession(widget.profileId));
     }
     ConsoleSessionView? selected;
     for (final session in sessions) {

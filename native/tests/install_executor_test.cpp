@@ -1,7 +1,11 @@
 #include "install_executor.h"
 #include "install_registration.h"
 #include "setup_package.h"
+#include "update_records.h"
+#include "update_schedule.h"
+#include "update_service.h"
 #include <sddl.h>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <cstring>
@@ -14,6 +18,7 @@ struct FakeRegistration : sd::install::Registration {
   bool recovery = false, failNext = false;
   bool startup = false;
   bool failStartupRemoval = false;
+  int startupRemovals = 0;
   void CheckOwnership() override {}
   void SetRecoveryLink() override { recovery = true; }
   void Set(const sd::install::Installation& record) override {
@@ -29,8 +34,13 @@ struct FakeRegistration : sd::install::Registration {
   void SetStartup() override { startup = true; }
   bool StartupMatches() override { return startup; }
   void RemoveStartup() override {
+    ++startupRemovals;
     if (failStartupRemoval) throw sd::updates::Failure("STORAGE_IO");
     startup = false;
+  }
+  std::function<void(bool, bool)> updateSchedule;
+  void SetUpdateSchedule(bool enabled, bool revalidate) override {
+    if (updateSchedule) updateSchedule(enabled, revalidate);
   }
 };
 struct FakeRegistry : sd::install::RegistryPort {
@@ -101,6 +111,28 @@ struct FakeShortcuts : sd::install::ShortcutPort {
     values[path] = {target, args};
   }
   void Remove(const std::filesystem::path& path) override { values.erase(path); }
+};
+struct FakeUpdateScheduler : sd::install::UpdateTaskScheduler {
+  sd::install::UpdateTaskState state = sd::install::UpdateTaskState::missing;
+  sd::install::UpdateTask observed;
+  sd::install::UpdateTaskTimes times;
+  int reads = 0, writes = 0, deletes = 0, replaceOnRead = 0;
+  bool replaced = false;
+  sd::install::ObservedUpdateTask Inspect(const sd::install::UpdateTask& task) override {
+    if (++reads == replaceOnRead) state = sd::install::UpdateTaskState::foreign;
+    observed = task;
+    return {state, times};
+  }
+  void Register(const sd::install::UpdateTask&, const sd::install::UpdateTaskTimes& timing, bool replace) override {
+    ++writes;
+    times = timing;
+    replaced = replace;
+    state = sd::install::UpdateTaskState::matching;
+  }
+  void Remove(const sd::install::UpdateTask&) override {
+    ++deletes;
+    state = sd::install::UpdateTaskState::missing;
+  }
 };
 sd::install::Bytes View(const std::string& bytes) { return {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}; }
 }
@@ -205,10 +237,166 @@ int main() {
     }
     wchar_t temp[32768]{}; Require(GetTempPathW(32768, temp) != 0, "temp");
     root = std::filesystem::path(temp) / (L"ServerDeckExecutorUnit-" + sd::Uuid()); sd::SecureDirectory(root);
+    {
+      const Paths paths{root / L"install & updates", root / L"data", root / L"programs", sd::UserSid()};
+      FakeUpdateScheduler scheduler;
+      const SYSTEMTIME start{2026, 12, 0, 31, 23, 59, 15, 0};
+      FILETIME now{}; Require(SystemTimeToFileTime(&start, &now), "scheduled time fixture");
+      ReconcileUpdateTask(paths, true, scheduler, now);
+      Require(scheduler.writes == 1 && !scheduler.replaced && scheduler.times.firstRunUtc == L"2027-01-01T00:00:15Z" &&
+        scheduler.times.registeredUtc == L"2026-12-31T23:59:15Z" && ValidUpdateTaskTimes(scheduler.times) &&
+        scheduler.observed.name == L"ServerDeck AutoUpdate " + paths.sid && scheduler.observed.sid == paths.sid &&
+        scheduler.observed.executable == paths.install / L"ServerDeck.exe" && scheduler.observed.directory == paths.install,
+        "initial schedule does not target the current session's canonical install after one minute");
+      const auto xml = EncodeUpdateTask(scheduler.observed, scheduler.times);
+      for (const auto* expected : {L"<RegistrationInfo><Date>2026-12-31T23:59:15Z</Date>",
+          L"<LogonTrigger><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><UserId>", L"<TimeTrigger><Repetition><Interval>PT1H</Interval>",
+          L"</StartBoundary><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></TimeTrigger>",
+          L"<StartBoundary>2027-01-01T00:00:15Z</StartBoundary>", L"<StopAtDurationEnd>false</StopAtDurationEnd>",
+          L"<LogonType>InteractiveToken</LogonType>", L"<RunLevel>LeastPrivilege</RunLevel>",
+          L"<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>", L"<AllowHardTerminate>false</AllowHardTerminate>",
+          L"<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", L"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+          L"<StartWhenAvailable>true</StartWhenAvailable>", L"<WakeToRun>false</WakeToRun>", L"<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+          L"<Arguments>--auto-update</Arguments>", L"install &amp; updates\\ServerDeck.exe</Command>"})
+        Require(xml.find(expected) != std::wstring::npos, "scheduler XML omitted an authority, trigger, or action setting");
+      Require(xml.find(L"<Duration>") == std::wstring::npos, "time trigger repetition expires");
+      Require(ValidUpdateTaskTimes({L"2026-12-31T23:59:15.000+00:00", L"2027-01-01T00:00:15Z"}) &&
+        ValidUpdateTaskTimes({L"2026-12-31T23:59:15.125Z", L"2027-01-01T00:00:15.1250Z"}) &&
+        !ValidUpdateTaskTimes({L"2026-12-31T23:59:15.125Z", L"2027-01-01T00:00:15.124Z"}) &&
+        !ValidUpdateTaskTimes({L"2026-12-31T23:59:15Z", L"2033-01-01T00:00:15Z"}) &&
+        !ValidUpdateTaskTimes({L"2026-12-31T23:59:15Z", L"2027-01-01T00:00:16Z"}), "first run must follow registration by exactly one minute");
+      ReconcileUpdateTask(paths, true, scheduler, {});
+      Require(scheduler.writes == 1, "checking correct task rescheduled it");
+      ReconcileUpdateTask(paths, true, scheduler, {}, true);
+      Require(scheduler.writes == 2 && scheduler.replaced && scheduler.times.firstRunUtc == L"2027-01-01T00:00:15Z",
+        "confirming a prior partial registration failed to retain the matching schedule");
+      scheduler.state = UpdateTaskState::owned;
+      ReconcileUpdateTask(paths, true, scheduler, now);
+      Require(scheduler.writes == 3 && scheduler.replaced, "repair did not fix an owned incorrect schedule");
+      for (const bool enabled : {false, true}) {
+        scheduler.state = UpdateTaskState::owned;
+        scheduler.replaceOnRead = scheduler.reads + 2;
+        bool collision = false;
+        try { ReconcileUpdateTask(paths, enabled, scheduler, now); }
+        catch (const sd::updates::Failure& error) { collision = std::string(error.what()) == "SCHEDULER_UNAVAILABLE"; }
+        Require(collision && scheduler.writes == 3 && scheduler.deletes == 0, "task that changed ownership before the last check was modified");
+      }
+      scheduler.state = UpdateTaskState::matching;
+      ReconcileUpdateTask(paths, false, scheduler, now);
+      ReconcileUpdateTask(paths, false, scheduler, now);
+      Require(scheduler.deletes == 1, "task removal was neither exact nor idempotent");
+    }
     const std::string oldApp = "old app bytes", oldSetup = "old setup bytes", newApp = "new app bytes", newSetup = "new setup bytes";
     const Package old{sd::updates::ParseVersion("0.3.12"), View(oldApp), View(oldSetup)};
     const Package next{sd::updates::ParseVersion("0.3.13"), View(newApp), View(newSetup)};
     const auto validate = [](const std::filesystem::path&, const sd::updates::Version&, const Identity&) {};
+    {
+      using namespace sd::updates;
+      const auto scenario = root / L"repair-schedule"; sd::SecureDirectory(scenario);
+      const Paths paths{scenario / L"install", scenario / L"data", scenario / L"programs", sd::UserSid()};
+      Files files(paths); Lease lease(paths, true); FakeRegistration registration;
+      Executor executor(files, lease, registration, validate);
+      auto preferences = MakeFilePreferenceStore(paths);
+      auto automatic = WithUpdateMode(Preferences{}, UpdateMode::automatic);
+      automatic.lastAttempt = 100;
+      preferences->Save(automatic);
+      FakeUpdateScheduler scheduler;
+      FILETIME now{};
+      const SYSTEMTIME start{2026, 12, 0, 31, 23, 59, 15, 0};
+      Require(SystemTimeToFileTime(&start, &now), "maintenance schedule time fixture");
+      struct ScheduleCall { bool enabled, revalidate, warning, committed; };
+      std::vector<ScheduleCall> calls;
+      registration.updateSchedule = [&](bool enabled, bool revalidate) {
+        const auto journal = DecodeJournal(files.ReadRecord(L"journal.v1"));
+        const bool committed = journal.stage == Stage::registered &&
+          files.ReadRecord(L"installation.v1") == EncodeInstallation(journal.target) &&
+          files.Inspect(L"ServerDeck.exe") == journal.target.app &&
+          files.Inspect(L"ServerDeckSetup.exe") == journal.target.setup &&
+          executor.CurrentCommitId(journal.target) == journal.id;
+        calls.push_back({enabled, revalidate, preferences->Load().schedulerCode == "SCHEDULER_UNAVAILABLE", committed});
+        ReconcileUpdateTask(paths, enabled, scheduler, now, revalidate);
+      };
+      Require(executor.Apply(old, true) == InstallResult::installed && calls.empty(), "fresh installation touched Scheduler");
+      Require(executor.Repair() == InstallResult::repaired && calls.size() == 1 && calls.back().enabled &&
+        !calls.back().revalidate && calls.back().warning && calls.back().committed && scheduler.writes == 1 &&
+        scheduler.times.firstRunUtc == L"2027-01-01T00:00:15Z" &&
+        EncodePreferences(preferences->Load()) == EncodePreferences(automatic),
+        "repair did not create an immediate schedule with durable warning and preserved preferences");
+      scheduler.state = UpdateTaskState::foreign;
+      Require(executor.Apply(next, true) == InstallResult::installed && executor.Current()->version == next.version &&
+        !files.Exists(L"journal.v1") && scheduler.writes == 1 && scheduler.deletes == 0 &&
+        preferences->Load().schedulerCode == "SCHEDULER_UNAVAILABLE",
+        "scheduler collision changed an unrelated task or the committed installation");
+      scheduler.state = UpdateTaskState::matching;
+      const auto previousTimes = scheduler.times;
+      Executor interrupted(files, lease, registration, validate, [&](const char* point) {
+        if (std::string(point) == "registered") throw Interrupted{};
+      });
+      try { interrupted.Repair(); } catch (const Interrupted&) {}
+      Require(calls.size() == 2 && files.Exists(L"journal.v1"), "interrupted repair published schedule before commit");
+      executor.Recover();
+      Require(calls.size() == 3 && calls.back().enabled && calls.back().revalidate && calls.back().warning &&
+        scheduler.writes == 2 && scheduler.times.firstRunUtc == previousTimes.firstRunUtc &&
+        scheduler.times.registeredUtc == previousTimes.registeredUtc &&
+        EncodePreferences(preferences->Load()) == EncodePreferences(automatic),
+        "recovering repair did not confirm the prior task without moving its trigger");
+      const Package newer{ParseVersion("0.3.14"), next.app, next.setup};
+      Executor committedUpdate(files, lease, registration, validate, [&](const char* point) {
+        if (std::string(point) == "committed") throw Interrupted{};
+      });
+      try { committedUpdate.Apply(newer, true); } catch (const Interrupted&) {}
+      const auto committedJournal = DecodeJournal(files.ReadRecord(L"journal.v1"));
+      Require(calls.size() == 3 && committedJournal.stage == Stage::registered &&
+        files.ReadRecord(L"installation.v1") == EncodeInstallation(committedJournal.target) &&
+        executor.CurrentCommitId(committedJournal.target) == committedJournal.id,
+        "interrupted commit did not stop after the exact commit and before schedule reconciliation");
+      executor.Recover();
+      Require(calls.size() == 4 && calls.back().enabled && calls.back().warning && !calls.back().revalidate &&
+        executor.Current()->version == newer.version && scheduler.writes == 2 &&
+        EncodePreferences(preferences->Load()) == EncodePreferences(automatic),
+        "commit recovery could not reconcile the matching task without moving it");
+      const auto priorCommit = executor.CurrentCommitId(*executor.Current());
+      const Package newest{ParseVersion("0.3.15"), old.app, old.setup};
+      Executor installedFiles(files, lease, registration, validate, [&](const char* point) {
+        if (std::string(point) == "registration") throw Interrupted{};
+      });
+      try { installedFiles.Apply(newest, true); } catch (const Interrupted&) {}
+      const auto filesJournal = DecodeJournal(files.ReadRecord(L"journal.v1"));
+      Require(calls.size() == 4 && filesJournal.stage == Stage::files && filesJournal.previous &&
+        files.ReadRecord(L"installation.v1") == EncodeInstallation(*filesJournal.previous) &&
+        filesJournal.id != priorCommit && executor.CurrentCommitId(*filesJournal.previous) == priorCommit,
+        "files-stage recovery fixture did not stop before updating the commit");
+      executor.Recover();
+      Require(calls.size() == 5 && calls.back().enabled && !files.Exists(L"journal.v1") &&
+        executor.Current()->version == newest.version && executor.CurrentCommitId(filesJournal.target) == filesJournal.id &&
+        scheduler.writes == 2,
+        "files-stage recovery did not reconcile the committed target before cleaning its journal");
+      const auto manual = WithUpdateMode(automatic, UpdateMode::manual);
+      preferences->Save(manual);
+      scheduler.state = UpdateTaskState::foreign;
+      Require(executor.Repair() == InstallResult::repaired && calls.size() == 6 && !calls.back().enabled &&
+        calls.back().warning && calls.back().committed && scheduler.deletes == 0 &&
+        preferences->Load().mode == UpdateMode::manual && preferences->Load().schedulerCode == "SCHEDULER_UNAVAILABLE",
+        "nonautomatic collision lost its diagnostic or changed the foreign task");
+      scheduler.state = UpdateTaskState::matching;
+      Require(executor.Repair() == InstallResult::repaired && calls.size() == 7 && !calls.back().enabled &&
+        scheduler.deletes == 1 && EncodePreferences(preferences->Load()) == EncodePreferences(manual),
+        "repair recreated the revoked task or changed manual preferences");
+      files.WriteRecord(L"data/update-preferences.v1", "invalid preferences");
+      Require(executor.Repair() == InstallResult::repaired && calls.size() == 7 && executor.Current()->version == newest.version,
+        "unreadable preferences changed Scheduler or invalidated the installation");
+      preferences->Save(automatic);
+      {
+        const sd::Handle locked(CreateFileW(files.Path(L"data/update-preferences.v1").c_str(), GENERIC_READ, FILE_SHARE_READ,
+          nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        Require(locked.valid() && preferences->Load().mode == UpdateMode::automatic, "preferences write-lock fixture");
+        Require(executor.Repair() == InstallResult::repaired && calls.size() == 7 &&
+          executor.Current()->version == newest.version && preferences->Load().schedulerCode.empty(),
+          "unwritable diagnostic allowed schedule mutation or invalidated the installation");
+      }
+      Require(std::all_of(calls.begin(), calls.end(), [](const auto& call) { return call.committed && call.warning; }),
+        "maintenance reconciled Scheduler without a matching commit, live journal, and durable warning");
+    }
     const auto header = "SDSETUP001\n0.3.12\n12\n" + std::string(64, 'a') + "\n";
     Require(DecodeSetupManifest(header).version == old.version, "setup manifest codec");
     for (const auto& invalid : {std::string(), header + "extra\n", std::string("SDSETUP002\n0.1.0\n12\n") + std::string(64, 'a') + '\n'}) {
@@ -257,6 +445,13 @@ int main() {
         registration.value.reset();
         registration.startup = false;
       }
+      sd::updates::OutcomeStore outcomes(paths);
+      if (selected == "registered") {
+        const auto journal = DecodeJournal(files.ReadRecord(L"journal.v1"));
+        Require(journal.stage == Stage::registered, "registered update journal fixture missing");
+        outcomes.Save({journal.id, sd::Utf8(sd::Uuid()), journal.target.version, journal.target.app, journal.target.setup,
+          100000, sd::updates::ApplyState::applying, {}}, lease);
+      }
       const auto verifiedStartup = executor.PrepareStartup();
       const auto current = executor.Current(); Require(current.has_value(), "recovery lost installation");
       Require(verifiedStartup.version == current->version && verifiedStartup.app == current->app, "startup exposed unverified installation");
@@ -266,6 +461,31 @@ int main() {
       Require(std::filesystem::file_size(paths.data / L"sentinel") == 9, "data changed");
       if (irreversible || selected == "none")
         Require(current->version == next.version, "irreversible commit rolled back");
+      if (selected == "registered") {
+        const auto resolved = outcomes.ReadApply();
+        const auto commit = files.ReadRecord(L"commit.v1");
+        Require(resolved && resolved->attempt == commit.substr(commit.find('\n') + 1, 36) &&
+          resolved->target == next.version && resolved->state == sd::updates::ApplyState::installed,
+          "startup did not recover registered update before reconciling its outcome");
+      }
+      if (selected == "none") {
+        const auto commit = files.ReadRecord(L"commit.v1");
+        const auto attempt = commit.substr(commit.find('\n') + 1, 36);
+        const auto consent = sd::Utf8(sd::Uuid());
+        const Identity otherSetup{current->setup.size, std::string(64, 'b')};
+        for (const auto& applying : {
+            sd::updates::ApplyOutcome{sd::Utf8(sd::Uuid()), consent, current->version, current->app, current->setup,
+              100000, sd::updates::ApplyState::applying, {}},
+            sd::updates::ApplyOutcome{attempt, consent, current->version, current->app, otherSetup,
+              100000, sd::updates::ApplyState::applying, {}}}) {
+          outcomes.Save(applying, lease);
+          executor.PrepareStartup();
+          const auto outcome = outcomes.ReadApply();
+          Require(outcome && outcome->attempt == applying.attempt && outcome->setup == applying.setup &&
+            outcome->state == sd::updates::ApplyState::failed && outcome->code == "UPDATE_INTERRUPTED",
+            "startup accepted an update with a different UUID or setup identity");
+        }
+      }
     }
     {
       const auto scenario = root / L"fresh-discard-startup-denied"; sd::SecureDirectory(scenario);
@@ -281,12 +501,30 @@ int main() {
       Executor maintenance(files, lease, registration, validate);
       bool refused = false;
       try { maintenance.Recover(); } catch (const sd::updates::Failure&) { refused = true; }
-      Require(refused && registration.recovery && files.Exists(L"journal.v1"),
+      Require(refused && registration.startupRemovals == 1 && registration.recovery && files.Exists(L"journal.v1"),
         "logon cleanup failure removed the fresh recovery entry");
       registration.failStartupRemoval = false;
       maintenance.Recover();
-      Require(!registration.recovery && !registration.startup && !files.Exists(L"journal.v1"),
+      Require(registration.startupRemovals == 2 && !registration.recovery && !registration.startup && !files.Exists(L"journal.v1"),
         "fresh installation did not finish discarding after a retry");
+    }
+    {
+      const auto scenario = root / L"fresh-discard-before-startup-feature"; sd::SecureDirectory(scenario);
+      const Paths paths{scenario / L"install", scenario / L"data", scenario / L"programs", sd::UserSid()};
+      Files files(paths); Lease lease(paths, true); FakeRegistration registration;
+      const Package legacy{sd::updates::ParseVersion("0.3.11"), View(oldApp), View(oldSetup)};
+      Executor interrupted(files, lease, registration, validate, [](const char* point) {
+        if (std::string(point) == "files") throw Interrupted{};
+      });
+      try { interrupted.Apply(legacy, true); } catch (const Interrupted&) {}
+      Require(registration.recovery && files.Exists(L"journal.v1") && files.Exists(L"ServerDeck.exe"),
+        "legacy fresh interruption fixture did not leave its files and recovery entry");
+      registration.failStartupRemoval = true;
+      Executor maintenance(files, lease, registration, validate);
+      maintenance.Recover();
+      Require(registration.startupRemovals == 0 && !registration.recovery &&
+        !files.Exists(L"journal.v1") && !files.Exists(L"ServerDeck.exe") && !files.Exists(L"ServerDeckSetup.exe"),
+        "legacy fresh recovery attempted startup cleanup or retained artifacts");
     }
     {
       const auto scenario = root / L"rollback-before-startup-feature"; sd::SecureDirectory(scenario);
