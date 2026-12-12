@@ -19,6 +19,7 @@ import 'package:serverdeck/profiles/profile_view.dart';
 
 import '../runtime/fakes.dart';
 import '../fixtures/feature_harness.dart';
+import '../fixtures/monitoring_harness.dart' show MonitoringHarness;
 import '../journals/journal_owner_test.dart' show JournalHarness;
 import '../journals/journal_view_test.dart' as journal_ui;
 
@@ -1001,6 +1002,10 @@ void main() {
   testWidgets(
     'update entry opens the same settings route and retires on exit',
     (tester) async {
+      final h = MonitoringHarness();
+      addTearDown(h.dispose);
+      h.add(1, connected: true);
+      h.port.holdCollections = true;
       final platform = FakePlatform()..release.value = '7.6.4325';
       final store = FakeStore()..failOpen = true;
       final port = _Port();
@@ -1016,7 +1021,11 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: BrandTheme.light,
-          home: RuntimeView(runtime: runtime, updates: updates),
+          home: RuntimeView(
+            runtime: runtime,
+            updates: updates,
+            monitoring: h.owner,
+          ),
         ),
       );
       expect(port.reads, 0);
@@ -1028,15 +1037,25 @@ void main() {
       expect(port.reads, 1);
       expect(find.text('7.6.4325'), findsOneWidget);
       expect(find.text('0.2.0'), findsNothing);
+      expect(h.port.collected, hasLength(1));
       await tester.tap(find.text('Доступно обновление'));
       await tester.pumpAndSettle();
       expect(find.byType(ApplicationSettingsView), findsOneWidget);
+      expect(h.owner.active, isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(ApplicationSettingsView), findsNothing);
+      expect(h.port.cancelled, 0);
+      expect(h.port.collected, hasLength(1));
+      await tester.tap(find.text('Доступно обновление'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('0.1.0'), findsWidgets);
       expect(find.text('Synthetic release notes'), findsOneWidget);
       expect(port.downloads, 0);
       await runtime.requestExit();
       await tester.pumpAndSettle();
       expect(runtime.state, RuntimeState.terminated);
+      expect(h.owner.active, isFalse);
       expect(find.text('Synthetic release notes'), findsNothing);
       expect(port.downloads, 0);
       expect(port.checks, 0);

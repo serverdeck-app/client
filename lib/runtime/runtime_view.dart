@@ -58,12 +58,12 @@ class _RuntimeViewState extends State<RuntimeView> {
   }
 
   void _syncMonitoring() {
-    final active =
+    _monitoring?.setActive(runtime.acceptsOperations);
+    final keyboardActive =
         runtime.acceptsOperations &&
         runtime.window != WindowState.trayHidden &&
         !_applicationSettings.isOpen;
-    _monitoring?.setActive(active);
-    widget.features?.consoleOwner?.setKeyboardActive(active);
+    widget.features?.consoleOwner?.setKeyboardActive(keyboardActive);
   }
 
   void _runtimeChanged() {
