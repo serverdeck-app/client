@@ -226,7 +226,7 @@ std::wstring UtcText(FILETIME now, uint64_t offset) {
   return formatted.data();
 }
 
-struct UtcInstant { uint64_t seconds; std::wstring fraction; };
+struct UtcInstant { int64_t seconds; std::wstring fraction; };
 
 std::optional<UtcInstant> ParseUtc(const std::wstring& text) {
   if (text.size() < 20 || text[4] != L'-' || text[7] != L'-' || text[10] != L'T' || text[13] != L':' || text[16] != L':') return {};
@@ -239,8 +239,6 @@ std::optional<UtcInstant> ParseUtc(const std::wstring& text) {
     const auto significant = fraction.find_last_not_of(L'0');
     fraction.resize(significant == std::wstring::npos ? 0 : significant + 1);
   }
-  const auto suffix = text.substr(zone);
-  if (suffix != L"Z" && suffix != L"+00:00" && suffix != L"-00:00") return {};
   const auto number = [&](size_t start, size_t count) -> WORD {
     unsigned value = 0;
     for (size_t i = start; i < start + count; ++i) {
@@ -249,11 +247,19 @@ std::optional<UtcInstant> ParseUtc(const std::wstring& text) {
     }
     return static_cast<WORD>(value);
   };
+  int offsetSeconds = 0;
+  if (text.substr(zone) != L"Z") {
+    if (text.size() - zone != 6 || (text[zone] != L'+' && text[zone] != L'-') || text[zone + 3] != L':') return {};
+    const auto hours = number(zone + 1, 2), minutes = number(zone + 4, 2);
+    if (hours > 14 || minutes > 59 || (hours == 14 && minutes != 0)) return {};
+    offsetSeconds = hours * 3600 + minutes * 60;
+    if (text[zone] == L'-') offsetSeconds = -offsetSeconds;
+  }
   const SYSTEMTIME utc{number(0, 4), number(5, 2), 0, number(8, 2), number(11, 2), number(14, 2), number(17, 2), 0};
   FILETIME encoded{};
   if (utc.wYear > 9999 || !SystemTimeToFileTime(&utc, &encoded)) return {};
   const auto ticks = (static_cast<uint64_t>(encoded.dwHighDateTime) << 32) | encoded.dwLowDateTime;
-  return UtcInstant{ticks / 10000000ull, std::move(fraction)};
+  return UtcInstant{static_cast<int64_t>(ticks / 10000000ull) - offsetSeconds, std::move(fraction)};
 }
 }  // namespace
 

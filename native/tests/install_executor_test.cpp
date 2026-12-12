@@ -265,6 +265,12 @@ int main() {
         !ValidUpdateTaskTimes({L"2026-12-31T23:59:15.125Z", L"2027-01-01T00:00:15.124Z"}) &&
         !ValidUpdateTaskTimes({L"2026-12-31T23:59:15Z", L"2033-01-01T00:00:15Z"}) &&
         !ValidUpdateTaskTimes({L"2026-12-31T23:59:15Z", L"2027-01-01T00:00:16Z"}), "first run must follow registration by exactly one minute");
+      Require(ValidUpdateTaskTimes({L"2026-12-12T03:38:22Z", L"2026-12-12T06:39:22+03:00"}) &&
+        ValidUpdateTaskTimes({L"2026-12-12T00:29:15.125+00:30", L"2026-12-11T20:30:15.1250-03:30"}) &&
+        !ValidUpdateTaskTimes({L"2026-12-12T03:38:22Z", L"2026-12-12T06:39:22+02:00"}) &&
+        !ValidUpdateTaskTimes({L"2026-12-12T03:38:22Z", L"2026-12-12T03:39:22"}) &&
+        !ValidUpdateTaskTimes({L"2026-12-12T03:38:22Z", L"2026-12-12T17:40:22+14:01"}),
+        "scheduler offsets must describe the same UTC interval as the original registration");
       ReconcileUpdateTask(paths, true, scheduler, {});
       Require(scheduler.writes == 1, "checking correct task rescheduled it");
       ReconcileUpdateTask(paths, true, scheduler, {}, true);
