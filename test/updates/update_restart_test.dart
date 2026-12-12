@@ -171,7 +171,7 @@ void main() {
     expect(runtime.updateRestartRequested, isFalse);
   });
   testWidgets(
-    'main entry opens updates directly, preserves version, retires on shutdown',
+    'ready shortcut confirms directly, preserves version and retires on shutdown',
     (tester) async {
       final platform = FakePlatform()..release.value = '0.1.2';
       final store = FakeStore();
@@ -194,12 +194,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Приложение готово'), findsNothing);
       expect(find.text('0.1.2'), findsOneWidget);
-      await tester.tap(find.text('Обновление готово'));
+      expect(find.text('Обновления'), findsNothing);
+      await tester.tap(find.text('Перезапустить'));
       await tester.pumpAndSettle();
-      expect(find.byType(UpdateView), findsOneWidget);
-      await tester.ensureVisible(find.text('Обновить и перезапустить'));
-      await tester.tap(find.text('Обновить и перезапустить'));
-      await tester.pumpAndSettle();
+      expect(find.byType(UpdateView), findsNothing);
       expect(find.text('Обновить до 0.1.1 и перезапустить?'), findsOneWidget);
       store.failWrites = true;
       final exit = runtime.requestExit();
@@ -208,9 +206,79 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(UpdateView), findsNothing);
       expect(platform.restartRequests, 0);
+      expect(find.text('Обновить до 0.1.1 и перезапустить?'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );
+  testWidgets(
+    'shortcut follows readiness, rejects stale consent and retries the exact package',
+    (tester) async {
+      final platform = FakePlatform()..acceptRestart = false;
+      final runtime = RuntimeCoordinator(
+        platform: platform,
+        store: FakeStore(),
+        epoch: 'owner',
+      );
+      final port = Port();
+      final ready = port.value;
+      final owner = UpdateOwner(
+        port: port,
+        currentVersion: '0.1.2',
+        schedule: (_, _) => () {},
+      );
+      addTearDown(owner.dispose);
+      addTearDown(runtime.dispose);
+      addTearDown(platform.controller.close);
+      await runtime.start();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.light,
+          home: RuntimeView(runtime: runtime, updates: owner),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final shortcut = find.text('Перезапустить');
+      final confirm = find.text('Обновить и перезапустить');
+      await tester.tap(shortcut);
+      await tester.pumpAndSettle();
+      port.value = const UpdateSnapshot(
+        currentVersion: '0.1.2',
+        mode: UpdateMode.manual,
+        preparedVersion: '0.1.1',
+        preparedId: _prepared,
+        preparedAuthority: 'manual',
+        preparedCode: 'RELEASE_REVOKED',
+      );
+      await owner.refresh();
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(shortcut, findsNothing);
+      expect(platform.restartRequests, 0);
+      expect(
+        find.textContaining('Готовность выбранного выпуска изменилась'),
+        findsOneWidget,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      port.value = ready;
+      await owner.refresh();
+      await tester.pumpAndSettle();
+      for (final accept in [false, true]) {
+        platform.acceptRestart = accept;
+        await tester.tap(shortcut);
+        await tester.pumpAndSettle();
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+        expect(platform.restartRequests, accept ? 2 : 1);
+        expect(platform.restartPreparedId, _prepared);
+        expect(platform.restartVersion, '0.1.1');
+        expect(runtime.acceptsOperations, !accept);
+      }
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets(
     'restart confirmation rejects a replacement package of the same version',
     (tester) async {

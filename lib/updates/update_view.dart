@@ -50,38 +50,27 @@ String _installerSize(int bytes) {
   return '$bytes Б';
 }
 
-/// Global settings content. The runtime owns its route and every nested prompt;
-/// this widget only presents state and requests explicit consent through C14.
-class UpdateView extends StatefulWidget {
-  const UpdateView({
-    super.key,
-    required this.owner,
-    this.onRestart,
-    this.automaticUpdateWait,
-  });
-  final UpdateOwner owner;
-  final Future<bool> Function(String version, String preparedId)? onRestart;
-  final ValueListenable<UpdateBlocker?>? automaticUpdateWait;
-  @override
-  State<UpdateView> createState() => _UpdateViewState();
-}
+/// One confirmation is bound to the displayed package and its current owner.
+class UpdateRestartPrompt {
+  DialogRoute<bool>? _route;
+  bool _retired = false;
 
-class _UpdateViewState extends State<UpdateView> {
-  bool _pending = false;
-  String? _restartError;
-  bool _restartPrompt = false;
-  Future<void> _restart() async {
-    if (_restartPrompt) return;
-    _restartPrompt = true;
-    try {
-      await _restartConfirmed();
-    } finally {
-      _restartPrompt = false;
-    }
+  void retire() {
+    _retired = true;
+    final route = _route;
+    if (route == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    });
   }
 
-  Future<void> _restartConfirmed() async {
-    final owner = widget.owner, version = widget.owner.snapshot.preparedVersion;
+  Future<String?> request(
+    BuildContext context,
+    UpdateOwner owner,
+    Future<bool> Function(String, String) callback, {
+    required bool Function() isCurrent,
+  }) async {
+    final version = owner.snapshot.preparedVersion;
     final preparedId = owner.snapshot.preparedId;
     final authority = owner.snapshot.preparedAuthority;
     final policyGeneration = owner.snapshot.policyGeneration;
@@ -93,16 +82,14 @@ class _UpdateViewState extends State<UpdateView> {
         owner.snapshot.preparedAuthority == authority &&
         (authority != 'automatic' ||
             owner.snapshot.policyGeneration == policyGeneration);
-    if (_pending ||
+    if (_retired ||
+        _route != null ||
         !owner.canRestart ||
         version == null ||
-        preparedId == null ||
-        widget.onRestart == null)
-      return;
-    final callback = widget.onRestart!;
-    final confirmed = await showDialog<bool>(
+        preparedId == null)
+      return null;
+    final route = DialogRoute<bool>(
       context: context,
-      useRootNavigator: false,
       builder: (dialogContext) => DeckDialogLayout(
         title: 'Обновить до $version и перезапустить?',
         child: const Text(
@@ -122,30 +109,67 @@ class _UpdateViewState extends State<UpdateView> {
         ],
       ),
     );
-    if (!mounted ||
-        !identical(owner, widget.owner) ||
-        confirmed != true ||
-        callback != widget.onRestart)
-      return;
-    if (!owner.canRestart || !matchesSelection()) {
-      setState(() => _restartError = changedSelection);
-      return;
-    }
-    await _run(() async {
+    _route = route;
+    try {
+      final confirmed = await Navigator.of(context).push(route);
+      if (_retired || !isCurrent() || confirmed != true) return null;
+      if (!owner.canRestart || !matchesSelection()) return changedSelection;
       final accepted = await callback(version, preparedId);
-      if (!accepted) await owner.refresh();
-      if (mounted && identical(owner, widget.owner))
-        setState(
-          () => _restartError = accepted
-              ? null
-              : owner.error != null
-              ? 'Не удалось прочитать состояние пакета после отказа в перезапуске.'
-              : !matchesSelection()
-              ? changedSelection
-              : 'Перезапуск отклонён. Если пакет по-прежнему готов, можно повторить попытку.',
-        );
-    });
+      if (_retired || !isCurrent() || accepted) return null;
+      await owner.refresh();
+      if (_retired || !isCurrent()) return null;
+      if (owner.error != null)
+        return 'Не удалось прочитать состояние пакета после отказа в перезапуске.';
+      if (!matchesSelection()) return changedSelection;
+      return 'Перезапуск отклонён. Если пакет по-прежнему готов, можно повторить попытку.';
+    } finally {
+      _route = null;
+    }
   }
+}
+
+/// Global settings content. The runtime owns its route and every nested prompt;
+/// this widget only presents state and requests explicit consent through C14.
+class UpdateView extends StatefulWidget {
+  const UpdateView({
+    super.key,
+    required this.owner,
+    this.onRestart,
+    this.automaticUpdateWait,
+  });
+  final UpdateOwner owner;
+  final Future<bool> Function(String version, String preparedId)? onRestart;
+  final ValueListenable<UpdateBlocker?>? automaticUpdateWait;
+  @override
+  State<UpdateView> createState() => _UpdateViewState();
+}
+
+class _UpdateViewState extends State<UpdateView> {
+  bool _pending = false;
+  String? _restartError;
+  final _prompt = UpdateRestartPrompt();
+
+  @override
+  void dispose() {
+    _prompt.retire();
+    super.dispose();
+  }
+
+  Future<void> _restart() => _run(() async {
+    final owner = widget.owner, callback = widget.onRestart;
+    if (callback == null) return;
+    bool current() =>
+        mounted &&
+        identical(owner, widget.owner) &&
+        callback == widget.onRestart;
+    final error = await _prompt.request(
+      context,
+      owner,
+      callback,
+      isCurrent: current,
+    );
+    if (current()) setState(() => _restartError = error);
+  });
 
   Future<void> _run(Future<void> Function() action) async {
     if (_pending) return;

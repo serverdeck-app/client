@@ -858,7 +858,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Ошибка обновления'), findsOneWidget);
+      expect(find.text('Ошибка обновления'), findsNothing);
+      expect(find.text('Перезапустить'), findsOneWidget);
       port.projected = automaticReady(
         handoff: const UpdateOutcome(
           'failed',
@@ -870,7 +871,14 @@ void main() {
       );
       await updates.refresh();
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Обновление готово'));
+      await tester.tap(find.text('Перезапустить'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ApplicationSettingsView), findsNothing);
+      expect(find.text('Обновить до 0.2.0 и перезапустить?'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(platform.restartRequests, 0);
+      await tester.tap(find.text('Настройки приложения'));
       await tester.pumpAndSettle();
       expect(find.byType(ApplicationSettingsView), findsOneWidget);
       expect(find.text('Установка обновления не началась'), findsOneWidget);
@@ -1000,7 +1008,7 @@ void main() {
     },
   );
   testWidgets(
-    'update entry opens the same settings route and retires on exit',
+    'only application settings open updates and the route retires on runtime exit',
     (tester) async {
       final h = MonitoringHarness();
       addTearDown(h.dispose);
@@ -1038,7 +1046,10 @@ void main() {
       expect(find.text('7.6.4325'), findsOneWidget);
       expect(find.text('0.2.0'), findsNothing);
       expect(h.port.collected, hasLength(1));
-      await tester.tap(find.text('Доступно обновление'));
+      expect(find.text('Доступно обновление'), findsNothing);
+      expect(find.text('Перезапустить'), findsNothing);
+      expect(find.text('Обновления'), findsNothing);
+      await tester.tap(find.text('Настройки приложения'));
       await tester.pumpAndSettle();
       expect(find.byType(ApplicationSettingsView), findsOneWidget);
       expect(h.owner.active, isTrue);
@@ -1047,7 +1058,10 @@ void main() {
       expect(find.byType(ApplicationSettingsView), findsNothing);
       expect(h.port.cancelled, 0);
       expect(h.port.collected, hasLength(1));
-      await tester.tap(find.text('Доступно обновление'));
+      expect(find.text('Доступно обновление'), findsNothing);
+      expect(find.text('Перезапустить'), findsNothing);
+      expect(find.text('Обновления'), findsNothing);
+      await tester.tap(find.text('Настройки приложения'));
       await tester.pumpAndSettle();
       expect(find.textContaining('0.1.0'), findsWidgets);
       expect(find.text('Synthetic release notes'), findsOneWidget);

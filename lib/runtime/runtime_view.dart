@@ -11,6 +11,7 @@ import '../profiles/profile_view.dart';
 import '../mcp/settings_controller.dart';
 import 'application_settings_view.dart';
 import '../updates/update_owner.dart';
+import '../updates/update_view.dart';
 import '../monitoring/monitoring_owner.dart';
 import 'native_platform.dart';
 import 'owned_settings_route.dart';
@@ -41,6 +42,7 @@ class _RuntimeViewState extends State<RuntimeView> {
   RuntimeCoordinator get runtime => widget.runtime;
   ProfileController? _profiles;
   McpSettingsController? _settings;
+  UpdateRestartPrompt? _restartPrompt;
   OwnedSettingsRoute _applicationSettings = OwnedSettingsRoute();
   MonitoringOwner? get _monitoring =>
       widget.monitoring ?? widget.features?.monitoringOwner;
@@ -62,7 +64,8 @@ class _RuntimeViewState extends State<RuntimeView> {
     final keyboardActive =
         runtime.acceptsOperations &&
         runtime.window != WindowState.trayHidden &&
-        !_applicationSettings.isOpen;
+        !_applicationSettings.isOpen &&
+        _restartPrompt == null;
     widget.features?.consoleOwner?.setKeyboardActive(keyboardActive);
   }
 
@@ -93,6 +96,8 @@ class _RuntimeViewState extends State<RuntimeView> {
   }
 
   void _release() {
+    _restartPrompt?.retire();
+    _restartPrompt = null;
     _applicationSettings.retire();
     _applicationSettings = OwnedSettingsRoute();
     _profiles?.dispose();
@@ -122,35 +127,74 @@ class _RuntimeViewState extends State<RuntimeView> {
       );
   }
 
-  Widget _updateEntry() {
-    final owner = _updates;
-    if (owner == null) return const SizedBox.shrink();
-    return ListenableBuilder(
-      listenable: owner,
-      builder: (context, _) {
-        final snapshot = owner.snapshot;
-        final label = owner.error != null || snapshot.hasError
-            ? 'Ошибка обновления'
-            : switch (snapshot.state) {
-                UpdateState.checking => 'Проверка обновлений…',
-                UpdateState.downloading ||
-                UpdateState.verifying => 'Подготовка обновления…',
-                _ when owner.hasPreparedPackage => 'Обновление готово',
-                UpdateState.available => 'Доступно обновление',
-                _ => 'Обновления',
-              };
-        return DeckButton(
-          onPressed: runtime.acceptsOperations
-              ? _openApplicationSettings
-              : null,
-          child: Text(label),
+  Future<void> _restart(UpdateOwner owner) async {
+    if (_restartPrompt != null ||
+        _applicationSettings.isOpen ||
+        !runtime.acceptsOperations ||
+        owner != _updates ||
+        !owner.canRestart)
+      return;
+    final prompt = _restartPrompt = UpdateRestartPrompt();
+    bool current() =>
+        mounted &&
+        identical(prompt, _restartPrompt) &&
+        identical(owner, _updates) &&
+        runtime.acceptsOperations;
+    _syncMonitoring();
+    try {
+      final error = await prompt.request(
+        context,
+        owner,
+        runtime.requestUpdateRestart,
+        isCurrent: current,
+      );
+      if (current() && error != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error),
+            showCloseIcon: true,
+            behavior: SnackBarBehavior.floating,
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 80),
+          ),
         );
-      },
-    );
+      }
+    } finally {
+      if (mounted && identical(prompt, _restartPrompt)) {
+        _restartPrompt = null;
+        _syncMonitoring();
+      }
+    }
   }
+
+  Widget _restartShortcut(UpdateOwner owner) => ListenableBuilder(
+    listenable: owner,
+    builder: (context, _) {
+      if (!owner.canRestart) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Tooltip(
+          message:
+              'Установить ServerDeck ${owner.snapshot.preparedVersion} и перезапустить приложение',
+          child: DeckButton(
+            kind: DeckButtonKind.primary,
+            onPressed: () => _restart(owner),
+            child: const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ExcludeSemantics(child: Icon(Icons.restart_alt)),
+                SizedBox(width: 8),
+                Flexible(child: Text('Перезапустить')),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
 
   Future<void> _openApplicationSettings() async {
     if (_applicationSettings.isOpen ||
+        _restartPrompt != null ||
         !runtime.acceptsOperations ||
         (_updates == null && widget.features?.sync == null))
       return;
@@ -256,9 +300,11 @@ class _RuntimeViewState extends State<RuntimeView> {
                 : release,
           ),
         ),
-        if (runtime.state == RuntimeState.running)
-          _updateEntry()
-        else
+        if (runtime.acceptsOperations &&
+            widget.capabilities.supportsUpdates &&
+            _updates != null)
+          _restartShortcut(_updates!),
+        if (runtime.state != RuntimeState.running)
           DeckStatus(
             label: switch (runtime.state) {
               RuntimeState.running => 'Приложение готово',
