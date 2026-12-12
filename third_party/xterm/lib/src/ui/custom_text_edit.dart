@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' show max;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -51,8 +54,10 @@ class CustomTextEdit extends StatefulWidget {
   CustomTextEditState createState() => CustomTextEditState();
 }
 
-class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
+class CustomTextEditState extends State<CustomTextEdit>
+    with TextInputClient, DeltaTextInputClient {
   TextInputConnection? _connection;
+  int _forwardedPrefixLength = 0;
 
   @override
   void initState() {
@@ -106,13 +111,12 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   }
 
   void closeKeyboard() {
-    if (hasInputConnection) {
-      _connection?.close();
-    }
+    _closeInputConnectionIfNeeded();
   }
 
   void setEditingState(TextEditingValue value) {
     _currentEditingState = value;
+    _forwardedPrefixLength = 0;
     _connection?.setEditingState(value);
   }
 
@@ -151,6 +155,9 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
   bool get _shouldCreateInputConnection => kIsWeb || !widget.readOnly;
 
+  bool get _usesWindowsTextInput =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
   void _openInputConnection() {
     if (!_shouldCreateInputConnection) {
       return;
@@ -160,6 +167,8 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
       _connection!.show();
     } else {
       final config = TextInputConfiguration(
+        viewId: View.of(context).viewId,
+        enableDeltaModel: _usesWindowsTextInput,
         inputType: widget.inputType,
         inputAction: widget.inputAction,
         keyboardAppearance: widget.keyboardAppearance,
@@ -174,14 +183,22 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
       // setEditableRect(Rect.zero, Rect.zero);
 
-      _connection!.setEditingState(_initEditingState);
+      setEditingState(_initEditingState);
     }
   }
 
   void _closeInputConnectionIfNeeded() {
-    if (_connection != null && _connection!.attached) {
-      _connection!.close();
-      _connection = null;
+    _connection?.close();
+    _connection = null;
+    final wasComposing = !_currentEditingState.composing.isCollapsed;
+    setEditingState(_initEditingState);
+    if (wasComposing) {
+      // Changing readOnly can close the connection during a widget update.
+      scheduleMicrotask(() {
+        if (mounted && _currentEditingState.composing.isCollapsed) {
+          widget.onComposing(null);
+        }
+      });
     }
   }
 
@@ -209,32 +226,93 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
   @override
   void updateEditingValue(TextEditingValue value) {
-    _currentEditingState = value;
+    if (_applyEditingValue(value)) {
+      _resetCommittedEditingState();
+      _forwardedPrefixLength = 0;
+    }
+  }
 
-    // Get input after composing is done
-    if (!_currentEditingState.composing.isCollapsed) {
-      final text = _currentEditingState.text;
-      final composingText = _currentEditingState.composing.textInside(text);
-      widget.onComposing(composingText);
-      return;
+  @override
+  void updateEditingValueWithDeltas(List<TextEditingDelta> deltas) {
+    var committed = false;
+    for (final delta in deltas) {
+      // The old text identifies whether this event saw the platform reset.
+      if (delta.oldText == _initEditingState.text) _forwardedPrefixLength = 0;
+      committed = _applyEditingValue(_applyDelta(delta));
+    }
+    if (committed) _resetCommittedEditingState();
+  }
+
+  TextEditingValue _applyDelta(TextEditingDelta delta) {
+    final previous = _currentEditingState;
+    final value = delta.apply(previous);
+    if (!_usesWindowsTextInput || delta is! TextEditingDeltaInsertion) {
+      return value;
+    }
+
+    final oldRange = previous.composing;
+    final newRange = value.composing;
+    // TextHook can report an insertion at the caret even though the Windows
+    // model replaced the entire active draft with the inserted text.
+    if (delta.oldText == previous.text &&
+        !oldRange.isCollapsed &&
+        newRange.isValid &&
+        newRange.start == oldRange.start &&
+        delta.insertionOffset >= oldRange.start &&
+        delta.insertionOffset <= oldRange.end &&
+        newRange.end < value.text.length &&
+        newRange.end == newRange.start + delta.textInserted.length) {
+      return value.copyWith(
+        text: previous.text.replaceRange(
+          oldRange.start,
+          oldRange.end,
+          delta.textInserted,
+        ),
+      );
+    }
+    return value;
+  }
+
+  bool _applyEditingValue(TextEditingValue value) {
+    _currentEditingState = value;
+    final text = value.text;
+    final composing = value.composing;
+    final initialLength = _initEditingState.text.length;
+    final start = max(initialLength, _forwardedPrefixLength);
+    final windowsTextInput = _usesWindowsTextInput;
+
+    // A valid but empty range still belongs to the active Windows IME.
+    if (!composing.isCollapsed || (windowsTextInput && composing.isValid)) {
+      if (windowsTextInput) {
+        // Windows IME can commit a prefix and start the next composition in
+        // the same update. Only the range is still provisional.
+        final end = composing.start;
+        if (end > start) {
+          _forwardedPrefixLength = end;
+          widget.onInsert(text.substring(start, end));
+        }
+      }
+      widget.onComposing(
+          composing.isCollapsed ? null : composing.textInside(text));
+      return false;
     }
 
     widget.onComposing(null);
 
-    if (_currentEditingState.text.length < _initEditingState.text.length) {
+    if (text.length < initialLength) {
       widget.onDelete();
-    } else {
-      final textDelta = _currentEditingState.text.substring(
-        _initEditingState.text.length,
-      );
-
-      widget.onInsert(textDelta);
+    } else if (start < text.length) {
+      widget.onInsert(text.substring(start));
     }
+    _forwardedPrefixLength = text.length;
+    return true;
+  }
 
-    // Reset editing state if composing is done
-    if (_currentEditingState.composing.isCollapsed &&
-        _currentEditingState.text != _initEditingState.text) {
-      _connection!.setEditingState(_initEditingState);
+  void _resetCommittedEditingState() {
+    final initial = _initEditingState;
+    if (_currentEditingState.text != initial.text) {
+      _currentEditingState = initial;
+      _connection?.setEditingState(initial);
     }
   }
 

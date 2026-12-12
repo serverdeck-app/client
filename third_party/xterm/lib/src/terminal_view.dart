@@ -418,7 +418,7 @@ class TerminalViewState extends State<TerminalView> {
       return shortcutResult;
     }
 
-    if (event is KeyUpEvent) {
+    if (widget.readOnly || event is KeyUpEvent) {
       return KeyEventResult.ignored;
     }
 
