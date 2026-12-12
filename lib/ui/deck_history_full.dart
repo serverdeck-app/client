@@ -19,6 +19,7 @@ class _FullHistory extends StatefulWidget {
 class _FullHistoryState extends State<_FullHistory> {
   final _focus = FocusNode(debugLabel: 'Resource history charts');
   int? _selected;
+  _Series? _expanded;
   bool _focused = false;
   int get _end => widget.windowEnd.millisecondsSinceEpoch;
   int get _start => _end - const Duration(hours: 1).inMilliseconds;
@@ -70,10 +71,178 @@ class _FullHistoryState extends State<_FullHistory> {
     final selected = times.contains(_selected) ? _selected : null;
     final readingTime = selected ?? (times.isEmpty ? null : times.last);
     Map<String, Object?>? reading;
-    for (final row in widget.rows) {
-      if (_time(row) == readingTime) reading = row;
-    }
+
     final colors = Theme.of(context).extension<BrandColors>()!;
+    final caption = BrandTypography.caption.copyWith(color: colors['muted']);
+    final inWindow = widget.rows.where((row) {
+      final time = _time(row);
+      if (time == null || time <= _start || time > _end) return false;
+      if (time == readingTime) reading = row;
+      return true;
+    }).toList();
+
+    Widget chart(_Series series, {required bool wide}) {
+      final expanded = wide && _expanded == series;
+      final values = inWindow
+          .map((row) => _validValue(row[series.field]))
+          .whereType<num>()
+          .toList();
+      return DeckSurface(
+        key: ValueKey('resource-chart-${series.id}'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: BrandSpacing.space12,
+                    runSpacing: BrandSpacing.space4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        wide && !expanded
+                            ? series.label
+                            : switch (series.id) {
+                                'cpu' => 'Процессор · CPU',
+                                'memory' => 'Оперативная память · RAM',
+                                _ => 'Корневой диск · /',
+                              },
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        _resourcePercent(reading?[series.field]),
+                        key: ValueKey('resource-value-${series.id}'),
+                        style: BrandTypography.title.copyWith(
+                          color: colors[series.role],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (wide)
+                  IconButton(
+                    key: ValueKey('resource-expand-${series.id}'),
+                    tooltip: expanded
+                        ? 'Показать все графики'
+                        : 'Развернуть график ${series.label}',
+                    onPressed: () =>
+                        setState(() => _expanded = expanded ? null : series),
+                    icon: Icon(
+                      expanded ? Icons.fullscreen_exit : Icons.fullscreen,
+                    ),
+                  ),
+              ],
+            ),
+            if (!wide)
+              Semantics(
+                liveRegion: _focused,
+                child: Text(
+                  readingTime == null
+                      ? 'Замеров пока нет'
+                      : '${selected == null ? 'Последний замер' : 'Выбранный замер'}: ${_resourceTime(readingTime, seconds: true)} UTC · ${_resourcePercent(reading?[series.field])}',
+                  key: ValueKey('resource-reading-${series.id}'),
+                  style: BrandTypography.caption.copyWith(
+                    color: colors['muted'],
+                  ),
+                ),
+              ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final style = BrandTypography.caption.copyWith(
+                  color: colors['muted'],
+                  fontSize: MediaQuery.textScalerOf(context)
+                      .scale(BrandTypography.caption.fontSize ?? 12),
+                );
+                final label = TextPainter(
+                  text: TextSpan(text: '100%', style: style),
+                  textDirection: TextDirection.ltr,
+                )..layout();
+                final left = label.width + BrandSpacing.space12;
+                final height = 220.0 + label.height * 2;
+                void select(Offset position) => _hover(
+                  ((position.dx - left) /
+                          math.max(1, constraints.maxWidth - left - 12))
+                      .clamp(0.0, 1.0),
+                );
+                return MouseRegion(
+                  cursor: SystemMouseCursors.precise,
+                  onHover: (event) => select(event.localPosition),
+                  onExit: (_) => setState(() => _selected = null),
+                  child: GestureDetector(
+                    onTapDown: (event) {
+                      _focus.requestFocus();
+                      select(event.localPosition);
+                    },
+                    child: Semantics(
+                      label:
+                          '${series.label}: график за последний час, от 0 до 100 процентов, время UTC. Пунктир — порог 90 процентов.',
+                      child: CustomPaint(
+                        key: ValueKey('resource-plot-${series.id}'),
+                        size: Size(constraints.maxWidth, height),
+                        painter: _FullResourcePainter(
+                          rows: widget.rows,
+                          series: series,
+                          start: _start,
+                          end: _end,
+                          selected: selected,
+                          color: colors[series.role],
+                          grid: colors['border'],
+                          threshold: colors['error'],
+                          focus: colors['focus'],
+                          style: style,
+                          left: left,
+                          bottom: label.height + 20,
+                          stale: widget.stale,
+                          focused: _focused,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+
+            if (!wide)
+              Wrap(
+                spacing: BrandSpacing.space16,
+                children: [
+                  Text(
+                    'Время, UTC',
+                    style: BrandTypography.caption.copyWith(
+                      color: colors['muted'],
+                    ),
+                  ),
+                  Text(
+                    'Порог 90%',
+                    style: BrandTypography.caption.copyWith(
+                      color: colors['muted'],
+                    ),
+                  ),
+                ],
+              ),
+            if (values.isEmpty)
+              const Text('Нет данных за последний час')
+            else
+              Wrap(
+                spacing: BrandSpacing.space16,
+                runSpacing: BrandSpacing.space4,
+                children: [
+                  Text(
+                    'Мин. за час  ${_resourcePercent(values.reduce(math.min))}',
+                    style: caption,
+                  ),
+                  Text(
+                    'Макс. за час  ${_resourcePercent(values.reduce(math.max))}',
+                    style: caption,
+                  ),
+                ],
+              ),
+          ],
+        ),
+      );
+    }
+
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _step(-1),
@@ -87,134 +256,84 @@ class _FullHistoryState extends State<_FullHistory> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Наведите на график, чтобы увидеть замер. Стрелки ← → — выбор с клавиатуры.',
-              style: BrandTypography.caption.copyWith(color: colors['muted']),
-            ),
-            const SizedBox(height: BrandSpacing.space12),
-            for (final series in _series) ...[
-              DeckSurface(
-                key: ValueKey('resource-chart-${series.id}'),
-                child: Column(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+                final wide =
+                    constraints.maxWidth.isFinite &&
+                    constraints.maxWidth >= 1080 * math.max(1, scale);
+                final expanded = wide ? _expanded : null;
+                final timeLabel = readingTime == null
+                    ? 'Замеров пока нет'
+                    : "${selected == null ? 'Последний замер' : 'Выбранный замер'}: ${_resourceTime(readingTime, seconds: true)} UTC";
+                return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Wrap(
-                      spacing: BrandSpacing.space16,
-                      runSpacing: BrandSpacing.space4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(switch (series.id) {
-                          'cpu' => 'Процессор · CPU',
-                          'memory' => 'Оперативная память · RAM',
-                          _ => 'Корневой диск · /',
-                        }, style: Theme.of(context).textTheme.titleMedium),
-                        Text(
-                          _resourcePercent(reading?[series.field]),
-                          key: ValueKey('resource-value-${series.id}'),
-                          style: BrandTypography.title.copyWith(
-                            color: colors[series.role],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: BrandSpacing.space4),
-                    Semantics(
-                      liveRegion: _focused,
-                      child: Text(
-                        readingTime == null
-                            ? 'Замеров пока нет'
-                            : '${selected == null ? 'Последний замер' : 'Выбранный замер'}: ${_resourceTime(readingTime, seconds: true)} UTC · ${_resourcePercent(reading?[series.field])}',
-                        key: ValueKey('resource-reading-${series.id}'),
-                        style: BrandTypography.caption.copyWith(
-                          color: colors['muted'],
-                        ),
-                      ),
-                    ),
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final style = BrandTypography.caption.copyWith(
-                          color: colors['muted'],
-                          fontSize: MediaQuery.textScalerOf(context)
-                              .scale(BrandTypography.caption.fontSize ?? 12),
-                        );
-                        final label = TextPainter(
-                          text: TextSpan(text: '100%', style: style),
-                          textDirection: TextDirection.ltr,
-                        )..layout();
-                        final left = label.width + BrandSpacing.space12;
-                        final height = 220.0 + label.height * 2;
-                        void select(Offset position) => _hover(
-                          ((position.dx - left) /
-                                  math.max(1, constraints.maxWidth - left - 12))
-                              .clamp(0.0, 1.0),
-                        );
-                        return MouseRegion(
-                          cursor: SystemMouseCursors.precise,
-                          onHover: (event) => select(event.localPosition),
-                          onExit: (_) => setState(() => _selected = null),
-                          child: GestureDetector(
-                            onTapDown: (event) {
-                              _focus.requestFocus();
-                              select(event.localPosition);
-                            },
-                            child: Semantics(
-                              label:
-                                  '${series.label}: график за последний час, от 0 до 100 процентов, время UTC. Пунктир — порог 90 процентов.',
-                              child: CustomPaint(
-                                key: ValueKey('resource-plot-${series.id}'),
-                                size: Size(constraints.maxWidth, height),
-                                painter: _FullResourcePainter(
-                                  rows: widget.rows,
-                                  series: series,
-                                  start: _start,
-                                  end: _end,
-                                  selected: selected,
-                                  color: colors[series.role],
-                                  grid: colors['border'],
-                                  threshold: colors['error'],
-                                  focus: colors['focus'],
-                                  style: style,
-                                  left: left,
-                                  bottom: label.height + 20,
-                                  stale: widget.stale,
-                                  focused: _focused,
-                                ),
-                              ),
+                    if (wide) ...[
+                      Wrap(
+                        spacing: BrandSpacing.space16,
+                        runSpacing: BrandSpacing.space4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Semantics(
+                            container: true,
+                            liveRegion: _focused,
+                            child: Text(
+                              timeLabel,
+                              semanticsLabel: [
+                                timeLabel,
+                                for (final metric in _series)
+                                  '${metric.label} ${_resourcePercent(reading?[metric.field])}',
+                              ].join(', '),
+                              key: const ValueKey('resource-reading-time'),
+                              style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),
-                        );
-                      },
-                    ),
-                    Wrap(
-                      spacing: BrandSpacing.space16,
-                      children: [
-                        Text(
-                          'Время, UTC',
-                          style: BrandTypography.caption.copyWith(
-                            color: colors['muted'],
+                          if (expanded != null)
+                            for (final metric in _series)
+                              if (metric != expanded)
+                                Text(
+                                  '${metric.label}  ${_resourcePercent(reading?[metric.field])}',
+                                  style: BrandTypography.body.copyWith(
+                                    color: colors[metric.role],
+                                  ),
+                                ),
+                          Text(
+                            'Время, UTC  ·  Пунктир — порог 90%',
+                            style: caption,
                           ),
-                        ),
-                        Text(
-                          'Порог 90%',
-                          style: BrandTypography.caption.copyWith(
-                            color: colors['muted'],
-                          ),
-                        ),
-                        if (!widget.rows.any(
-                          (r) =>
-                              _time(r) != null &&
-                              _time(r)! > _start &&
-                              _time(r)! <= _end &&
-                              _validValue(r[series.field]) != null,
-                        ))
-                          const Text('Нет данных за последний час'),
+                        ],
+                      ),
+                      const SizedBox(height: BrandSpacing.space8),
+                    ],
+                    if (expanded != null)
+                      chart(expanded, wide: true)
+                    else if (wide)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final series in _series) ...[
+                            if (series != _series.first)
+                              const SizedBox(width: BrandSpacing.space16),
+                            Expanded(child: chart(series, wide: true)),
+                          ],
+                        ],
+                      )
+                    else
+                      for (final series in _series) ...[
+                        chart(series, wide: false),
+                        const SizedBox(height: BrandSpacing.space12),
                       ],
+                    if (wide) const SizedBox(height: BrandSpacing.space12),
+                    Text(
+                      'Наведите указатель или нажмите на график для выбора замера. Стрелки ← → переключают замеры.',
+                      style: caption,
                     ),
+                    const SizedBox(height: BrandSpacing.space8),
                   ],
-                ),
-              ),
-              const SizedBox(height: BrandSpacing.space16),
-            ],
+                );
+              },
+            ),
             if (widget.rows.isNotEmpty ||
                 const [
                   'denied',
