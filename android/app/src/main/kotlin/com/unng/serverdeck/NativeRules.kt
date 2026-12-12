@@ -118,7 +118,7 @@ internal fun servicePage(origin: String, page: String): String {
                 if (parts.size != 4 || parts.any { !Regex("(?:0|[1-9][0-9]{0,2})").matches(it) || it.toInt() > 255 }) throw NativeFailure("INVALID_ARGUMENT")
             }
         }
-        if (page == "$origin/activate" || page == "$origin/devices" || page == "$origin/account" || Regex(Regex.escape(origin) + "/activate\\?user_code=[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}").matches(page)) return page
+        if (page == "$origin/activate" || page == "$origin/devices" || page == "$origin/account" || page == "$origin/privacy" || page == "$origin/account/delete" || Regex(Regex.escape(origin) + "/activate\\?user_code=[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}").matches(page)) return page
     } catch (e: NativeFailure) { throw e }
     catch (_: Exception) { throw NativeFailure("INVALID_ARGUMENT") }
     throw NativeFailure("INVALID_ARGUMENT")

@@ -10,6 +10,7 @@ import '../updates/update_owner.dart';
 import '../updates/update_view.dart';
 import '../sync/sync_runtime.dart';
 import '../sync/account_view.dart';
+import '../sync/privacy_settings.dart';
 import '../sync/sync_owner.dart';
 import 'update_activity.dart';
 
@@ -73,6 +74,15 @@ class _ApplicationSettingsViewState extends State<ApplicationSettingsView> {
           'Аккаунт и синхронизация',
           Icons.sync,
           _SyncSettings(runtime: widget.sync!, platform: widget.platform),
+        ),
+      if (widget.platform == 'android' && widget.sync != null)
+        (
+          'Конфиденциальность',
+          Icons.privacy_tip_outlined,
+          PrivacySettings(
+            key: ObjectKey(widget.sync!.owner),
+            owner: widget.sync!.owner,
+          ),
         ),
     ];
     if (sections.isEmpty)

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../ui/deck_components.dart';
 import 'sync_owner.dart';
+import 'privacy_policy_link.dart';
 import 'device_view.dart';
 import 'sync_origin.dart';
 export 'sync_origin.dart' show SyncOriginNormalizer, normalizeSyncServiceOrigin;
@@ -726,6 +727,12 @@ class _SyncAccountViewState extends State<SyncAccountView> {
           const Text(
             'Будут синхронизироваться SSH-профили, пароли, приватные ключи и карточки ПО в зашифрованном виде. Код восстановления, passphrase и доверие к SSH-ключам не передаются.',
           ),
+          if (widget.platform == 'android' && origin != null)
+            PrivacyPolicyLink(
+              key: ValueKey(origin.value),
+              owner: widget.owner,
+              origin: origin.value,
+            ),
           CheckboxListTile(
             key: const ValueKey('sync-enable-consent'),
             value: _consent,

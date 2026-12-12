@@ -398,6 +398,29 @@ final class SyncTransport {
     cancel: cancel,
   );
 
+  Future<void> deleteAccount(
+    AccountDeletionProof proof, {
+    SyncCancellation? cancel,
+  }) async {
+    final body = canonicalSyncJson({
+      'account_id': proof.accountId,
+      'code': proof.secret,
+      'confirmation': 'DELETE',
+    });
+    try {
+      await _request(
+        'POST',
+        '/v1/account/delete',
+        body: body,
+        success: {204},
+        maxBytes: 0,
+        cancel: cancel,
+      );
+    } finally {
+      body.fillRange(0, body.length, 0);
+    }
+  }
+
   Future<void> _empty(
     String method,
     String path,

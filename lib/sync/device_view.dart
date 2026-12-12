@@ -205,9 +205,9 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
       final before = owner.repository.domain.read(
         (r) => r.syncState.identityGeneration,
       );
-      final pending =
-          owner.repository.domain.read((r) => r.syncState.errorCode) ==
-          syncDisconnectPending;
+      final pending = syncIsDisconnectMarker(
+        owner.repository.domain.read((r) => r.syncState.errorCode),
+      );
       final result = await owner.lifecycle!.disconnect(
         preview,
         choice: clear ? SyncLocalDataChoice.clear : SyncLocalDataChoice.keep,

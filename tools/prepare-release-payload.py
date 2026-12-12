@@ -97,6 +97,7 @@ def prepare(setup, audit, policy_bytes, notes_bytes, issued, previous=None, read
     manifest = f"SDSETUP001\n{version}\n{app['size']}\n{app['sha256']}\n".encode('ascii')
     if read(setup, 'SERVERDECK_SETUP_V1') != manifest:
         raise ValueError('Installer version differs from audit')
+    packaging.audit_setup_capability(setup, version, read)
     packaging._as_invoker(read(setup, 1, 24))
     if not 0 < len(notes_bytes) <= 16384 or b'\0' in notes_bytes:
         raise ValueError('Release notes must be nonempty UTF8, at most16KiB')

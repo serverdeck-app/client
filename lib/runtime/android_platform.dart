@@ -293,6 +293,8 @@ final class AndroidPlatform
       final target = page.toString();
       if (target != '$origin/devices' &&
           target != '$origin/account' &&
+          target != '$origin/privacy' &&
+          target != '$origin/account/delete' &&
           target != '$origin/activate' &&
           !RegExp(
             '^${RegExp.escape(origin)}/activate\\?user_code=[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}\$',

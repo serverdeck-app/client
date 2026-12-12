@@ -48,6 +48,8 @@ class ReleasePayloadTest(unittest.TestCase):
             return self.trust
         if name == 'SERVERDECK_SETUP_V1':
             return b'SDSETUP001\n0.1.1\n7\n' + b'a' * 64 + b'\n'
+        if name == 'SERVERDECK_AUTO_UPDATE_V1':
+            return b'SD_AUTO_UPDATE_V1'
         if name == 1 and kind == 24:
             return b'<assembly><requestedExecutionLevel level="asInvoker" uiAccess="false"/></assembly>'
         raise AssertionError(name)
@@ -64,6 +66,13 @@ class ReleasePayloadTest(unittest.TestCase):
         self.assertEqual(fields[9], self.audit['setup']['sha256'])
         self.assertIn('/v0.1.1/ServerDeckSetup.exe', fields[12])
 
+    def test_publisher_requires_capability_in_the_audited_setup(self):
+        def read(path, name, kind=10):
+            return None if name == 'SERVERDECK_AUTO_UPDATE_V1' else self.read(path, name, kind)
+
+        with self.assertRaisesRegex(ValueError, 'auto-update capability'):
+            self.payload(reader=read)
+
     def test_transition_catalog_keeps_old_download_url_but_new_embedded_policy(self):
         self.audit['version'] = '0.3.6'
         original = self.read
@@ -71,6 +80,8 @@ class ReleasePayloadTest(unittest.TestCase):
         def read(path, name, kind=10):
             if name == 'SERVERDECK_SETUP_V1':
                 return b'SDSETUP001\n0.3.6\n7\n' + b'a' * 64 + b'\n'
+            if name == 'SERVERDECK_AUTO_UPDATE_V1':
+                return None
             return original(path, name, kind)
 
         current = self.payload(reader=read).decode().splitlines()
@@ -80,6 +91,12 @@ class ReleasePayloadTest(unittest.TestCase):
         self.assertEqual(current[:12], legacy[:12])
         self.assertEqual(current[13:], legacy[13:])
         self.assertEqual(self.policy['endpoint'], 'https://api.github.com/repos/serverdeck-app/client/releases/latest')
+
+        def marked_legacy(path, name, kind=10):
+            return b'SD_AUTO_UPDATE_V1' if name == 'SERVERDECK_AUTO_UPDATE_V1' else read(path, name, kind)
+
+        with self.assertRaisesRegex(ValueError, 'auto-update capability'):
+            self.payload(reader=marked_legacy, legacy_channel=True)
 
     def test_legacy_channel_cannot_publish_other_versions(self):
         with self.assertRaises(ValueError):

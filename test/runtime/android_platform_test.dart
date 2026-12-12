@@ -181,6 +181,8 @@ void main() {
         'http://sync.test/devices',
         'https://sync.test/devices?token=private',
         'https://sync.test/%2Fdevices',
+        'https://sync.test/privacy?secret=1',
+        'https://other.test/account/delete',
       ]) {
         await expectLater(
           platform.openServicePage(
@@ -191,6 +193,13 @@ void main() {
         );
       }
       expect(calls, isEmpty);
+      for (final path in ['/privacy', '/account/delete']) {
+        await platform.openServicePage(
+          serviceOrigin: Uri.parse('https://sync.test'),
+          page: Uri.parse('https://sync.test$path'),
+        );
+        expect((calls.last.arguments as Map)['page'], 'https://sync.test$path');
+      }
       await platform.openServicePage(
         serviceOrigin: Uri.parse('https://sync.test'),
         page: Uri.parse('https://sync.test/activate?user_code=ABCDEFGHJK'),

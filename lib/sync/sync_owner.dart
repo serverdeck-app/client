@@ -432,7 +432,9 @@ final class SyncOwner implements SyncCycleAccess {
     syncLoginRequired || syncRefreshInFlight => SyncAuthPhase.loginRequired,
     syncDeviceRevoked => SyncAuthPhase.revoked,
     syncVaultReset => SyncAuthPhase.vaultReset,
-    syncDisconnectPending => SyncAuthPhase.disconnectRequired,
+    syncDisconnectPending ||
+    syncErasurePending ||
+    syncErasureConfirmed => SyncAuthPhase.disconnectRequired,
     _ => null,
   };
 
@@ -447,8 +449,9 @@ final class SyncOwner implements SyncCycleAccess {
     await restoreSession();
     _local(entryEpoch);
     if (_disconnectLocked ||
-        repository.domain.read((r) => r.syncState.errorCode) ==
-            syncDisconnectPending)
+        syncIsDisconnectMarker(
+          repository.domain.read((r) => r.syncState.errorCode),
+        ))
       throw const OperationFailure(FailureCode.conflict);
     final previous = repository.domain.read((r) => r.syncState.enabled)
         ? repository.capture()
@@ -1060,6 +1063,8 @@ final class SyncOwner implements SyncCycleAccess {
           syncDeviceRevoked,
           syncVaultReset,
           syncDisconnectPending,
+          syncErasurePending,
+          syncErasureConfirmed,
         }.contains(marker) ||
         marker == syncRefreshInFlight && _refreshing == null) {
       throw const OperationFailure(FailureCode.authRequired);
