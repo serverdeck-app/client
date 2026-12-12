@@ -32,10 +32,12 @@ std::wstring ProcessSid(HANDLE process, bool logon) {
   if (!sid || !ConvertSidToStringSidW(sid, &text)) return L"";
   const std::wstring result(text); LocalFree(text); return result;
 }
-void ActivateExisting(const std::filesystem::path& root) {
+uint32_t ActivateExisting(const std::filesystem::path& root, uint32_t version) {
   const auto path = root / L"owner.json";
   RejectReparse(path);
-  if (!std::filesystem::exists(path) || std::filesystem::file_size(path) > 8192)
+  std::error_code fileError;
+  const auto size = std::filesystem::file_size(path, fileError);
+  if (fileError || size > 8192)
     throw std::runtime_error("OWNER_UNAVAILABLE");
   std::ifstream input(path, std::ios::binary);
   std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -55,14 +57,15 @@ void ActivateExisting(const std::filesystem::path& root) {
   if (!WaitNamedPipeW(Wide(pipe).c_str(), 3000)) throw std::runtime_error("OWNER_UNAVAILABLE");
   Handle connection(CreateFileW(Wide(pipe).c_str(), GENERIC_READ | GENERIC_WRITE,
     0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
-  if (!connection.valid() || !PeerIdentity(connection.get(), true, Wide(user), Wide(logon),
+  if (!connection.valid()) throw std::runtime_error("OWNER_UNAVAILABLE");
+  if (!PeerIdentity(connection.get(), true, Wide(user), Wide(logon),
        static_cast<DWORD>(pidValue), std::stoull(creationText)))
     throw std::runtime_error("OWNER_IDENTITY_FAILED");
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(connection.get(), &mode, nullptr, nullptr))
     throw std::runtime_error("OWNER_UNAVAILABLE");
   ActivationRequest request{};
-  request.version = 1;
+  request.version = version;
   wcscpy_s(request.epoch, Wide(epoch).c_str());
   wcscpy_s(request.requestId, Uuid().c_str());
   ActivationAck ack{};
@@ -80,9 +83,9 @@ void ActivateExisting(const std::filesystem::path& root) {
       GetOverlappedResult(connection.get(), &operation, &received, TRUE);
     }
   }
-  if (!ok || received != sizeof(ack) || ack.version != 1 || ack.status < 1 || ack.status > 3)
+  if (!ok || received != sizeof(ack) || ack.version != version || ack.status < 1 || ack.status > 3)
     throw std::runtime_error("OWNER_UNAVAILABLE");
-  if (ack.status == 2) MessageBoxW(nullptr, L"Приложение завершает работу", L"ServerDeck", MB_OK | MB_ICONINFORMATION);
+  return ack.status;
 }
 }
 bool PeerIdentity(HANDLE pipe, bool serverPeer, const std::wstring& user,
@@ -133,7 +136,13 @@ std::unique_ptr<OwnerLease> PublishOwner(const std::filesystem::path& root,
   return owner;
 }
 }
-void ActivateOwner(const std::filesystem::path& root) { ActivateExisting(root); }
+void ActivateOwner(const std::filesystem::path& root) {
+  if (ActivateExisting(root, kActivationVersion) == 2)
+    throw std::runtime_error("OWNER_UNAVAILABLE");
+}
+bool RequestOwnerActivation(const std::filesystem::path& root) {
+  return ActivateExisting(root, kReadyActivationVersion) == 1;
+}
 std::unique_ptr<OwnerLease> AcquireOwner(const std::filesystem::path& root,
                                       const std::filesystem::path& exe) {
   const auto lockPath = root / L"owner.lock"; RejectReparse(lockPath);

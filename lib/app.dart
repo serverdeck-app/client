@@ -7,8 +7,9 @@ import 'runtime/capability.dart';
 import 'theme/brand_theme.dart';
 import 'runtime/feature_runtime.dart';
 import 'runtime/platform_ports.dart';
+import 'runtime/update_activity_scope.dart';
 
-class ServerDeckApp extends StatelessWidget {
+class ServerDeckApp extends StatefulWidget {
   const ServerDeckApp({
     super.key,
     required this.runtime,
@@ -21,21 +22,57 @@ class ServerDeckApp extends StatelessWidget {
   final FeatureRuntime? Function()? features;
   final PlatformCapabilities capabilities;
   @override
+  State<ServerDeckApp> createState() => _ServerDeckAppState();
+}
+
+class _ServerDeckAppState extends State<ServerDeckApp> {
+  late UpdateDialogObserver _dialogs = _newObserver();
+  UpdateDialogObserver _newObserver() => UpdateDialogObserver(
+    widget.capabilities.supportsUpdates ? widget.runtime.updateActivity : null,
+  );
+
+  @override
+  void didUpdateWidget(covariant ServerDeckApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.runtime != oldWidget.runtime ||
+        widget.capabilities != oldWidget.capabilities) {
+      _dialogs.dispose();
+      _dialogs = _newObserver();
+    }
+  }
+
+  @override
+  void dispose() {
+    _dialogs.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: runtime,
+    listenable: widget.runtime,
     builder: (context, _) => MaterialApp(
+      key: ObjectKey(widget.runtime),
       title: 'ServerDeck',
       debugShowCheckedModeBanner: false,
       theme: BrandTheme.light,
       darkTheme: BrandTheme.dark,
-      themeMode: store.theme == 'light' ? ThemeMode.light : ThemeMode.dark,
+      themeMode: widget.store.theme == 'light'
+          ? ThemeMode.light
+          : ThemeMode.dark,
       locale: const Locale('ru'),
       supportedLocales: const [Locale('ru')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      navigatorObservers: [_dialogs],
+      builder: (context, child) => widget.capabilities.supportsUpdates
+          ? UpdateActivityScope(
+              activity: widget.runtime.updateActivity,
+              child: child!,
+            )
+          : child!,
       home: RuntimeView(
-        runtime: runtime,
-        features: features?.call(),
-        capabilities: capabilities,
+        runtime: widget.runtime,
+        features: widget.features?.call(),
+        capabilities: widget.capabilities,
       ),
     ),
   );

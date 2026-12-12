@@ -8,6 +8,8 @@ import '../domain/models.dart';
 import '../domain/error_presentation.dart';
 import '../ui/deck_components.dart';
 import '../journals/journal_models.dart';
+import '../runtime/update_activity.dart';
+import '../runtime/update_activity_scope.dart';
 import 'software_models.dart';
 import 'software_owner.dart';
 import 'software_analysis.dart';
@@ -65,6 +67,8 @@ class _SoftwareViewState extends State<SoftwareView> {
       _cardMutationId,
       _noteMutationId;
   int? _expectedRevision;
+  (DialogRoute<bool>, NavigatorState)? _deletePrompt;
+  bool _showHistory = false;
   bool _loading = true,
       _pending = false,
       _form = false,
@@ -72,6 +76,35 @@ class _SoftwareViewState extends State<SoftwareView> {
       _analysis = false,
       _copied = false,
       _editConflict = false;
+  UpdateActivity? _updateActivity;
+  VoidCallback? _releaseDraft;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final activity = UpdateActivityScope.of(context);
+    if (_updateActivity != activity) {
+      _releaseDraft?.call();
+      _releaseDraft = null;
+      _updateActivity = activity;
+      _syncDraft();
+    }
+  }
+
+  void _syncDraft() {
+    if (_form || _note || _analysis) {
+      _releaseDraft ??= _updateActivity?.begin(UpdateBlocker.dialog);
+    } else {
+      _releaseDraft?.call();
+      _releaseDraft = null;
+    }
+  }
+
+  void _setDraftState(VoidCallback change) {
+    setState(change);
+    _syncDraft();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -94,9 +127,12 @@ class _SoftwareViewState extends State<SoftwareView> {
       old.owner.removeListener(_changed);
       widget.owner.addListener(_changed);
       _epoch++;
+      _showHistory = false;
+      _closeDeletePrompt();
       _form = false;
       _note = false;
       _analysis = false;
+      _syncDraft();
       _pending = false;
       _editing = null;
       _historySoftwareId = null;
@@ -121,7 +157,9 @@ class _SoftwareViewState extends State<SoftwareView> {
 
   @override
   void dispose() {
+    _releaseDraft?.call();
     _epoch++;
+    _closeDeletePrompt();
     widget.owner.removeListener(_changed);
     _search.dispose();
     _request.dispose();
@@ -182,7 +220,7 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   void _start(SoftwareCardView? card) {
-    setState(() {
+    _setDraftState(() {
       _form = true;
       _editConflict = false;
       _actionError = null;
@@ -284,7 +322,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         mutationId: _cardMutationId ??= widget.newId(),
       );
       if (!_current(epoch)) return;
-      setState(() {
+      _setDraftState(() {
         _pending = false;
         _actionError = result.error;
         _editConflict = result.error?.code == FailureCode.conflict;
@@ -314,8 +352,69 @@ class _SoftwareViewState extends State<SoftwareView> {
     }
   }
 
+  void _closeDeletePrompt() {
+    final prompt = _deletePrompt;
+    _deletePrompt = null;
+    if (prompt == null) return;
+    final (route, navigator) = prompt;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
   Future<void> _delete(SoftwareCardView card) async {
+    if (_deletePrompt != null || _pending) return;
     final epoch = _epoch;
+    final profile = widget.profile;
+    final navigator = Navigator.of(context);
+    final route = DialogRoute<bool>(
+      context: context,
+      builder: (context) => DeckDialogLayout(
+        title: 'Удалить карточку «${card.card.name}»?',
+        child: Text(
+          'Сервер: ${profile.displayName}. '
+          'ПО на сервере и история карточки сохранятся.',
+        ),
+        actions: [
+          DeckButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена'),
+          ),
+          DeckButton(
+            kind: DeckButtonKind.danger,
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Удалить карточку'),
+          ),
+        ],
+      ),
+    );
+    final prompt = (route, navigator);
+    _deletePrompt = prompt;
+    final bool? confirmed;
+    try {
+      confirmed = await navigator.push(route);
+    } finally {
+      if (_deletePrompt == prompt) _deletePrompt = null;
+    }
+    if (confirmed != true ||
+        !_current(epoch) ||
+        _pending ||
+        _selectedSoftwareId != card.softwareId)
+      return;
+    final stillCurrent =
+        !_loading &&
+        _cards?.items.whereType<SoftwareCardView>().any(
+              (item) =>
+                  item.softwareId == card.softwareId &&
+                  item.revision == card.revision,
+            ) ==
+            true;
+    if (!stillCurrent) {
+      setState(
+        () => _actionError = const OperationFailure(FailureCode.conflict),
+      );
+      return;
+    }
     setState(() {
       _pending = true;
       _actionError = null;
@@ -325,10 +424,11 @@ class _SoftwareViewState extends State<SoftwareView> {
       widget.profile.profileId,
       card.softwareId,
       expectedRevision: card.revision,
+      expectedConnectionRevision: profile.connectionRevision,
       mutationId: widget.newId(),
     );
     if (!_current(epoch)) return;
-    setState(() {
+    _setDraftState(() {
       _pending = false;
       _actionError = result.error;
       if (result.ok && _editing == card.softwareId) _form = false;
@@ -355,7 +455,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         mutationId: _noteMutationId ??= widget.newId(),
       );
       if (!_current(epoch)) return;
-      setState(() {
+      _setDraftState(() {
         _pending = false;
         _actionError = result.error;
         if (result.ok) {
@@ -374,14 +474,21 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   void _historyFor(SoftwareCardView? card) {
-    setState(() {
-      if (_historySoftwareId != card?.softwareId) _resetEventExpansion();
+    if (_note || _pending) return;
+    _setDraftState(() {
+      _showHistory = true;
+      if (_historySoftwareId != card?.softwareId || _historyPage != 0) {
+        _resetEventExpansion();
+        _history = null;
+      }
       _historySoftwareId = card?.softwareId;
       _historyName = card?.card.name;
-      _note = false;
-      _noteMutationId = null;
+      _historyPage = 0;
+      _historyCursors
+        ..clear()
+        ..add(null);
     });
-    unawaited(_load(reset: true));
+    unawaited(_load());
   }
 
   void _page(bool history, int page) {
@@ -439,12 +546,19 @@ class _SoftwareViewState extends State<SoftwareView> {
 
   Widget _softwareTable(List<SoftwareCardView> cards) =>
       DeckCollection<SoftwareCardView>(
+        key: PageStorageKey((
+          'software',
+          widget.profile.profileId,
+          widget.profile.connectionRevision,
+          _cardPage,
+        )),
         rows: cards,
         idOf: (card) => card.softwareId,
         selectedIds: {if (_selectedSoftwareId != null) _selectedSoftwareId!},
         columns: [
           DeckColumn(
             id: 'name',
+            minimumWidth: 180,
             label: 'Название',
             value: (card) => card.card.name,
             builder: (context, card) => Column(
@@ -463,17 +577,20 @@ class _SoftwareViewState extends State<SoftwareView> {
           ),
           DeckColumn(
             id: 'service',
+            minimumWidth: 160,
             label: 'Служба',
             value: (card) => card.card.service ?? 'Не указана',
           ),
         ],
         actions: (card) => [
           DeckButton(
+            kind: DeckButtonKind.text,
             onPressed: () => _selectSoftware(card.softwareId),
             child: const Text('Подробности'),
           ),
           DeckButton(
             key: ValueKey('software-logs-${card.softwareId}'),
+            kind: DeckButtonKind.text,
             onPressed: _logsReason(card) == null
                 ? () => widget.onLogs!(card.card.service!)
                 : null,
@@ -547,7 +664,8 @@ class _SoftwareViewState extends State<SoftwareView> {
               child: const Text('Удалить карточку'),
             ),
             DeckButton(
-              onPressed: _pending ? null : () => _historyFor(card),
+              onPressed: _pending || _note ? null : () => _historyFor(card),
+              disabledReason: _note ? 'Завершите сообщение в истории' : null,
               child: const Text('История карточки'),
             ),
             DeckButton(
@@ -704,7 +822,9 @@ class _SoftwareViewState extends State<SoftwareView> {
               child: const Text('Перечитать карточку'),
             ),
           DeckButton(
-            onPressed: _pending ? null : () => setState(() => _form = false),
+            onPressed: _pending
+                ? null
+                : () => _setDraftState(() => _form = false),
             child: const Text('Отмена'),
           ),
         ],
@@ -766,7 +886,13 @@ class _SoftwareViewState extends State<SoftwareView> {
             child: const Text('Добавить сообщение'),
           ),
           DeckButton(
-            onPressed: _pending ? null : () => setState(() => _note = false),
+            onPressed: _pending
+                ? null
+                : () => _setDraftState(() {
+                    _note = false;
+                    _summary.clear();
+                    _noteMutationId = null;
+                  }),
             child: const Text('Отменить сообщение'),
           ),
         ],
@@ -796,29 +922,43 @@ class _SoftwareViewState extends State<SoftwareView> {
       children: [
         DeckActions(
           children: [
+            if (!_showHistory)
+              DeckButton(
+                kind: DeckButtonKind.primary,
+                onPressed: _pending ? null : () => _start(null),
+                child: const Text('Добавить ПО'),
+              ),
             DeckButton(
-              onPressed: _pending ? null : () => _start(null),
-              child: const Text('Добавить ПО'),
-            ),
-            DeckButton(
-              onPressed: _pending || _loading || _loadError != null
+              onPressed: _pending
                   ? null
-                  : () => _copyUpdateCheck(null),
-              child: const Text('Скопировать задание проверки обновлений ОС'),
+                  : () => setState(() => _showHistory = !_showHistory),
+              child: Text(_showHistory ? 'К списку ПО' : 'История'),
             ),
+            if (!_showHistory) ...[
+              DeckButton(
+                onPressed: () => _setDraftState(() {
+                  _analysis = !_analysis;
+                  _copied = false;
+                }),
+                child: const Text('Анализ сервера'),
+              ),
+              DeckButton(
+                kind: DeckButtonKind.text,
+                onPressed: _pending || _loading || _loadError != null
+                    ? null
+                    : () => _copyUpdateCheck(null),
+                child: const Text('Скопировать задание проверки обновлений ОС'),
+              ),
+            ],
             DeckButton(
-              onPressed: () => setState(() {
-                _analysis = !_analysis;
-                _copied = false;
-              }),
-              child: const Text('Анализ сервера'),
-            ),
-            DeckButton(
+              kind: DeckButtonKind.text,
               onPressed: _loading ? null : () => _load(reset: true),
-              child: const Text('Обновить ПО'),
+              child: const Text('Обновить список'),
             ),
           ],
         ),
+        const SizedBox(height: 12),
+        if (_loading) const DeckCollectionState(state: DeckDataState.loading),
         if (error != null)
           DeckNotice(
             title: OperationPresentation.of(error).message,
@@ -826,110 +966,127 @@ class _SoftwareViewState extends State<SoftwareView> {
                 'Перечитайте список или исправьте ввод и повторите действие.',
             tone: DeckTone.error,
           ),
-        if (_analysis)
-          DeckFormSection(
-            title: 'Задание внешнему ИИ',
-            description: 'Скопируйте задание в ваш ИИ-клиент с доступом MCP.',
-            children: [
-              DeckTextField(
-                key: const ValueKey('software-analysis-request'),
-                label: 'Какое ПО искать',
-                controller: _request,
-                maxLines: 2,
-              ),
-              DeckButton(
-                onPressed: () async {
-                  final epoch = _epoch,
-                      text = softwareAnalysisPrompt(
-                        widget.profile,
-                        _request.text,
-                      );
-                  try {
-                    if (widget.copyText != null) {
-                      await widget.copyText!(text);
-                    } else {
-                      await Clipboard.setData(ClipboardData(text: text));
+        if (!_showHistory) ...[
+          if (_analysis)
+            DeckFormSection(
+              title: 'Задание внешнему ИИ',
+              description: 'Скопируйте задание в ваш ИИ-клиент с доступом MCP.',
+              children: [
+                DeckTextField(
+                  key: const ValueKey('software-analysis-request'),
+                  label: 'Какое ПО искать',
+                  controller: _request,
+                  maxLines: 2,
+                ),
+                DeckButton(
+                  onPressed: () async {
+                    final epoch = _epoch,
+                        text = softwareAnalysisPrompt(
+                          widget.profile,
+                          _request.text,
+                        );
+                    try {
+                      if (widget.copyText != null) {
+                        await widget.copyText!(text);
+                      } else {
+                        await Clipboard.setData(ClipboardData(text: text));
+                      }
+                      if (_current(epoch)) setState(() => _copied = true);
+                    } catch (_) {
+                      if (_current(epoch))
+                        setState(
+                          () => _actionError = const OperationFailure(
+                            FailureCode.storageUnavailable,
+                          ),
+                        );
                     }
-                    if (_current(epoch)) setState(() => _copied = true);
-                  } catch (_) {
-                    if (_current(epoch))
-                      setState(
-                        () => _actionError = const OperationFailure(
-                          FailureCode.storageUnavailable,
-                        ),
-                      );
-                  }
-                },
-                child: const Text('Копировать задание'),
+                  },
+                  child: const Text('Копировать задание'),
+                ),
+                if (_copied) const Text('Задание скопировано'),
+              ],
+            ),
+          if (_form) _formWidget(),
+          DeckSearch(
+            controller: _search,
+            label: 'Поиск на странице — название, версия, служба, путь',
+            onChanged: (v) => setState(() {
+              _query = v.toLowerCase();
+              _resetExpansion();
+            }),
+          ),
+          const SizedBox(height: 8),
+          if (!_loading && _cards != null && cards.isEmpty)
+            const DeckNotice(
+              title: 'Карточек ПО нет',
+              message: 'Добавьте карточку или поручите анализ внешнему ИИ.',
+            ),
+          if (!_loading && cards.isNotEmpty && visible.isEmpty)
+            const DeckCollectionState(state: DeckDataState.noResults),
+          if (visible.isNotEmpty) _softwareTable(visible),
+          for (final card in visible.where(
+            (card) => card.softwareId == _selectedSoftwareId,
+          ))
+            _softwareDetails(card),
+          if (_cardPage > 0 || _cards?.nextCursor != null)
+            DeckPagination(
+              page: _cardPage,
+              hasMore: _cards?.nextCursor != null,
+              pending: _loading,
+              onPageChanged: (p) => _page(false, p),
+            ),
+        ] else ...[
+          DeckSectionHeader(
+            title: _historySoftwareId == null
+                ? 'История хоста'
+                : 'История: ${_historyName ?? 'карточка'}',
+            description: 'Хранятся последние 10 000 событий приложения. Сообщения отражают сведения автора.',
+          ),
+          DeckActions(
+            children: [
+              if (_historySoftwareId != null)
+                DeckButton(
+                  onPressed: _pending || _note ? null : () => _historyFor(null),
+                  child: const Text('История хоста'),
+                ),
+              DeckButton(
+                onPressed: _pending || _note || !canNote
+                    ? null
+                    : () => _setDraftState(() {
+                        _note = true;
+                        _noteMutationId = null;
+                      }),
+                child: const Text('Написать сообщение'),
               ),
-              if (_copied) const Text('Задание скопировано'),
             ],
           ),
-        if (_form) _formWidget(),
-        DeckSearch(
-          controller: _search,
-          label: 'Фильтр показанной страницы',
-          onChanged: (v) => setState(() {
-            _query = v.toLowerCase();
-            _resetExpansion();
-          }),
-        ),
-        if (_loading) const DeckCollectionState(state: DeckDataState.loading),
-        if (!_loading && _cards != null && cards.isEmpty)
-          const DeckNotice(
-            title: 'Карточек ПО нет',
-            message: 'Добавьте карточку или поручите анализ внешнему ИИ.',
-          ),
-        if (!_loading && cards.isNotEmpty && visible.isEmpty)
-          const DeckCollectionState(state: DeckDataState.noResults),
-        if (visible.isNotEmpty) _softwareTable(visible),
-        for (final card in visible.where(
-          (card) => card.softwareId == _selectedSoftwareId,
-        ))
-          _softwareDetails(card),
-        DeckPagination(
-          page: _cardPage,
-          hasMore: _cards?.nextCursor != null,
-          pending: _loading,
-          onPageChanged: (p) => _page(false, p),
-        ),
-        DeckSectionHeader(
-          title: _historySoftwareId == null
-              ? 'История хоста'
-              : 'История: ${_historyName ?? 'карточка'}',
-          description: 'Хранятся последние 10 000 событий приложения. Сообщения отражают сведения автора.',
-        ),
-        DeckActions(
-          children: [
-            if (_historySoftwareId != null)
-              DeckButton(
-                onPressed: () => _historyFor(null),
-                child: const Text('История хоста'),
+          if (_note) _noteWidget(),
+          if (!_loading && _history?.items.isEmpty == true)
+            const Text('Событий пока нет'),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 480),
+            child: SingleChildScrollView(
+              primary: false,
+              key: ValueKey((_historySoftwareId, _historyPage)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final event
+                      in _history?.items.whereType<SoftwareEventView>() ??
+                          <SoftwareEventView>[])
+                    _event(event),
+                ],
               ),
-            DeckButton(
-              onPressed: _pending || !canNote
-                  ? null
-                  : () => setState(() {
-                      _note = true;
-                      _noteMutationId = null;
-                    }),
-              child: const Text('Написать сообщение'),
             ),
-          ],
-        ),
-        if (_note) _noteWidget(),
-        if (!_loading && _history?.items.isEmpty == true)
-          const Text('Событий пока нет'),
-        for (final event
-            in _history?.items.whereType<SoftwareEventView>() ??
-                <SoftwareEventView>[])
-          _event(event),
-        DeckPagination(
-          page: _historyPage,
-          hasMore: _history?.nextCursor != null,
-          pending: _loading,
-          onPageChanged: (p) => _page(true, p),
-        ),
+          ),
+          if (_historyPage > 0 || _history?.nextCursor != null)
+            DeckPagination(
+              page: _historyPage,
+              hasMore: _history?.nextCursor != null,
+              pending: _loading,
+              onPageChanged: (p) => _page(true, p),
+            ),
+        ],
       ],
     );
   }

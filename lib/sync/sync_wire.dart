@@ -70,6 +70,22 @@ abstract final class SyncWire {
 
 /// Already normalized origin. sync_origin.dart owns Unicode setting/rebind input;
 /// transport never mutates this captured value.
+/// Ephemeral VK confirmation scoped to the cloud account shown on the device.
+final class AccountDeletionProof {
+  AccountDeletionProof._(this.accountId, this.secret);
+
+  factory AccountDeletionProof.parse(String input) {
+    if (input.length != 80 || input[36] != '.') throw syncInvalidWire;
+    return AccountDeletionProof._(
+      SyncWire.uuid(input.substring(0, 36)),
+      SyncWire.token(input.substring(37)),
+    );
+  }
+
+  final String accountId;
+  final String secret;
+}
+
 final class SyncServiceOrigin {
   SyncServiceOrigin(String value) : value = value {
     const id = '00000000-0000-4000-8000-000000000000';

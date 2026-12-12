@@ -19,5 +19,6 @@ class LoadedSetup {
   void* view_ = nullptr;
 };
 void ValidateEmbeddedSetup(const std::filesystem::path& path, const updates::Version& version, const Identity& app);
+void RequireAutomaticSetupResource(const std::filesystem::path& path);
 std::filesystem::path ModuleFile();
 }  // namespace sd::install

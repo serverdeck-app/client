@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <wincrypt.h>
+#include <wtsapi32.h>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -11,6 +12,7 @@
 #include "../../native/include/runtime_text.h"
 #include "../../native/include/credential_file.h"
 #include "../../native/include/service_page.h"
+#include "../../native/include/update_session.h"
 
 using V = flutter::EncodableValue;
 using M = flutter::EncodableMap;
@@ -55,25 +57,55 @@ M EncodeUpdateSnapshot(const sd::updates::Snapshot& snapshot) {
     return V(static_cast<int64_t>(value));
   };
   M result{{V("state"), V(snapshot.state)}, {V("currentVersion"), V(snapshot.current.text)},
-    {V("enabled"), V(snapshot.preferences.enabled)}, {V("bytes"), integer(snapshot.bytes)}};
+    {V("mode"), V(std::string(sd::updates::UpdateModeName(snapshot.preferences.mode)))},
+    {V("policyGeneration"), V(snapshot.preferences.policyGeneration)}, {V("bytes"), integer(snapshot.bytes)}};
   if (!snapshot.code.empty()) result.emplace(V("code"), V(snapshot.code));
   if (snapshot.total) result.emplace(V("total"), integer(*snapshot.total));
   for (const auto& field : {std::make_pair("lastAttempt", snapshot.preferences.lastAttempt),
-      std::make_pair("lastSuccess", snapshot.preferences.lastSuccess), std::make_pair("deferredUntil", snapshot.preferences.deferredUntil)})
+      std::make_pair("lastSuccess", snapshot.preferences.lastSuccess), std::make_pair("deferredUntil", snapshot.preferences.deferredUntil),
+      std::make_pair("clockRecoveryUntil", snapshot.preferences.clockRecoveryUntil),
+      std::make_pair("lastObservedUtc", snapshot.preferences.lastObservedUtc)})
     if (field.second) result.emplace(V(field.first), integer(*field.second));
-  if (!snapshot.preparedVersion.empty()) result.emplace(V("preparedVersion"), V(snapshot.preparedVersion));
+  if (!snapshot.preferences.schedulerCode.empty()) result.emplace(V("schedulerCode"), V(snapshot.preferences.schedulerCode));
+  if (!snapshot.preparedVersion.empty()) {
+    if (!StoreId(snapshot.preparedId)) throw sd::updates::Failure("RECOVERY_REQUIRED");
+    result.emplace(V("preparedVersion"), V(snapshot.preparedVersion));
+    result.emplace(V("preparedId"), V(snapshot.preparedId));
+    result.emplace(V("preparedAuthority"), V(snapshot.preparedAutomatic ? "automatic" : "manual"));
+  }
   if (!snapshot.preparedCode.empty()) result.emplace(V("preparedCode"), V(snapshot.preparedCode));
   const bool offerRequired = snapshot.state == "available" || snapshot.state == "downloading" || snapshot.state == "verifying" || snapshot.state == "ready";
-  if (offerRequired && !snapshot.offer) throw sd::updates::Failure("RECOVERY_REQUIRED");
+  if (offerRequired && (!snapshot.offer || !StoreId(snapshot.offerId))) throw sd::updates::Failure("RECOVERY_REQUIRED");
   if (snapshot.offer) {
     // The service exposes only verified, compatible offers. Source URLs, hashes
     // and filesystem paths never cross this presentation boundary.
     const auto& release = *snapshot.offer;
+    result.emplace(V("offerId"), V(snapshot.offerId));
     result.emplace(V("targetVersion"), V(release.version.text)); result.emplace(V("notes"), V(release.notes));
     result.emplace(V("publishedUTC"), integer(release.published)); result.emplace(V("setupSize"), integer(release.setupSize));
     result.emplace(V("platform"), V(release.platform)); result.emplace(V("bootstrapAbi"), integer(release.bootstrapAbi));
     result.emplace(V("storeFormat"), integer(release.storeFormat)); result.emplace(V("compatibility"), V("compatible"));
     result.emplace(V("compatibilityReason"), V("Выпуск совместим с текущей программой и форматом данных."));
+  }
+  if (snapshot.lastCheckOutcome) {
+    const auto& check = *snapshot.lastCheckOutcome;
+    constexpr const char* stages[]{"check", "download", "verify", "handoff"};
+    constexpr const char* states[]{"ok", "waiting", "failed"};
+    M value{{V("attempt"), V(check.attempt)}, {V("utc"), integer(check.utc)},
+      {V("stage"), V(stages[static_cast<size_t>(check.stage)])}, {V("state"), V(states[static_cast<size_t>(check.state)])}};
+    if (!check.code.empty()) value.emplace(V("code"), V(check.code));
+    if (check.target) value.emplace(V("targetVersion"), V(check.target->text));
+    if (check.pendingId) value.emplace(V("pendingId"), V(*check.pendingId));
+    result.emplace(V("lastCheckOutcome"), V(value));
+  }
+  if (snapshot.lastOutcome) {
+    const auto& outcome = *snapshot.lastOutcome;
+    constexpr const char* states[]{"waiting", "applying", "installed", "failed"};
+    M value{{V("attempt"), V(outcome.attempt)}, {V("utc"), integer(outcome.utc)},
+      {V("state"), V(states[static_cast<size_t>(outcome.state)])}, {V("targetVersion"), V(outcome.target.text)},
+      {V("pendingId"), V(outcome.consentId)}};
+    if (!outcome.code.empty()) value.emplace(V("code"), V(outcome.code));
+    result.emplace(V("lastOutcome"), V(value));
   }
   return result;
 }
@@ -86,8 +118,9 @@ sd::updates::UpdateService& PlatformChannel::Updates() {
   return *updates_->service;
 }
 PlatformChannel::PlatformChannel(HWND window, flutter::BinaryMessenger* messenger,
-                               const ServerDeckHostArgsV1& args, PlatformChannelHooks hooks)
-    : window_(window), args_(args), hooks_(std::move(hooks)),
+                               const ServerDeckHostArgsV1& args, PlatformChannelHooks hooks, ServerDeckVisibleResume* visibleResume,
+                               const char* automaticSkip)
+    : window_(window), args_(args), hooks_(std::move(hooks)), visibleResume_(visibleResume), automaticSkip_(automaticSkip),
       taskbarCreated_(RegisterWindowMessageW(L"TaskbarCreated")),
       stopEvent_(hooks_.createEvent()), activationAckEvent_(hooks_.createEvent()),
       activationIoEvent_(hooks_.createEvent()) {
@@ -99,10 +132,16 @@ PlatformChannel::PlatformChannel(HWND window, flutter::BinaryMessenger* messenge
     channel_->SetMethodCallHandler([this](const auto& call, auto result) {
       Handle(call, std::move(result));
     });
-    tray_ = Tray();
+    const bool startingInTray = args_.launchMode == SD_HOST_RESUME_TRAY;
+    tray_ = Tray(!startingInTray);
+    if (startingInTray) {
+      if (!tray_) throw std::runtime_error("TRAY_UNAVAILABLE");
+      hidden_ = true;
+    }
     trayMonitor_ = hooks_.startTrayMonitor(window_, kTrayMonitorTimer, kTrayMonitorIntervalMs);
     if (!trayMonitor_) throw std::runtime_error("TRAY_MONITOR_FAILED");
     activationThread_ = hooks_.startWorker([this] { ServeActivation(); });
+    sessionNotifications_ = window_ && WTSRegisterSessionNotification(window_, NOTIFY_FOR_ALL_SESSIONS);
   } catch (...) {
     try { StopTrayMonitor(); } catch (...) {}
     try { channel_->SetMethodCallHandler(nullptr); } catch (...) {}
@@ -112,6 +151,7 @@ PlatformChannel::PlatformChannel(HWND window, flutter::BinaryMessenger* messenge
   }
 }
 PlatformChannel::~PlatformChannel() {
+  if (sessionNotifications_) WTSUnRegisterSessionNotification(window_);
   if (updates_) { updates_->service->StopAdmission(); updates_->service->Cancel(); updates_->service->Drain(); }
   try { StopTrayMonitor(); } catch (...) {}
   try { CloseActivation(); } catch (...) {}
@@ -137,7 +177,9 @@ M PlatformChannel::Snapshot() const {
     {V("seq"), V(static_cast<int64_t>(seq_))},
     {V("windowState"), V(hidden_ ? "trayHidden" : IsIconic(window_) ? "minimized" : "visible")},
     {V("trayAvailable"), V(tray_)}, {V("osEnding"), V(osEnding_)},
-    {V("exitRequested"), V(exitRequested_)}, {V("updateRestartRequested"), V(restart_.requested())}};
+    {V("exitRequested"), V(exitRequested_)}, {V("updateRestartRequested"), V(restart_.requested())},
+    {V("automaticUpdateShutdown"), V(exitRequested_ && trayRestart_.pending())},
+    {V("updateSessionRevision"), V(static_cast<int64_t>(updateSessionRevision_))}};
 }
 void PlatformChannel::Emit(const std::string& type) {
   M event{{V("version"), V(1)}, {V("ownerEpoch"), V(sd::Utf8(args_.ownerEpoch))},
@@ -151,14 +193,78 @@ void PlatformChannel::Emit(const std::string& type) {
     pending_.push_back(std::move(event));
   }
 }
-void PlatformChannel::Restore() {
-  ShowWindow(window_, SW_RESTORE); SetForegroundWindow(window_); hidden_ = false;
+bool PlatformChannel::Restore(RestoreReason reason) {
+  if (osEnding_) return false;
+  if (reason == RestoreReason::opening) {
+    if ((exitRequested_ && !trayRestart_.pending()) || trayRestart_.finished() || trayRestart_.Open()) return false;
+  } else if ((exitRequested_ && reason != RestoreReason::shutdownFailure) ||
+      !trayRestart_.RestoreWithoutOpening()) {
+    return false;
+  }
+  hooks_.restoreWindow(window_);
+  if (window_ && !IsWindowVisible(window_)) return false;
+  hidden_ = false;
+  ObservePresentedFrame();
+  return true;
 }
-bool PlatformChannel::Tray() {
+bool PlatformChannel::HasUnambiguousUpdateSession() const {
+  try {
+    if (hooks_.unambiguousUpdateSession) return hooks_.unambiguousUpdateSession();
+    return sd::install::CurrentUnambiguousUpdateSession(sd::UserSid()).has_value();
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+bool PlatformChannel::CheckAutomaticSession() {
+  const bool eligible = HasUnambiguousUpdateSession();
+  const bool changed = automaticSession_ && *automaticSession_ != eligible;
+  automaticSession_ = eligible;
+  if (changed) {
+    updateSessionRevision_ = seq_ + 1;
+    Emit("updateSessionChanged");
+  }
+  return eligible;
+}
+bool PlatformChannel::CanObserveAutomaticSession() const {
+  return hidden_ && automaticSession_ && !updatesStopped_ && !activationClosed_ && !osEnding_ &&
+    (!exitRequested_ || trayRestart_.pending());
+}
+void PlatformChannel::ObserveAutomaticSession() {
+  if (CanObserveAutomaticSession()) CheckAutomaticSession();
+}
+bool PlatformChannel::ObserveFirstFrame() {
+  firstFrameRendered_ = true;
+  return ObservePresentedFrame();
+}
+bool PlatformChannel::ObservePresentedFrame() {
+  const bool presented = firstFrameRendered_ && hooks_.isWindowPresented(window_);
+  if (presented) {
+    visibleFrame_ = true;
+    if (visibleResume_ && !exitRequested_ && !osEnding_) visibleResume_->Observe(true);
+  }
+  return presented;
+}
+WPARAM PlatformChannel::BeginActivationDispatch() {
+  if (++nextActivation_ == 0) ++nextActivation_;
+  ResetEvent(activationAckEvent_.get());
+  pendingActivation_ = nextActivation_;
+  return nextActivation_;
+}
+void PlatformChannel::EndActivationDispatch() { pendingActivation_ = 0; }
+uint32_t PlatformChannel::ActivationStatusAfterDispatch(uint32_t version, WPARAM dispatch) const {
+  if (!dispatch || completedActivation_.load() != dispatch) return 2;
+  const auto status = completedActivationStatus_.load();
+  if (version == sd::kReadyActivationVersion && status == 1 && !activationPresented_.load()) return 2;
+  return status;
+}
+bool PlatformChannel::Tray(bool restoreOnFailure) {
+  const auto failed = [&] {
+    if (restoreOnFailure) Restore();
+    return tray_ = false;
+  };
   if (hooks_.createTray) {
     tray_ = hooks_.createTray(window_);
-    if (!tray_) Restore();
-    return tray_;
+    return tray_ || failed();
   }
   NOTIFYICONDATAW icon{};
   icon.cbSize = sizeof(icon); icon.hWnd = window_; icon.uID = 1;
@@ -167,14 +273,13 @@ bool PlatformChannel::Tray() {
   HMODULE module = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        reinterpret_cast<LPCWSTR>(&Text), &module)) { Restore(); return tray_ = false; }
+        reinterpret_cast<LPCWSTR>(&Text), &module)) return failed();
   icon.hIcon = LoadIconW(module, MAKEINTRESOURCEW(IDI_APP_ICON));
-  if (!icon.hIcon) { Restore(); return tray_ = false; }
+  if (!icon.hIcon) return failed();
   wcscpy_s(icon.szTip, L"ServerDeck");
   // Retry handles both absent and previously registered icons.
   tray_ = Shell_NotifyIconW(NIM_MODIFY, &icon) || Shell_NotifyIconW(NIM_ADD, &icon);
-  if (!tray_) Restore();
-  return tray_;
+  return tray_ || failed();
 }
 void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
                             std::unique_ptr<flutter::MethodResult<V>> result) {
@@ -187,19 +292,31 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
     }
     const auto& name = call.method_name();
     if (name.rfind("updates.", 0) == 0) {
-      const bool setting = name == "updates.setEnabled", download = name == "updates.download";
+      const bool setting = name == "updates.setMode", check = name == "updates.check", download = name == "updates.download";
+      const bool retry = name == "updates.retrySchedule";
       const bool snapshot = name == "updates.snapshot", cancel = name == "updates.cancel";
       const bool stop = name == "updates.stopAdmission", drained = name == "updates.drained";
-      if (!setting && !download && !snapshot && !cancel && !stop && !drained && name != "updates.check" && name != "updates.defer")
+      if (!setting && !download && !snapshot && !cancel && !stop && !drained && !check && !retry && name != "updates.defer")
         throw std::invalid_argument("INVALID_ARGUMENT");
-      if (map.size() != (setting || download ? 2u : 1u)) throw std::invalid_argument("INVALID_ARGUMENT");
-      std::string version;
+      if (map.size() != (download ? 3u : setting || check ? 2u : 1u)) throw std::invalid_argument("INVALID_ARGUMENT");
+      std::string version, offerId;
       if (download) {
         version = Text(map, "version");
+        offerId = Text(map, "offerId");
+        if (!StoreId(offerId)) throw std::invalid_argument("INVALID_ARGUMENT");
         try { sd::updates::ParseVersion(version); } catch (...) { throw std::invalid_argument("INVALID_ARGUMENT"); }
       }
-      const auto* enabled = setting ? Field(map, "enabled") : nullptr;
-      if (setting && (!enabled || !std::holds_alternative<bool>(*enabled))) throw std::invalid_argument("INVALID_ARGUMENT");
+      auto origin = sd::updates::CheckOrigin::manual;
+      if (check) {
+        const auto kind = Text(map, "origin");
+        if (kind == "scheduled") origin = sd::updates::CheckOrigin::scheduled;
+        else if (kind != "manual") throw std::invalid_argument("INVALID_ARGUMENT");
+      }
+      std::optional<sd::updates::UpdateMode> mode;
+      if (setting) {
+        try { mode = sd::updates::ParseUpdateMode(Text(map, "mode")); }
+        catch (const sd::updates::Failure&) { throw std::invalid_argument("INVALID_ARGUMENT"); }
+      }
       if (stop) {
         updatesStopped_ = true; if (updates_) updates_->service->StopAdmission(); result->Success();
       } else if (cancel) {
@@ -210,25 +327,24 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
         sd::updates::Snapshot stopped; stopped.current = UpdateBuildVersion(); stopped.state = "failed"; stopped.code = "CANCELLED";
         result->Success(V(EncodeUpdateSnapshot(stopped)));
       } else {
-        if (!snapshot && (updatesStopped_ || exitRequested_ || activationClosed_ || osEnding_ || activationStatus_ != 1))
+        if (!snapshot && (updatesStopped_ || exitRequested_ || activationClosed_ || osEnding_ ||
+            trayRestart_.pending() || activationStatus_ != 1))
           throw sd::updates::Failure("CANCELLED");
-        if (snapshot) result->Success(V(EncodeUpdateSnapshot(Updates().Read())));
-        else if (name == "updates.check") result->Success(V(Updates().Check()));
-        else if (download) result->Success(V(Updates().Download(version)));
-        else if (setting) { Updates().SetEnabled(std::get<bool>(*enabled)); result->Success(); }
-        else { Updates().Defer(); result->Success(); }
+        if (snapshot) result->Success(V(EncodeUpdateSnapshot(Updates().ReadAuthoritative())));
+        else if (check) result->Success(V(Updates().Check(origin)));
+        else if (download) result->Success(V(Updates().Download(version, offerId)));
+        else if (retry || setting) {
+          auto& updates = Updates();
+          if (setting) updates.SetMode(*mode);
+          else updates.RetrySchedule();
+          result->Success(V(EncodeUpdateSnapshot(updates.Read())));
+        }
+        else {
+          auto& updates = Updates();
+          updates.Defer();
+          result->Success(V(EncodeUpdateSnapshot(updates.Read())));
+        }
       }
-    } else if (name == "monitoring.beginRun") {
-      if (exitRequested_ || activationClosed_ || osEnding_ || map.size() != 1)
-        throw std::invalid_argument("INVALID_ARGUMENT");
-      const auto root = std::filesystem::path(args_.dataRoot);
-      const bool allowed = monitoringRun_.Begin(
-        [&] {
-          sd::SecureDirectory(root / L"data");
-          return sd::monitoring::Read(root);
-        },
-        [&](const std::string& bytes) { sd::monitoring::Write(root, bytes); });
-      result->Success(V(M{{V("autoAllowed"), V(allowed)}}));
     } else if (name == "browser.openServicePage") {
       if (exitRequested_ || osEnding_ || activationClosed_) {
         result->Error("CANCELLED", "Операция отменена"); return;
@@ -302,7 +418,8 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
         if (!std::holds_alternative<std::string>(*state)) throw std::invalid_argument("INVALID_ARGUMENT");
         const auto& value = std::get<std::string>(*state);
         if (value == "shuttingDown" || value == "shutdownBlocked" || value == "terminated") {
-          activationStatus_ = 2; updatesStopped_ = true; if (updates_) updates_->service->StopAdmission();
+          if (!trayRestart_.pending()) activationStatus_ = 2;
+          updatesStopped_ = true; if (updates_) updates_->service->StopAdmission();
         }
         else if (!exitRequested_) activationStatus_ = value == "running" ? 1 : 3;
       }
@@ -316,19 +433,95 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
       else Restore();
       result->Success(V(available));
     } else if (name == "window.restore") {
-      Restore(); result->Success(V(true));
+      const auto* recover = Field(map, "afterShutdownFailure");
+      if (map.size() != (recover ? 2 : 1) || (recover && !std::holds_alternative<bool>(*recover)))
+        throw std::invalid_argument("INVALID_ARGUMENT");
+      result->Success(V(Restore(recover && std::get<bool>(*recover)
+        ? RestoreReason::shutdownFailure : RestoreReason::system)));
     } else if (name == "tray.retry") {
       const bool available = Tray(); Emit(available ? "trayReady" : "trayLost");
       result->Success(V(available));
     } else if (name == "runtime.closeActivation") {
       CloseActivation(); result->Success();
-    } else if (name == "runtime.requestUpdateRestart") {
-      if (map.size() != 2) throw std::invalid_argument("INVALID_ARGUMENT");
+    } else if (name == "runtime.requestAutomaticUpdateRestart") {
+      if (map.size() != 4) throw std::invalid_argument("INVALID_ARGUMENT");
       const auto version = Text(map, "version");
+      const auto preparedId = Text(map, "preparedId");
+      if (!StoreId(preparedId)) throw std::invalid_argument("INVALID_ARGUMENT");
+      const auto* generation = Field(map, "policyGeneration");
+      int64_t policyGeneration = -1;
+      if (generation && std::holds_alternative<int32_t>(*generation)) policyGeneration = std::get<int32_t>(*generation);
+      if (generation && std::holds_alternative<int64_t>(*generation)) policyGeneration = std::get<int64_t>(*generation);
+      if (policyGeneration <= 0) throw std::invalid_argument("INVALID_ARGUMENT");
+      try { sd::updates::ParseVersion(version); } catch (...) { throw std::invalid_argument("INVALID_ARGUMENT"); }
+      bool accepted = false;
+      if (!exitRequested_ && !osEnding_ && !activationClosed_ && !updatesStopped_ && !trayRestart_.pending() &&
+          (!automaticSkip_ || *automaticSkip_) &&
+          activationStatus_ == 1 && (updates_ || hooks_.reserveAutomaticRestart) &&
+          hidden_ && !IsWindowVisible(window_) && CheckTray() && CheckAutomaticSession()) {
+        const auto consent = hooks_.reserveAutomaticRestart ? hooks_.reserveAutomaticRestart(version, preparedId, policyGeneration)
+          : updates_->service->ReserveAutomaticRestart(version, preparedId, policyGeneration);
+        if (consent && consent->id == preparedId) {
+          auto encoded = sd::updates::EncodePending(*consent);
+          if (!automaticSkip_ || encoded != automaticSkip_)
+            accepted = trayRestart_.Reserve(version, consent->id, std::move(encoded));
+        }
+      }
+      result->Success(V(accepted));
+    } else if (name == "runtime.beginAutomaticUpdateShutdown") {
+      if (map.size() != 1) throw std::invalid_argument("INVALID_ARGUMENT");
+      const bool accepted = !exitRequested_ && !osEnding_ && !activationClosed_ && !updatesStopped_ &&
+        activationStatus_ == 1 && trayRestart_.pending() && hidden_ && !IsWindowVisible(window_) &&
+        CheckTray() && CheckAutomaticSession() && trayRestart_.Begin();
+      if (accepted) exitRequested_ = true;
+      else if (!exitRequested_) trayRestart_.Cancel();
+      result->Success(V(accepted));
+    } else if (name == "runtime.cancelAutomaticUpdateRestart") {
+      const auto* resume = Field(map, "resumeOwner");
+      if (map.size() != (resume ? 2 : 1) || (resume && !std::holds_alternative<bool>(*resume)))
+        throw std::invalid_argument("INVALID_ARGUMENT");
+      const bool resumeOwner = resume && std::get<bool>(*resume);
+      if (trayRestart_.pending()) {
+        const bool abortBegin = resumeOwner && exitRequested_;
+        if (abortBegin && (updatesStopped_ || activationClosed_ || osEnding_ || trayRestart_.finished()))
+          throw sd::updates::Failure("BUSY");
+        const bool reopen = trayRestart_.reopening();
+        trayRestart_.Cancel();
+        if (abortBegin) {
+          // Dart has not started cleanup. Only the provisional automatic exit can be released here.
+          exitRequested_ = false;
+          activationStatus_ = 1;
+          const bool trayAvailable = CheckTray();
+          if (hidden_ && (reopen || !trayAvailable)) Restore();
+        } else if (exitRequested_) {
+          activationStatus_ = 2;
+        }
+      }
+      result->Success();
+    } else if (name == "runtime.recoverAutomaticUpdateShutdown") {
+      if (map.size() != 1) throw std::invalid_argument("INVALID_ARGUMENT");
+      // Cancel and restore on the same thread, even after CloseActivation finalized the intent.
+      bool restored = false;
+      if (exitRequested_ && !osEnding_ && !restart_.requested()) {
+        trayRestart_.Cancel();
+        activationStatus_ = 2;
+        restored = Restore(RestoreReason::shutdownFailure);
+      }
+      result->Success(V(restored));
+    } else if (name == "runtime.requestUpdateRestart") {
+      if (map.size() != 3) throw std::invalid_argument("INVALID_ARGUMENT");
+      const auto version = Text(map, "version");
+      const auto preparedId = Text(map, "preparedId");
+      if (!StoreId(preparedId)) throw std::invalid_argument("INVALID_ARGUMENT");
       try { sd::updates::ParseVersion(version); } catch (...) { throw std::invalid_argument("INVALID_ARGUMENT"); }
       const bool wasRequested = restart_.requested();
-      const bool allowed = !exitRequested_ && !osEnding_ && !activationClosed_ && !updatesStopped_ && activationStatus_ == 1 && updates_;
-      const bool accepted = !osEnding_ && restart_.Request(version, allowed, [&] { return updates_->service->AcceptRestart(version); });
+      if (wasRequested && !restart_.Matches(version, preparedId)) throw sd::updates::Failure("SOURCE_CHANGED");
+      const bool allowed = !exitRequested_ && !osEnding_ && !activationClosed_ && !updatesStopped_ &&
+        !trayRestart_.pending() && activationStatus_ == 1 && updates_;
+      const bool accepted = !osEnding_ &&
+        restart_.Request(version, preparedId, allowed, [&](std::string& automaticConsent) {
+          return updates_->service->AcceptRestart(version, preparedId, &automaticConsent);
+        });
       if (accepted && !wasRequested) {
         exitRequested_ = true; activationStatus_ = 2; updatesStopped_ = true;
       }
@@ -338,9 +531,6 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
       const auto* complete = Field(map, "shutdownComplete");
       if (!complete || !std::holds_alternative<bool>(*complete) || !std::get<bool>(*complete) ||
           !activationClosed_ || !exitRequested_) throw std::invalid_argument("INVALID_ARGUMENT");
-      monitoringRun_.Finish([&](const std::string& bytes) {
-        sd::monitoring::Write(std::filesystem::path(args_.dataRoot), bytes);
-      });
       result->Success();
       PostMessageW(window_, WM_APP + 43, 0, 0);
     } else if (name == "secret.protect" || name == "secret.unprotect") {
@@ -407,6 +597,11 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
 }
 bool PlatformChannel::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT* result) {
   *result = 0;
+  if (message == WM_WTSSESSION_CHANGE) {
+    ObserveAutomaticSession();
+    return true;
+  }
+  if (message == WM_SIZE && wparam != SIZE_MINIMIZED) ObservePresentedFrame();
   if (message == kMcpMessage) {
     if (mcp_) for (const auto& event : mcp_->TakeEvents()) {
       M payload{{V("version"), V(1)}, {V("ownerEpoch"), V(sd::Utf8(args_.ownerEpoch))},
@@ -421,7 +616,16 @@ bool PlatformChannel::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRES
     return true;
   }
   if (message == WM_TIMER && trayMonitor_ && wparam == trayMonitor_) {
-    CheckTray(); return true;
+    CheckTray();
+    if (!sessionNotifications_ && CanObserveAutomaticSession()) {
+      const auto now = GetTickCount64();
+      if (now >= nextSessionProbe_) {
+        nextSessionProbe_ = now + 30000;
+        sessionNotifications_ = window_ && WTSRegisterSessionNotification(window_, NOTIFY_FOR_ALL_SESSIONS);
+        ObserveAutomaticSession();
+      }
+    }
+    return true;
   }
   if (message == WM_CLOSE) {
     if (CheckTray()) { ShowWindow(window_, SW_HIDE); hidden_ = true; }
@@ -430,43 +634,55 @@ bool PlatformChannel::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRES
   }
   if (message == taskbarCreated_) {
     tray_ = false;
-    // Restore before attempting recovery, including when Dart is unresponsive.
+    // Restore before attempting recovery while running. Cleanup retains its
+    // visibility decision unless it receives an actual user opening.
     Restore(); Emit("trayLost");
-    if (Tray()) Emit("trayReady");
+    if (Tray(false)) Emit("trayReady");
     return true;
   }
   if (message == kTrayCallback) {
-    if (lparam == WM_LBUTTONDBLCLK) { Restore(); Emit("trayOpen"); }
+    if (lparam == WM_LBUTTONDBLCLK) { Restore(RestoreReason::opening); Emit("trayOpen"); }
     else if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
-      HMENU menu = CreatePopupMenu();
-      AppendMenuW(menu, MF_STRING, 1, sd::kTrayOpen); AppendMenuW(menu, MF_STRING, 2, sd::kTrayExit);
-      POINT point{}; GetCursorPos(&point); SetForegroundWindow(window_);
-      const UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
-        point.x, point.y, 0, window_, nullptr);
-      DestroyMenu(menu); PostMessageW(window_, WM_NULL, 0, 0);
-      if (command == 1) { Restore(); Emit("trayOpen"); }
+      UINT command = 0;
+      if (hooks_.selectTrayCommand) {
+        command = hooks_.selectTrayCommand(window_);
+      } else {
+        HMENU menu = CreatePopupMenu();
+        AppendMenuW(menu, MF_STRING, 1, sd::kTrayOpen); AppendMenuW(menu, MF_STRING, 2, sd::kTrayExit);
+        POINT point{}; GetCursorPos(&point); SetForegroundWindow(window_);
+        command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, window_, nullptr);
+        DestroyMenu(menu); PostMessageW(window_, WM_NULL, 0, 0);
+      }
+      if (command == 1) { Restore(RestoreReason::opening); Emit("trayOpen"); }
       if (command == 2) {
-        restart_.Cancel(); exitRequested_ = true; activationStatus_ = 2; Emit("trayExit");
+        restart_.Cancel(); trayRestart_.Cancel(); exitRequested_ = true; activationStatus_ = 2; Emit("trayExit");
       }
     }
     return true;
   }
   if (message == WM_QUERYENDSESSION) {
-    restart_.Cancel(); osEnding_ = exitRequested_ = true; activationStatus_ = 2;
+    restart_.Cancel(); trayRestart_.Cancel(); osEnding_ = exitRequested_ = true; activationStatus_ = 2;
     Emit("osSessionEnding"); *result = TRUE; return true;
   }
   if (message == WM_ENDSESSION) {
     // Windows remains authority for forced session termination.
-    if (wparam) { restart_.Cancel(); osEnding_ = exitRequested_ = true; Emit("osSessionEnding"); }
+    if (wparam) { restart_.Cancel(); trayRestart_.Cancel(); osEnding_ = exitRequested_ = true; activationStatus_ = 2; Emit("osSessionEnding"); }
     return true;
   }
   if (message == kActivationMessage) {
-    if (!exitRequested_) { Restore(); Emit("activationRequested"); }
+    if (!wparam || pendingActivation_.load() != wparam) return true;
+    const auto status = activationStatus_.load();
+    if (status != 2 && (!exitRequested_ || trayRestart_.Open())) {
+      Restore(RestoreReason::opening); Emit("activationRequested");
+    }
+    activationPresented_ = !exitRequested_ && ObservePresentedFrame();
+    completedActivationStatus_ = status;
+    completedActivation_ = wparam;
     SetEvent(activationAckEvent_.get());
     return true;
   }
   if (message == WM_APP + 43) {
-    if (restart_.requested() && !osEnding_) PostQuitMessage(SD_HOST_UPDATE_RESTART);
+    if ((restart_.requested() || trayRestart_.finished()) && !osEnding_) PostQuitMessage(SD_HOST_UPDATE_RESTART);
     else DestroyWindow(window_);
     return true;
   }
@@ -474,6 +690,8 @@ bool PlatformChannel::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRES
 }
 void PlatformChannel::CloseActivation() {
   if (activationClosed_) return;
+  trayRestart_.CloseActivation();
+  activationStatus_ = 2;
   stopping_ = true;
   SetEvent(stopEvent_.get()); CancelIoEx(args_.activationPipe, nullptr);
   if (activationThread_.joinable()) activationThread_.join();
@@ -482,6 +700,19 @@ void PlatformChannel::CloseActivation() {
   if (!DeleteFileW((std::filesystem::path(args_.dataRoot) / L"owner.json").c_str()) &&
       GetLastError() != ERROR_FILE_NOT_FOUND) throw std::runtime_error("STORAGE_IO");
   activationClosed_ = true;
+}
+bool PlatformChannel::WaitActivationDispatch(WPARAM dispatch) {
+  const auto started = GetTickCount64();
+  while (completedActivation_.load() != dispatch) {
+    const auto elapsed = GetTickCount64() - started;
+    if (elapsed >= 2500) return false;
+    if (hooks_.waitForActivation(stopEvent_.get(), activationAckEvent_.get(), static_cast<DWORD>(2500 - elapsed)) != WAIT_OBJECT_0 + 1)
+      return completedActivation_.load() == dispatch;
+    // A previous dispatch can finish after the deadline and signal this event.
+    // Recheck the completed ID after reset on the next loop iteration.
+    ResetEvent(activationAckEvent_.get());
+  }
+  return true;
 }
 void PlatformChannel::ServeActivation() {
   const HANDLE event = activationIoEvent_.get();
@@ -517,18 +748,20 @@ void PlatformChannel::ServeActivation() {
         operation = {}; operation.hEvent = event; ResetEvent(event);
         BOOL read = ReadFile(args_.activationPipe, &request, sizeof(request), &transferred, &operation);
         if (!read && GetLastError() == ERROR_IO_PENDING) read = wait(operation, &transferred);
-        if (read && transferred == sizeof(request) && request.version == 1 &&
+        if (read && transferred == sizeof(request) &&
+            (request.version == sd::kActivationVersion || request.version == sd::kReadyActivationVersion) &&
             request.epoch[36] == 0 && request.requestId[36] == 0 &&
             std::wstring(request.epoch) == args_.ownerEpoch) {
-          if (activationStatus_ != 2) {
-            ResetEvent(activationAckEvent_.get());
-            PostMessageW(window_, kActivationMessage, 0, 0);
-            HANDLE handles[]{stopEvent_.get(), activationAckEvent_.get()};
-            if (WaitForMultipleObjects(2, handles, FALSE, 2500) != WAIT_OBJECT_0 + 1) {
+          WPARAM dispatch = 0;
+          if (CanActivate(request.version) && activationStatus_ != 2) {
+            dispatch = BeginActivationDispatch();
+            const bool completed = PostMessageW(window_, kActivationMessage, dispatch, 0) && WaitActivationDispatch(dispatch);
+            EndActivationDispatch();
+            if (!completed) {
               DisconnectNamedPipe(args_.activationPipe); continue;
             }
           }
-          const sd::ActivationAck ack{1, activationStatus_.load()};
+          const sd::ActivationAck ack{request.version, ActivationStatusAfterDispatch(request.version, dispatch)};
           operation = {}; operation.hEvent = event; ResetEvent(event);
           BOOL written = WriteFile(args_.activationPipe, &ack, sizeof(ack), &transferred, &operation);
           if (!written && GetLastError() == ERROR_IO_PENDING) wait(operation, &transferred);

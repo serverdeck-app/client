@@ -24,6 +24,10 @@ def main():
         "lib/src/ssh_channel.dart",
         "lib/src/ssh_transport.dart",
         "lib/src/ssh_errors.dart",
+        "lib/dartssh2.dart",
+        "lib/src/ssh_kex.dart",
+        "lib/src/ssh_kex_utils.dart",
+        "lib/src/algorithm/ssh_kex_type.dart",
     }
     if set(changed) != allowed:
         raise ValueError("SSH policy changes exceed the reviewed file allowlist")

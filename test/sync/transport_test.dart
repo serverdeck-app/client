@@ -106,6 +106,36 @@ class FakeHttp implements SyncHttpPort {
 
 void main() {
   test(
+    'deletion expires on the metadata deadline without an automatic replay',
+    () {
+      fakeAsync((clock) {
+        final wait = Completer<SyncHttpResponse>();
+        final http = FakeHttp((_, _) => wait.future);
+        final transport = SyncTransport(origin: origin, http: http);
+        Object? error;
+        transport
+            .deleteAccount(AccountDeletionProof.parse('${id(1)}.${token(9)}'))
+            .catchError((Object value) {
+              error = value;
+            });
+        clock.flushMicrotasks();
+        clock.elapse(const Duration(seconds: 30));
+        clock.flushMicrotasks();
+        expect(
+          error,
+          isA<OperationFailure>().having(
+            (e) => e.code,
+            'code',
+            FailureCode.timeout,
+          ),
+        );
+        expect(http.requests.length, 1);
+        transport.dispose();
+      });
+    },
+  );
+
+  test(
     'invalid Retry-After rejects before subscribing to any response body',
     () async {
       for (final (status, retry) in <(int, List<String>?)>[

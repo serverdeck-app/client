@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/runtime/owned_settings_route.dart';
+import 'package:serverdeck/ui/deck_components.dart';
 import 'package:serverdeck/updates/update_owner.dart';
 import 'package:serverdeck/updates/update_view.dart';
 
 const _offer = UpdateOffer(
+  id: '10000000-0000-4000-8000-000000000001',
   version: '0.2.0',
   notes: 'Новые возможности и исправления',
   publishedUtc: 1700000000,
@@ -23,34 +25,36 @@ final class _Port implements UpdatePort {
   UpdateSnapshot value = const UpdateSnapshot(
     currentVersion: '0.1.0',
     state: UpdateState.available,
-    enabled: false,
+    mode: UpdateMode.manual,
     offer: _offer,
   );
   int downloads = 0, checks = 0, deferrals = 0, cancels = 0;
-  String? confirmedVersion;
+  String? confirmedVersion, confirmedId;
+  int scheduleRetries = 0;
   Completer<UpdateSnapshot>? reply;
   bool noOpCancel = false;
   @override
   Future<UpdateSnapshot> snapshot() async => reply?.future ?? value;
   @override
-  Future<bool> check() async {
+  Future<bool> check(UpdateCheckOrigin origin) async {
     checks++;
     value = const UpdateSnapshot(
       currentVersion: '0.1.0',
       state: UpdateState.checking,
-      enabled: false,
+      mode: UpdateMode.manual,
     );
     return true;
   }
 
   @override
-  Future<bool> download(String version) async {
+  Future<bool> download(String version, String offerId) async {
     downloads++;
     confirmedVersion = version;
+    confirmedId = offerId;
     value = const UpdateSnapshot(
       currentVersion: '0.1.0',
       state: UpdateState.downloading,
-      enabled: false,
+      mode: UpdateMode.manual,
       offer: _offer,
     );
     return true;
@@ -63,25 +67,35 @@ final class _Port implements UpdatePort {
     value = const UpdateSnapshot(
       currentVersion: '0.1.0',
       state: UpdateState.failed,
-      enabled: false,
+      mode: UpdateMode.manual,
       code: 'CANCELLED',
     );
   }
 
   @override
-  Future<void> defer() async {
+  Future<UpdateSnapshot> defer() async {
     deferrals++;
     value = UpdateSnapshot(
       currentVersion: '0.1.0',
-      enabled: false,
+      mode: UpdateMode.manual,
       preparedVersion: value.preparedVersion,
       preparedCode: value.preparedCode,
+      preparedId: value.preparedId,
+      preparedAuthority: value.preparedAuthority,
     );
+    return value;
   }
 
   @override
-  Future<void> setEnabled(bool enabled) async {
-    value = value.withEnabled(enabled);
+  Future<UpdateSnapshot> setMode(UpdateMode mode) async {
+    value = value.withMode(mode);
+    return value;
+  }
+
+  @override
+  Future<UpdateSnapshot> retrySchedule() async {
+    scheduleRetries++;
+    return value;
   }
 }
 
@@ -117,7 +131,7 @@ void main() {
       port.value = const UpdateSnapshot(
         currentVersion: '0.1.0',
         state: UpdateState.verifying,
-        enabled: false,
+        mode: UpdateMode.manual,
         offer: _offer,
       );
       final owner = await _mount(tester, port);
@@ -125,7 +139,7 @@ void main() {
       port.value = const UpdateSnapshot(
         currentVersion: '0.1.0',
         state: UpdateState.ready,
-        enabled: false,
+        mode: UpdateMode.manual,
         offer: _offer,
       );
       final reply = Completer<UpdateSnapshot>();
@@ -150,7 +164,7 @@ void main() {
       port.value = const UpdateSnapshot(
         currentVersion: '0.1.0',
         state: UpdateState.available,
-        enabled: false,
+        mode: UpdateMode.manual,
         offer: _offer,
         preparedVersion: '0.1.1',
         preparedCode: 'RELEASE_REVOKED',
@@ -171,7 +185,16 @@ void main() {
   testWidgets('global owned settings retirement closes nested update consent', (
     tester,
   ) async {
-    final port = _Port();
+    final port = _Port()
+      ..value = const UpdateSnapshot(
+        currentVersion: '0.1.0',
+        mode: UpdateMode.manual,
+        state: UpdateState.ready,
+        offer: _offer,
+        preparedVersion: '0.2.0',
+        preparedId: '20000000-0000-4000-8000-000000000001',
+        preparedAuthority: 'manual',
+      );
     final owner = UpdateOwner(
       port: port,
       currentVersion: '0.1.0',
@@ -188,7 +211,10 @@ void main() {
               onPressed: () => unawaited(
                 route.show(
                   context,
-                  child: UpdateView(owner: owner),
+                  child: UpdateView(
+                    owner: owner,
+                    onRestart: (_, _) async => true,
+                  ),
                   onChanged: () {},
                 ),
               ),
@@ -199,13 +225,13 @@ void main() {
       ),
     );
     await _tap(tester, 'Открыть настройки');
-    await _tap(tester, 'Подготовить обновление');
-    expect(find.text('Подготовить обновление 0.2.0?'), findsOneWidget);
+    await _tap(tester, 'Обновить и перезапустить');
+    expect(find.text('Обновить до 0.2.0 и перезапустить?'), findsOneWidget);
     await owner.stopAdmission();
     route.retire();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Подготовить обновление 0.2.0?'), findsNothing);
+    expect(find.text('Обновить до 0.2.0 и перезапустить?'), findsNothing);
     expect(port.downloads, 0);
     await owner.dispose();
   });
@@ -218,8 +244,7 @@ void main() {
         final delayed = Completer<UpdateSnapshot>();
         port.reply = delayed;
         if (download) {
-          await _tap(tester, 'Подготовить обновление');
-          await _tap(tester, 'Скачать и установить при следующем запуске');
+          await _tap(tester, 'Скачать обновление');
         } else {
           await _tap(tester, 'Проверить сейчас');
         }
@@ -235,31 +260,30 @@ void main() {
       }
     },
   );
-  testWidgets('shows signed release data and requires C14 before download', (
-    tester,
-  ) async {
-    final port = _Port();
-    final owner = await _mount(tester, port);
-    expect(find.text('0.1.0'), findsOneWidget);
-    expect(find.text('0.2.0'), findsOneWidget);
-    expect(find.text('123456 байт'), findsOneWidget);
-    expect(find.text('windows-x64'), findsOneWidget);
-    expect(find.text('2023-11-14T22:13:20.000Z · UTC'), findsOneWidget);
-    expect(find.textContaining('ABI 1; формат данных 2.'), findsOneWidget);
-    expect(find.text(_offer.notes), findsOneWidget);
-    expect(port.downloads, 0);
-    await _tap(tester, 'Подготовить обновление');
-    expect(find.text('Подготовить обновление 0.2.0?'), findsOneWidget);
-    expect(find.textContaining('следующем запуске программы'), findsOneWidget);
-    expect(port.downloads, 0);
-    await _tap(tester, 'Отмена');
-    expect(port.downloads, 0);
-    await _tap(tester, 'Подготовить обновление');
-    await _tap(tester, 'Скачать и установить при следующем запуске');
-    expect(port.downloads, 1);
-    expect(port.confirmedVersion, _offer.version);
-    await owner.dispose();
-  });
+  testWidgets(
+    'shows signed release data and downloads its exact offer in one action',
+    (tester) async {
+      final port = _Port();
+      final owner = await _mount(tester, port);
+      expect(find.text('0.1.0'), findsOneWidget);
+      expect(find.text('0.2.0'), findsOneWidget);
+      expect(find.text('120.6 КиБ'), findsOneWidget);
+      expect(find.text('windows-x64'), findsOneWidget);
+      expect(find.text('2023-11-14T22:13:20.000Z · UTC'), findsOneWidget);
+      expect(find.textContaining('ABI 1; формат данных 2.'), findsOneWidget);
+      expect(find.text(_offer.notes), findsOneWidget);
+      expect(port.downloads, 0);
+      expect(
+        find.textContaining('установится при следующем запуске'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Скачать обновление');
+      expect(port.downloads, 1);
+      expect(port.confirmedVersion, _offer.version);
+      expect(port.confirmedId, _offer.id);
+      await owner.dispose();
+    },
+  );
 
   testWidgets(
     'later and manual check do not download or enable automatic checks',
@@ -271,23 +295,21 @@ void main() {
       expect(port.downloads, 0);
       await _tap(tester, 'Проверить сейчас');
       expect(port.checks, 1);
-      expect(owner.snapshot.enabled, isFalse);
+      expect(owner.snapshot.mode, UpdateMode.manual);
       expect(port.downloads, 0);
       await owner.dispose();
     },
   );
 
-  testWidgets('changed offer while dialog is open requires new confirmation', (
-    tester,
-  ) async {
+  testWidgets('downloads the refreshed same-version offer ID', (tester) async {
     final port = _Port();
     final owner = await _mount(tester, port);
-    await _tap(tester, 'Подготовить обновление');
     port.value = const UpdateSnapshot(
       currentVersion: '0.1.0',
       state: UpdateState.available,
-      enabled: false,
+      mode: UpdateMode.manual,
       offer: UpdateOffer(
+        id: '10000000-0000-4000-8000-000000000002',
         version: '0.2.0',
         notes: 'Другой выпуск',
         publishedUtc: 1700000100,
@@ -301,11 +323,63 @@ void main() {
     );
     await owner.refresh();
     await tester.pump();
-    await _tap(tester, 'Скачать и установить при следующем запуске');
-    expect(port.downloads, 0);
-    expect(find.text('654321 байт'), findsOneWidget);
+    expect(find.text('639.0 КиБ'), findsOneWidget);
+    await _tap(tester, 'Скачать обновление');
+    expect(port.downloads, 1);
+    expect(port.confirmedId, '10000000-0000-4000-8000-000000000002');
     await owner.dispose();
   });
+
+  testWidgets(
+    'revoked automatic readiness yields one explicit download for the same release',
+    (tester) async {
+      final port = _Port()
+        ..value = const UpdateSnapshot(
+          currentVersion: '0.1.0',
+          mode: UpdateMode.automatic,
+          state: UpdateState.ready,
+          policyGeneration: 1,
+          preparedVersion: '0.2.0',
+          preparedId: '10000000-0000-4000-8000-000000000003',
+          preparedAuthority: 'automatic',
+        );
+      final owner = await _mount(tester, port);
+      expect(
+        find.text('Выпуск готов к автоматическому применению.'),
+        findsOneWidget,
+      );
+      port.value = const UpdateSnapshot(
+        currentVersion: '0.1.0',
+        mode: UpdateMode.manual,
+        policyGeneration: 1,
+      );
+      await owner.refresh();
+      await tester.pump();
+      expect(
+        find.text('Выпуск готов к автоматическому применению.'),
+        findsNothing,
+      );
+      expect(find.text('Скачать обновление'), findsNothing);
+      port.value = const UpdateSnapshot(
+        currentVersion: '0.1.0',
+        mode: UpdateMode.manual,
+        state: UpdateState.available,
+        policyGeneration: 1,
+        offer: _offer,
+      );
+      await owner.refresh();
+      await tester.pump();
+      expect(
+        find.textContaining('выпуск установится при следующем запуске'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Скачать обновление');
+      expect(port.downloads, 1);
+      expect(port.confirmedVersion, '0.2.0');
+      expect(port.confirmedId, _offer.id);
+      await owner.dispose();
+    },
+  );
 
   testWidgets('unknown download length stays distinct from signed setup size', (
     tester,
@@ -314,12 +388,12 @@ void main() {
     port.value = const UpdateSnapshot(
       currentVersion: '0.1.0',
       state: UpdateState.downloading,
-      enabled: false,
+      mode: UpdateMode.manual,
       offer: _offer,
       bytes: 4096,
     );
     final owner = await _mount(tester, port);
-    expect(find.text('123456 байт'), findsOneWidget);
+    expect(find.text('120.6 КиБ'), findsOneWidget);
     expect(
       find.text('4096 байт · общий объём загрузки не сообщён'),
       findsOneWidget,
@@ -336,7 +410,7 @@ void main() {
     port.value = const UpdateSnapshot(
       currentVersion: '0.1.0',
       state: UpdateState.ready,
-      enabled: false,
+      mode: UpdateMode.manual,
       offer: _offer,
     );
     final owner = await _mount(tester, port);
@@ -351,13 +425,85 @@ void main() {
   });
 
   testWidgets(
+    'selects automatic mode and retries unavailable Windows scheduling',
+    (tester) async {
+      final port = _Port();
+      final owner = await _mount(tester, port);
+      final selector = find.byType(DropdownButton<UpdateMode>);
+      await tester.ensureVisible(selector);
+      await tester.tap(selector);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Автоматически').last);
+      await tester.pumpAndSettle();
+      expect(owner.snapshot.mode, UpdateMode.automatic);
+      expect(port.downloads, 0);
+      port.value = const UpdateSnapshot(
+        currentVersion: '0.1.0',
+        mode: UpdateMode.automatic,
+        policyGeneration: 1,
+        schedulerCode: 'SCHEDULER_UNAVAILABLE',
+        lastOutcome: UpdateOutcome('installed', '0.1.0', null, 100000),
+      );
+      await owner.refresh();
+      await tester.pump();
+      expect(find.text('Фоновое расписание недоступно'), findsOneWidget);
+      expect(find.text('Обновление установлено'), findsOneWidget);
+      await _tap(tester, 'Повторить настройку расписания');
+      expect(port.scheduleRetries, 1);
+      port.value = const UpdateSnapshot(
+        currentVersion: '0.1.0',
+        mode: UpdateMode.manual,
+        policyGeneration: 1,
+        schedulerCode: 'SCHEDULER_UNAVAILABLE',
+      );
+      await owner.refresh();
+      await tester.pump();
+      expect(
+        find.text('Не удалось удалить задачу автообновления'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Повторить удаление задачи');
+      expect(port.scheduleRetries, 2);
+      expect(owner.snapshot.mode, UpdateMode.manual);
+      await owner.dispose();
+    },
+  );
+
+  testWidgets('legacy fallback explains why download is unavailable', (
+    tester,
+  ) async {
+    final port = _Port()
+      ..value = const UpdateSnapshot(
+        currentVersion: '0.1.0',
+        mode: UpdateMode.automatic,
+        state: UpdateState.available,
+        offer: _offer,
+        code: 'LEGACY_HELPER_UNSUPPORTED',
+      );
+    final owner = await _mount(tester, port);
+    expect(
+      find.textContaining('не поддерживает проверку при отзыве'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<DeckButton>(
+            find.widgetWithText(DeckButton, 'Скачать обновление'),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(port.downloads, 0);
+    await owner.dispose();
+  });
+  testWidgets(
     'failure and unconfigured source are distinguishable from current',
     (tester) async {
       final port = _Port();
       port.value = const UpdateSnapshot(
         currentVersion: '0.1.0',
         state: UpdateState.failed,
-        enabled: false,
+        mode: UpdateMode.manual,
         code: 'UPDATE_NOT_CONFIGURED',
       );
       final owner = await _mount(tester, port);
@@ -369,7 +515,7 @@ void main() {
       port.value = const UpdateSnapshot(
         currentVersion: '0.1.0',
         state: UpdateState.failed,
-        enabled: false,
+        mode: UpdateMode.manual,
         code: 'NETWORK_UNAVAILABLE',
       );
       await owner.refresh();

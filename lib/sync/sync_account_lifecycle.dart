@@ -59,6 +59,11 @@ final class SyncDetachedPreview {
   final String? origin, accountId, vaultId;
 }
 
+/// The service returned 204, but the local keep/detach transaction failed.
+final class AccountDeletedCleanupPending implements Exception {
+  const AccountDeletedCleanupPending();
+}
+
 /// Root-owned native logout/rebind/clear coordinator. Register this capability
 /// before runtime shutdown; a failed final clear retains a durable auth stop.
 final class SyncAccountLifecycle implements RuntimeCapability {
@@ -71,6 +76,16 @@ final class SyncAccountLifecycle implements RuntimeCapability {
   DomainRepository get domain => repository.domain;
   Future<SyncDisconnectResult>? _pending;
   Future<bool>? _auxiliary;
+  SyncIdentity? _confirmedDeletion;
+
+  bool get cloudDeletionConfirmed => domain.read((r) {
+    final state = r.syncState;
+    return state.enabled &&
+        (state.errorCode == syncErasureConfirmed ||
+            (_confirmedDeletion != null &&
+                state.serviceOrigin == _confirmedDeletion!.serviceOrigin &&
+                state.accountId == _confirmedDeletion!.accountId));
+  });
   bool get busy => _pending != null || _auxiliary != null;
   SyncCancellation? _cancel;
   SyncTransport? _remote;
@@ -79,7 +94,11 @@ final class SyncAccountLifecycle implements RuntimeCapability {
   String get id => 'sync-account-lifecycle';
 
   void _alive() {
-    if (_stopped || _disposed || owner._disposed || owner._paused)
+    if (_stopped ||
+        _disposed ||
+        owner._disposed ||
+        owner._paused ||
+        owner.updateActivity?.pendingAdmission != null)
       throw const SyncTransportCancelled();
   }
 
@@ -153,7 +172,7 @@ final class SyncAccountLifecycle implements RuntimeCapability {
           if (profiles.length > 1000 || r.softwareCardCount() > 10000)
             throw _disconnectStorage;
           // Reserve both barrier and detach generations before any irreversible stop.
-          final needsBarrier = state.errorCode != syncDisconnectPending;
+          final needsBarrier = !syncIsDisconnectMarker(state.errorCode);
           if (state.identityGeneration >
               syncMaxInteger - (needsBarrier ? 2 : 1))
             throw const OperationFailure(FailureCode.resourceExhausted);
@@ -178,27 +197,97 @@ final class SyncAccountLifecycle implements RuntimeCapability {
     );
   }
 
+  Future<void> eraseAccount(
+    SyncServiceOrigin origin,
+    AccountDeletionProof proof, {
+    SyncDisconnectPreview? preview,
+    bool discardPreviousDetached = false,
+    required SyncCancellation cancel,
+  }) async {
+    _alive();
+    if (cancel.cancelled) throw const SyncTransportCancelled();
+    if (preview != null) {
+      domain.read((r) {
+        final steps = r.syncState.errorCode == syncErasurePending ? 1 : 2;
+        if (r.syncState.identityGeneration > syncMaxInteger - steps) {
+          throw const OperationFailure(FailureCode.resourceExhausted);
+        }
+      });
+      if (cloudDeletionConfirmed) throw _disconnectConflict;
+      if (preview.identity.serviceOrigin != origin.value ||
+          preview.identity.accountId != proof.accountId) {
+        throw _disconnectConflict;
+      }
+      await _beginDisconnect(
+        preview,
+        SyncLocalDataChoice.keep,
+        discardPreviousDetached,
+        false,
+        proof,
+        cancel,
+      );
+      return;
+    }
+    await _aux(() async {
+      final state = domain.read((r) => r.syncState);
+      if (state.enabled || state.accountId != null || owner.hasPendingLogin)
+        throw _disconnectConflict;
+      final transport = owner._makeTransport(origin);
+      final unlink = cancel.listen(_cancel!.cancel);
+      try {
+        await transport.deleteAccount(proof, cancel: _cancel);
+        return true;
+      } finally {
+        unlink();
+        transport.dispose();
+      }
+    });
+  }
+
   Future<SyncDisconnectResult> disconnect(
     SyncDisconnectPreview preview, {
     SyncLocalDataChoice choice = SyncLocalDataChoice.keep,
     bool discardPreviousDetached = false,
     bool revokeSelf = false,
-  }) {
+  }) => _beginDisconnect(
+    preview,
+    choice,
+    discardPreviousDetached,
+    revokeSelf,
+    null,
+    null,
+  );
+
+  Future<SyncDisconnectResult> _beginDisconnect(
+    SyncDisconnectPreview preview,
+    SyncLocalDataChoice choice,
+    bool discardPreviousDetached,
+    bool revokeSelf,
+    AccountDeletionProof? proof,
+    SyncCancellation? requestCancel,
+  ) {
     if (busy)
       return Future.error(
         const OperationFailure(FailureCode.resourceExhausted, retryable: true),
       );
     if (preview._used || !identical(preview._owner, this))
       return Future.error(_disconnectConflict);
+    if (owner.updateActivity?.pendingAdmission != null) {
+      return Future.error(const SyncTransportCancelled());
+    }
     preview._used = true;
+    final release = owner.updateActivity?.begin(UpdateBlocker.data);
     final result = _disconnect(
       preview,
       choice,
       discardPreviousDetached,
       revokeSelf,
+      proof,
+      requestCancel,
     );
     _pending = result;
     void done() {
+      release?.call();
       if (identical(_pending, result)) {
         _pending = null;
         _cancel = null;
@@ -214,6 +303,8 @@ final class SyncAccountLifecycle implements RuntimeCapability {
     SyncLocalDataChoice choice,
     bool discardPrevious,
     bool revokeSelf,
+    AccountDeletionProof? proof,
+    SyncCancellation? requestCancel,
   ) async {
     ProfileMutationBatch? batch;
     void Function()? unlink;
@@ -221,6 +312,7 @@ final class SyncAccountLifecycle implements RuntimeCapability {
     int? committedGeneration;
     var epoch = owner._epoch;
     var stoppedAuth = false;
+    var cloudDeleted = false;
     final clear = choice == SyncLocalDataChoice.clear;
     try {
       await gate.prepare(
@@ -243,6 +335,8 @@ final class SyncAccountLifecycle implements RuntimeCapability {
         }),
       );
       _source(preview);
+      if (requestCancel?.cancelled == true)
+        throw const SyncTransportCancelled();
       final access = owner._access;
       owner._disconnectLocked = true;
       owner._stop();
@@ -260,6 +354,7 @@ final class SyncAccountLifecycle implements RuntimeCapability {
         _source(preview, fence: fence);
         if (epoch != owner._epoch ||
             cancel.cancelled ||
+            (!cloudDeleted && requestCancel?.cancelled == true) ||
             !owner._disconnectLocked)
           throw const SyncTransportCancelled();
       }
@@ -274,10 +369,12 @@ final class SyncAccountLifecycle implements RuntimeCapability {
       }
 
       guard();
-      if (domain.read((r) => r.syncState.errorCode) != syncDisconnectPending) {
+      final marker = domain.read((r) => r.syncState.errorCode);
+      if (!syncIsDisconnectMarker(marker) ||
+          (proof != null && marker != syncErasurePending)) {
         fence = await repository.blockAuthorization(
           fence,
-          syncDisconnectPending,
+          proof == null ? syncDisconnectPending : syncErasurePending,
           isCurrent: current,
         );
       }
@@ -285,6 +382,21 @@ final class SyncAccountLifecycle implements RuntimeCapability {
       owner._fence = fence;
       if (owner._cycle != null) {
         await owner._cycle!.drain();
+        guard();
+      }
+      if (proof != null) {
+        final transport = _remote = owner._makeTransport(
+          SyncServiceOrigin(preview.identity.serviceOrigin),
+        );
+        final unlinkUi = requestCancel!.listen(cancel.cancel);
+        try {
+          await transport.deleteAccount(proof, cancel: cancel);
+          cloudDeleted = true;
+          _confirmedDeletion = preview.identity;
+          await repository.recordErasureConfirmed(fence);
+        } finally {
+          unlinkUi();
+        }
         guard();
       }
       final before = domain.read((r) => r.profiles());
@@ -309,7 +421,7 @@ final class SyncAccountLifecycle implements RuntimeCapability {
               (r) => context.linearize(() {
                 guard();
                 readyBatch?.check(context);
-                if (r.syncState.errorCode != syncDisconnectPending ||
+                if (!syncIsDisconnectMarker(r.syncState.errorCode) ||
                     r.syncSecrets.protectedAccess != null ||
                     r.syncSecrets.protectedRefresh != null ||
                     r.syncSecrets.protectedVaultRootKey != null)
@@ -353,12 +465,9 @@ final class SyncAccountLifecycle implements RuntimeCapability {
             }),
       );
       final reclaimed = await _reclaim(epoch, committedGeneration!);
-      final confirmed = await _notify(
-        access,
-        preview.identity,
-        revokeSelf,
-        cancel,
-      );
+      final confirmed =
+          cloudDeleted ||
+          await _notify(access, preview.identity, revokeSelf, cancel);
       _finishMemory(committedGeneration!);
       return SyncDisconnectResult(
         remoteConfirmed: confirmed,
@@ -372,6 +481,18 @@ final class SyncAccountLifecycle implements RuntimeCapability {
           cacheReclaimed: false,
         );
       }
+      if (stoppedAuth &&
+          requestCancel?.cancelled == true &&
+          !cloudDeleted &&
+          !domain.read((r) => syncIsDisconnectMarker(r.syncState.errorCode)) &&
+          owner._epoch == epoch &&
+          !owner._disposed &&
+          !owner._paused) {
+        owner._disconnectLocked = false;
+        owner._loaded = false;
+        await owner.restoreSession();
+        throw const SyncTransportCancelled();
+      }
       if (stoppedAuth) {
         owner._disconnectLocked = true;
         if (!owner._disposed && !owner._paused)
@@ -380,6 +501,8 @@ final class SyncAccountLifecycle implements RuntimeCapability {
             error: syncDisconnectPending,
           );
       }
+      if (cloudDeleted) throw const AccountDeletedCleanupPending();
+      if (error is SyncRemoteFailure) rethrow;
       if (error is OperationFailure ||
           error is WorkCancelled ||
           error is SyncTransportCancelled)
@@ -483,10 +606,12 @@ final class SyncAccountLifecycle implements RuntimeCapability {
         const OperationFailure(FailureCode.resourceExhausted, retryable: true),
       );
     _alive();
+    final release = owner.updateActivity?.begin(UpdateBlocker.data);
     final cancel = _cancel = SyncCancellation();
     final unlink = owner._cancel.listen(cancel.cancel);
     final future = _auxiliary = action();
     void done() {
+      release?.call();
       unlink();
       if (identical(_auxiliary, future)) {
         _auxiliary = null;
@@ -625,8 +750,9 @@ extension SyncAccountSessionActions on SyncOwner {
     await restoreSession();
     _local(entryEpoch);
     if (_disconnectLocked ||
-        repository.domain.read((r) => r.syncState.errorCode) ==
-            syncDisconnectPending)
+        syncIsDisconnectMarker(
+          repository.domain.read((r) => r.syncState.errorCode),
+        ))
       throw _disconnectConflict;
     final fence = _fence;
     if (fence == null) throw const OperationFailure(FailureCode.authRequired);

@@ -44,6 +44,50 @@ void main() {
       expect(engine.screen.map((r) => r.text).join(), contains('X'));
     }
   });
+  test(
+    'systemd SGR subparameters retain indexed and RGB colors across packets',
+    () {
+      final engine = ConsoleTerminalEngine();
+      final expected = ConsoleTerminalEngine();
+      for (final byte in utf8.encode(
+        '\x1b[0;38:5:245mA\x1b[48:2::12:34:56mB\x1b[0mC',
+      )) {
+        engine.feed(Uint8List.fromList([byte]));
+      }
+      expected.feed(
+        Uint8List.fromList(
+          utf8.encode('\x1b[0;38;5;245mA\x1b[48;2;12;34;56mB\x1b[0mC'),
+        ),
+      );
+      expect(engine.screen.first.text, startsWith('ABC'));
+      final line = engine.terminal.buffer.lines[0];
+      final reference = expected.terminal.buffer.lines[0];
+      for (var i = 0; i < 3; i++) {
+        expect(line.getForeground(i), reference.getForeground(i));
+        expect(line.getBackground(i), reference.getBackground(i));
+      }
+    },
+  );
+
+  test('leading CSI separators count towards the parameter limit', () {
+    for (final separator in [':', ';']) {
+      final engine = ConsoleTerminalEngine();
+      engine.feed(
+        Uint8List.fromList(utf8.encode('\x1b[' + separator * 31 + 'mready')),
+      );
+      expect(engine.screen.first.text, startsWith('ready'));
+      expect(
+        () => engine.feed(
+          Uint8List.fromList(utf8.encode('\x1b[' + separator * 32 + 'm')),
+        ),
+        throwsA(isA<TerminalLimitException>()),
+      );
+    }
+    final engine = ConsoleTerminalEngine();
+    engine.feed(Uint8List.fromList(utf8.encode('ready\x1b[:2J')));
+    expect(engine.screen.first.text, startsWith('ready'));
+  });
+
   test('fragmented UTF8 and VT preserve text and alternate screen', () {
     final engine = ConsoleTerminalEngine();
     for (final byte in utf8.encode('Привет\r\n\x1b[31mred\x1b[0m')) {

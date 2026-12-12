@@ -8,6 +8,7 @@ struct UpdateRuntime {
   std::unique_ptr<sd::updates::CatalogSource> source;
   std::unique_ptr<sd::updates::ArtifactTransport> artifacts;
   std::unique_ptr<sd::updates::PendingPersistence> pending;
+  std::unique_ptr<sd::updates::OutcomeStore> outcomes;
   std::unique_ptr<sd::updates::UpdateService> service;
 };
 sd::updates::Version UpdateBuildVersion();

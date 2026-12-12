@@ -31,6 +31,8 @@ def audit(apk, aapt, version, code):
         if {n.split('/')[1] for n in native} != {'arm64-v8a', 'x86_64'}:
             raise ValueError('APK ABI mismatch')
         for abi in ('arm64-v8a', 'x86_64'):
+            if f'lib/{abi}/libserverdeck_crypto.so' not in native:
+                raise ValueError('Packaged PQ crypto library missing: ' + abi)
             if f'lib/{abi}/libisar.so' not in native:
                 raise ValueError('Packaged Isar missing')
         for name in native:

@@ -11,6 +11,7 @@ import '../storage/domain_repository.dart';
 import 'sync_json.dart';
 import 'sync_publication.dart';
 import '../runtime/platform_ports.dart';
+import '../runtime/update_activity.dart';
 import '../storage/records.dart';
 import 'sync_models.dart';
 import 'sync_apply.dart';
@@ -101,6 +102,7 @@ final class SyncOwner implements SyncCycleAccess {
     int Function()? monotonicMicros,
     ScheduleOwnedDeadline? authPollSchedule,
     Uint8List Function(int)? recoveryRandomBytes,
+    this.updateActivity,
   }) : box = SyncSecretBox(secrets),
        _transportFactory = transport,
        _authPollSchedule = authPollSchedule ?? _scheduleAuthTimer {
@@ -126,6 +128,7 @@ final class SyncOwner implements SyncCycleAccess {
     );
   }
   SyncAccountLifecycle? _lifecycle;
+  final UpdateActivity? updateActivity;
   bool _disconnectLocked = false;
   SyncAccountLifecycle? get lifecycle => _lifecycle;
   SyncAccountLifecycle configureLifecycle({
@@ -170,6 +173,7 @@ final class SyncOwner implements SyncCycleAccess {
       utcNow: utcNow,
       schedule: schedule,
       monotonicMicros: monotonicMicros,
+      updateActivity: updateActivity,
     );
     void changed() {
       if (_disposed || _paused || vault.view.phase != SyncVaultPhase.ready) {
@@ -428,7 +432,9 @@ final class SyncOwner implements SyncCycleAccess {
     syncLoginRequired || syncRefreshInFlight => SyncAuthPhase.loginRequired,
     syncDeviceRevoked => SyncAuthPhase.revoked,
     syncVaultReset => SyncAuthPhase.vaultReset,
-    syncDisconnectPending => SyncAuthPhase.disconnectRequired,
+    syncDisconnectPending ||
+    syncErasurePending ||
+    syncErasureConfirmed => SyncAuthPhase.disconnectRequired,
     _ => null,
   };
 
@@ -443,8 +449,9 @@ final class SyncOwner implements SyncCycleAccess {
     await restoreSession();
     _local(entryEpoch);
     if (_disconnectLocked ||
-        repository.domain.read((r) => r.syncState.errorCode) ==
-            syncDisconnectPending)
+        syncIsDisconnectMarker(
+          repository.domain.read((r) => r.syncState.errorCode),
+        ))
       throw const OperationFailure(FailureCode.conflict);
     final previous = repository.domain.read((r) => r.syncState.enabled)
         ? repository.capture()
@@ -841,6 +848,21 @@ final class SyncOwner implements SyncCycleAccess {
   Future<T> withAccess<T>(
     Future<T> Function(SyncTransport, SyncBoundSecret, SyncCancellation) action,
   ) async {
+    final pending = updateActivity?.pendingAdmission;
+    if (pending != null && !await pending) {
+      throw const SyncTransportCancelled();
+    }
+    final release = updateActivity?.begin(UpdateBlocker.data);
+    try {
+      return await _withAccess(action);
+    } finally {
+      release?.call();
+    }
+  }
+
+  Future<T> _withAccess<T>(
+    Future<T> Function(SyncTransport, SyncBoundSecret, SyncCancellation) action,
+  ) async {
     final epoch = _epoch;
     var access = await accessToken();
     _local(epoch);
@@ -1041,6 +1063,8 @@ final class SyncOwner implements SyncCycleAccess {
           syncDeviceRevoked,
           syncVaultReset,
           syncDisconnectPending,
+          syncErasurePending,
+          syncErasureConfirmed,
         }.contains(marker) ||
         marker == syncRefreshInFlight && _refreshing == null) {
       throw const OperationFailure(FailureCode.authRequired);

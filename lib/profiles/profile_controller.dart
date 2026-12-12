@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../domain/actor.dart';
 import '../domain/app_operations.dart';
 import '../domain/models.dart';
+import '../runtime/update_activity.dart';
 
 final class ProfileSaveOutcome {
   const ProfileSaveOutcome({
@@ -22,6 +23,7 @@ final class ProfileController extends ChangeNotifier {
     required this.actor,
     required this.newId,
     this.onAction,
+    this.updateActivity,
     Stream<void>? changes,
     Stream<void>? domainChanges,
     bool poll = true,
@@ -38,6 +40,7 @@ final class ProfileController extends ChangeNotifier {
   final UiActor actor;
   final String Function() newId;
   final VoidCallback? onAction;
+  final UpdateActivity? updateActivity;
   List<ProfileView> items = [];
   ProfileDetails? details;
   String? lastSavedProfileId;
@@ -147,12 +150,22 @@ final class ProfileController extends ChangeNotifier {
   }
 
   Future<void> select(String? id) async {
-    selected = id;
-    details = null;
-    _selection++;
-    _notify();
-    await refresh();
-    if (selected == id && details == null && id != null) await refresh();
+    final reservation = updateActivity?.pendingAdmission;
+    if (reservation != null && !await reservation) return;
+    if (_disposed) return;
+    final release = id == null
+        ? null
+        : updateActivity?.begin(UpdateBlocker.data);
+    try {
+      selected = id;
+      details = null;
+      _selection++;
+      _notify();
+      await refresh();
+      if (selected == id && details == null && id != null) await refresh();
+    } finally {
+      release?.call();
+    }
   }
 
   Future<OperationFailure?> _action<T extends PublicValue>(

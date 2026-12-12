@@ -30,12 +30,20 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        externalNativeBuild { cmake { arguments += "-DSERVERDECK_CRYPTO_TESTS=OFF" } }
     }
 
     buildTypes {
         release {
             // Release remains unsigned until an operator supplies external signing.
             // Debug signing must never silently become production signing.
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 

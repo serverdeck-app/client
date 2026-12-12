@@ -205,9 +205,9 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
       final before = owner.repository.domain.read(
         (r) => r.syncState.identityGeneration,
       );
-      final pending =
-          owner.repository.domain.read((r) => r.syncState.errorCode) ==
-          syncDisconnectPending;
+      final pending = syncIsDisconnectMarker(
+        owner.repository.domain.read((r) => r.syncState.errorCode),
+      );
       final result = await owner.lifecycle!.disconnect(
         preview,
         choice: clear ? SyncLocalDataChoice.clear : SyncLocalDataChoice.keep,
@@ -452,116 +452,135 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
             ),
           ],
         ],
-        if (preview != null) ...[
-          Text(switch (_intent) {
-            _LeaveIntent.logout => 'Подтвердите выход',
-            _LeaveIntent.switchAccount => 'Подготовка смены аккаунта',
-            _LeaveIntent.revoke => 'Отзыв этого устройства',
-            _LeaveIntent.reset => 'Подключение после сброса',
-            _LeaveIntent.rebind => 'Смена сервиса синхронизации',
-          }),
-          Text(
-            'Серверов: ${preview.profileCount}; карточек ПО: ${preview.cardCount}',
-          ),
-          Text(
-            'Ожидающих изменений: ${preview.pendingChanges}; активных копий: ${preview.activeRoots}; старых копий: ${preview.detachedRoots}',
-          ),
-          if (preview.nextOrigin != null) ...[
-            DeckKeyValue(
-              label: 'Прежний сервис',
-              value: preview.identity.serviceOrigin,
-            ),
-            DeckKeyValue(
-              label: 'Новый сервис',
-              value: preview.nextOrigin!.value,
-            ),
-            const Text(
-              'Старые токены и ключ синхронизации не попадут в новый сервис. Для него нужны новый вход, разблокировка и отдельное согласие на импорт.',
-            ),
-          ],
-          const Text(
-            'Синхронизация остановится, локальные токены и ключ синхронизации будут удалены. По умолчанию SSH-данные и подключения сохраняются.',
-          ),
-          if (_intent == _LeaveIntent.switchAccount ||
-              _intent == _LeaveIntent.reset ||
-              _intent == _LeaveIntent.rebind)
-            const Text(
-              'Сохранённая копия остаётся локально. В новом аккаунте потребуется отдельный план и согласие на импорт. После сброса нужен новый ключ; старые зашифрованные копии не переносятся.',
-            ),
-          CheckboxListTile(
-            key: const ValueKey('sync-clear-local'),
-            value: _clear,
-            onChanged: ready
-                ? (value) => setState(() {
-                    _clear = value ?? false;
-                    _consent = false;
-                  })
-                : null,
-            title: const Text(
-              'Удалить локальные SSH-серверы, credentials, карточки ПО и связанные локальные данные',
-            ),
-          ),
-          if (_clear)
-            const DeckNotice(
-              message: 'Локальные SSH-подключения будут закрыты; профили, пароли, приватные ключи, карточки и их история удалятся с этого устройства. Данные сервиса и других устройств не удаляются.',
-              tone: DeckTone.warning,
-            ),
-          if (preview.requiresPreviousResolution && !_clear)
-            CheckboxListTile(
-              key: const ValueKey('sync-discard-previous'),
-              value: _discard,
-              onChanged: ready
-                  ? (value) => setState(() {
-                      _discard = value ?? false;
-                      _consent = false;
-                    })
-                  : null,
-              title: const Text(
-                'Удалить ранее отсоединённую ожидающую копию, чтобы сохранить текущую',
-              ),
-            ),
-          const Text(
-            'Ожидающие копии сохраняются отсоединёнными при выборе сохранения. Без старого кода их нельзя расшифровать; текущие локальные SSH-данные доступны независимо от них.',
-          ),
-          CheckboxListTile(
-            key: const ValueKey('sync-disconnect-consent'),
-            value: _consent,
-            onChanged: ready
-                ? (value) => setState(() => _consent = value ?? false)
-                : null,
-            title: const Text(
-              'Подтверждаю показанный состав и последствия выбранного действия',
-            ),
-          ),
-          DeckActions(
+        if (preview != null)
+          DeckPlanSummary.content(
             children: [
-              DeckButton(
-                key: const ValueKey('sync-disconnect-confirm'),
-                kind: DeckButtonKind.primary,
-                onPressed:
-                    ready &&
-                        _consent &&
-                        (_clear ||
-                            !preview.requiresPreviousResolution ||
-                            _discard)
-                    ? _confirm
-                    : null,
-                pending: _busy,
-                child: const Text('Подтвердить действие'),
+              Text(switch (_intent) {
+                _LeaveIntent.logout => 'Подтвердите выход',
+                _LeaveIntent.switchAccount => 'Подготовка смены аккаунта',
+                _LeaveIntent.revoke => 'Отзыв этого устройства',
+                _LeaveIntent.reset => 'Подключение после сброса',
+                _LeaveIntent.rebind => 'Смена сервиса синхронизации',
+              }),
+              Text(
+                'Серверов: ${preview.profileCount}; карточек ПО: ${preview.cardCount}',
               ),
-              DeckButton(
-                key: const ValueKey('sync-disconnect-cancel'),
-                onPressed: ready
-                    ? () => setState(() {
-                        _preview = null;
+              Text(
+                'Ожидающих изменений: ${preview.pendingChanges}; активных копий: ${preview.activeRoots}; старых копий: ${preview.detachedRoots}',
+              ),
+              if (preview.nextOrigin != null) ...[
+                DeckKeyValue(
+                  label: 'Прежний сервис',
+                  value: preview.identity.serviceOrigin,
+                ),
+                DeckKeyValue(
+                  label: 'Новый сервис',
+                  value: preview.nextOrigin!.value,
+                ),
+                const Text(
+                  'Старые токены и ключ синхронизации не попадут в новый сервис. Для него нужны новый вход, разблокировка и отдельное согласие на импорт.',
+                ),
+              ],
+              const Text(
+                'Синхронизация остановится, локальные токены и ключ синхронизации будут удалены. По умолчанию SSH-данные и подключения сохраняются.',
+              ),
+              Text(switch (_intent) {
+                _LeaveIntent.logout => 'Выход завершит синхронизацию на этом устройстве. Остальные устройства продолжат синхронизацию.',
+                _LeaveIntent.switchAccount => 'На этом устройстве завершится синхронизация со старым аккаунтом. Остальные устройства этого аккаунта продолжат работу.',
+                _LeaveIntent.revoke => 'Синхронизация на этом устройстве остановится. Отзыв доступа вступит в силу после подтверждения сервиса. Разрешения остальных устройств сохранятся.',
+                _LeaveIntent.reset => 'Привязка этого устройства к прежнему хранилищу завершится. Эта операция не изменит привязки остальных устройств.',
+                _LeaveIntent.rebind => 'Только это устройство покинет прежний сервис. Остальные устройства продолжат использовать свои настройки.',
+              }),
+              if (!_clear &&
+                  (_intent == _LeaveIntent.switchAccount ||
+                      _intent == _LeaveIntent.reset ||
+                      _intent == _LeaveIntent.rebind))
+                const Text(
+                  'Сохранённая копия остаётся локально. В новом аккаунте потребуется отдельный план и согласие на импорт. После сброса нужен новый ключ; старые зашифрованные копии не переносятся.',
+                ),
+              CheckboxListTile(
+                key: const ValueKey('sync-clear-local'),
+                value: _clear,
+                onChanged: ready
+                    ? (value) => setState(() {
+                        _clear = value ?? false;
                         _consent = false;
                       })
                     : null,
-                child: const Text('Отмена'),
+                title: const Text(
+                  'Удалить локальные SSH-серверы, credentials, карточки ПО и связанные локальные данные',
+                ),
+              ),
+              if (_clear)
+                const DeckNotice(
+                  message: 'Локальные SSH-подключения будут закрыты; профили, пароли, приватные ключи, карточки и их история удалятся с этого устройства. Данные сервиса и других устройств не удаляются.',
+                  tone: DeckTone.warning,
+                ),
+              if (preview.requiresPreviousResolution && !_clear)
+                CheckboxListTile(
+                  key: const ValueKey('sync-discard-previous'),
+                  value: _discard,
+                  onChanged: ready
+                      ? (value) => setState(() {
+                          _discard = value ?? false;
+                          _consent = false;
+                        })
+                      : null,
+                  title: const Text(
+                    'Удалить ранее отсоединённую ожидающую копию, чтобы сохранить текущую',
+                  ),
+                ),
+              const Text(
+                'Ожидающие копии сохраняются отсоединёнными при выборе сохранения. Без старого кода их нельзя расшифровать; текущие локальные SSH-данные доступны независимо от них.',
+              ),
+              CheckboxListTile(
+                key: const ValueKey('sync-disconnect-consent'),
+                value: _consent,
+                onChanged: ready
+                    ? (value) => setState(() => _consent = value ?? false)
+                    : null,
+                title: const Text(
+                  'Подтверждаю показанный состав и последствия выбранного действия',
+                ),
+              ),
+              DeckActions(
+                children: [
+                  DeckButton(
+                    key: const ValueKey('sync-disconnect-confirm'),
+                    kind: DeckButtonKind.primary,
+                    onPressed:
+                        ready &&
+                            _consent &&
+                            (_clear ||
+                                !preview.requiresPreviousResolution ||
+                                _discard)
+                        ? _confirm
+                        : null,
+                    pending: _busy,
+                    child: Text(switch (_intent) {
+                      _LeaveIntent.logout =>
+                        'Подтвердить выход из синхронизации',
+                      _LeaveIntent.switchAccount => 'Выйти для смены аккаунта',
+                      _LeaveIntent.revoke =>
+                        'Подтвердить отзыв этого устройства',
+                      _LeaveIntent.reset => 'Отвязать прежнее хранилище',
+                      _LeaveIntent.rebind => 'Выйти из прежнего сервиса',
+                    }),
+                  ),
+                  DeckButton(
+                    key: const ValueKey('sync-disconnect-cancel'),
+                    onPressed: ready
+                        ? () => setState(() {
+                            _preview = null;
+                            _consent = false;
+                          })
+                        : null,
+                    child: const Text('Отмена'),
+                  ),
+                ],
               ),
             ],
           ),
-        ],
         if (result != null) ...[
           const DeckNotice(
             message: 'Локальный выход завершён. Синхронизация остановлена.',

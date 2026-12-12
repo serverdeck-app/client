@@ -10,6 +10,10 @@
 
 namespace sd::install {
 namespace {
+constexpr wchar_t kManualApply[] = L"--apply-pending";
+constexpr wchar_t kSilentApply[] = L"--apply-pending-auto-silent";
+constexpr wchar_t kTrayApply[] = L"--apply-pending-auto-tray";
+constexpr wchar_t kVisibleApply[] = L"--apply-pending-auto-visible";
 [[noreturn]] void Invalid() { throw updates::Failure("RECOVERY_REQUIRED"); }
 using QueryObject = NTSTATUS(NTAPI*)(HANDLE, OBJECT_INFORMATION_CLASS, PVOID, ULONG, PULONG);
 void Object(HANDLE handle, const wchar_t* type, ACCESS_MASK required, ACCESS_MASK forbidden = 0) {
@@ -46,23 +50,39 @@ std::vector<uint8_t> Token(HANDLE token, TOKEN_INFORMATION_CLASS type) {
   std::vector<uint8_t> bytes(size);
   if (!GetTokenInformation(token, type, bytes.data(), size, &size)) Invalid(); return bytes;
 }
+std::unique_ptr<Handle> SpawnWithHandles(const std::filesystem::path& executable, const std::wstring& text,
+    const HANDLE* handles, size_t count) {
+  SIZE_T size = 0; InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+  if (!size || size > 65536) Invalid();
+  std::vector<uint8_t> storage(size); auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  if (!InitializeProcThreadAttributeList(attributes, 1, 0, &size)) Invalid();
+  struct Attributes { LPPROC_THREAD_ATTRIBUTE_LIST value; ~Attributes() { DeleteProcThreadAttributeList(value); } } cleanup{attributes};
+  if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+      const_cast<HANDLE*>(handles), count * sizeof(HANDLE), nullptr, nullptr)) Invalid();
+  STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attributes;
+  PROCESS_INFORMATION process{}; auto command = text;
+  if (!CreateProcessW(ExtendedPath(executable).c_str(), command.data(), nullptr, nullptr, TRUE,
+      EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr, &startup.StartupInfo, &process))
+    throw updates::Failure("STORAGE_IO");
+  Handle thread(process.hThread); return std::make_unique<Handle>(process.hProcess);
+}
+uintptr_t ParseHandle(const std::wstring& text) {
+  if (text.empty() || text.size() > 20 || text.front() == L'0' ||
+      text.find_first_not_of(L"0123456789") != std::wstring::npos) Invalid();
+  uintptr_t value = 0;
+  for (const auto digit : text) {
+    const auto n = static_cast<uintptr_t>(digit - L'0');
+    if (value > (UINTPTR_MAX - n) / 10) Invalid();
+    value = value * 10 + n;
+  }
+  if (value >= UINTPTR_MAX - 1) Invalid();
+  return value;
+}
 class WindowsHandoffPort final : public HandoffPort {
  public:
   std::unique_ptr<Handle> Spawn(const std::filesystem::path& executable, const std::wstring& text,
       const std::array<HANDLE, 5>& handles) override {
-    SIZE_T size = 0; InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-    if (!size || size > 65536) Invalid();
-    std::vector<uint8_t> storage(size); auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!InitializeProcThreadAttributeList(attributes, 1, 0, &size)) Invalid();
-    struct Attributes { LPPROC_THREAD_ATTRIBUTE_LIST value; ~Attributes() { DeleteProcThreadAttributeList(value); } } cleanup{attributes};
-    if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        const_cast<HANDLE*>(handles.data()), sizeof(handles), nullptr, nullptr)) Invalid();
-    STARTUPINFOEXW startup{}; startup.StartupInfo.cb = sizeof(startup); startup.lpAttributeList = attributes;
-    PROCESS_INFORMATION process{}; auto command = text;
-    if (!CreateProcessW(ExtendedPath(executable).c_str(), command.data(), nullptr, nullptr, TRUE,
-        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr, &startup.StartupInfo, &process))
-      throw updates::Failure("STORAGE_IO");
-    Handle thread(process.hThread); return std::make_unique<Handle>(process.hProcess);
+    return SpawnWithHandles(executable, text, handles.data(), handles.size());
   }
   DWORD WaitReady(HANDLE ready, HANDLE child, DWORD timeout) override {
     const HANDLE objects[]{ready, child}; return WaitForMultipleObjects(2, objects, FALSE, timeout);
@@ -74,15 +94,9 @@ TransferHandles ParseTransfer(const std::vector<std::wstring>& args) {
   std::array<HANDLE, 5> handles{}; std::set<uintptr_t> unique;
   const std::array<std::wstring, 5> names{L"--maintenance-handle", L"--owner-handle", L"--parent-handle", L"--ready-handle", L"--permit-handle"};
   for (size_t i = 0; i < handles.size(); ++i) {
-    const auto& text = args[i * 2 + 1];
-    if (args[i * 2] != names[i] || text.empty() || text.size() > 20 || text.front() == L'0' ||
-        text.find_first_not_of(L"0123456789") != std::wstring::npos) Invalid();
-    uintptr_t value = 0;
-    for (const auto digit : text) {
-      const auto n = static_cast<uintptr_t>(digit - L'0');
-      if (value > (UINTPTR_MAX - n) / 10) Invalid(); value = value * 10 + n;
-    }
-    if (value >= UINTPTR_MAX - 1 || !unique.insert(value).second) Invalid();
+    if (args[i * 2] != names[i]) Invalid();
+    const auto value = ParseHandle(args[i * 2 + 1]);
+    if (!unique.insert(value).second) Invalid();
     handles[i] = reinterpret_cast<HANDLE>(value);
   }
   return {handles[0], handles[1], handles[2], handles[3], handles[4]};
@@ -165,23 +179,41 @@ void AcceptedTransfer::Acknowledge() {
   if (!lease || !parent || !ready || WaitForSingleObject(parent->get(), 0) != WAIT_TIMEOUT || !SetEvent(ready->get())) Invalid();
 }
 void AcceptedTransfer::AwaitParent(std::function<DWORD(HANDLE, DWORD)> wait,
-    std::function<DWORD(HANDLE, HANDLE, DWORD)> permission) {
+    std::function<DWORD(HANDLE, HANDLE, DWORD)> permission, const std::function<void()>& afterPermit,
+    bool automaticClaim, std::function<DWORD(HANDLE, HANDLE, HANDLE)> claimedDecision) {
   if (!parent || !permit) Invalid();
   if (!permission) permission = [](HANDLE approval, HANDLE process, DWORD timeout) {
     const HANDLE handles[]{approval, process}; return WaitForMultipleObjects(2, handles, FALSE, timeout);
   };
-  const auto allowed = permission(permit->get(), parent->get(), 3000);
+  auto allowed = permission(permit->get(), parent->get(), 3000);
+  if (allowed == WAIT_TIMEOUT && automaticClaim) {
+    if (!ready) Invalid();
+    // ACK is auto-reset. If the parent already consumed it, only the parent
+    // can decide. Otherwise this wait consumes it and withdraws our offer.
+    const auto claim = WaitForSingleObject(ready->get(), 0);
+    if (claim == WAIT_OBJECT_0) throw updates::Failure("TIMEOUT");
+    if (claim != WAIT_TIMEOUT) Invalid();
+    if (!claimedDecision) claimedDecision = [](HANDLE approval, HANDLE cancelled, HANDLE process) {
+      const HANDLE handles[]{approval, cancelled, process};
+      return WaitForMultipleObjects(3, handles, FALSE, INFINITE);
+    };
+    allowed = claimedDecision(permit->get(), ready->get(), parent->get());
+    if (allowed == WAIT_OBJECT_0 + 1) throw updates::Failure("CANCELLED");
+  }
   if (allowed == WAIT_TIMEOUT) throw updates::Failure("TIMEOUT"); if (allowed != WAIT_OBJECT_0) Invalid();
+  if (afterPermit) afterPermit();
   if (!wait) wait = [](HANDLE process, DWORD timeout) { return WaitForSingleObject(process, timeout); };
   const auto result = wait(parent->get(), 10000);
   if (result == WAIT_TIMEOUT) throw updates::Failure("TIMEOUT"); if (result != WAIT_OBJECT_0) Invalid();
 }
 std::unique_ptr<HandoffPort> MakeWindowsHandoffPort() { return std::make_unique<WindowsHandoffPort>(); }
 namespace {
-void StartHandoff(Lease& lease, const Paths& paths, const std::filesystem::path& executable, const wchar_t* mode, HandoffPort& port) {
+void StartHandoff(Lease& lease, const Paths& paths, const std::filesystem::path& executable, const wchar_t* mode, HandoffPort& port,
+    const std::function<void()>& beforePermit = {}, bool automaticClaim = false) {
   if (!lease.Owns(paths, true)) Invalid();
   RejectReparse(executable);
-  Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr)), approval(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+  Handle event(CreateEventW(nullptr, automaticClaim ? FALSE : TRUE, FALSE, nullptr));
+  Handle approval(CreateEventW(nullptr, TRUE, FALSE, nullptr));
   if (!event.valid() || !approval.valid()) Invalid();
   auto maintenance = Duplicate(lease.maintenance()), owner = Duplicate(lease.owner());
   auto parent = Duplicate(GetCurrentProcess(), SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0), ready = Duplicate(event.get());
@@ -194,22 +226,82 @@ void StartHandoff(Lease& lease, const Paths& paths, const std::filesystem::path&
   auto child = port.Spawn(executable, command, values); if (!child || !child->valid()) Invalid();
   const auto result = port.WaitReady(event.get(), child->get(), 3000);
   if (result == WAIT_TIMEOUT) throw updates::Failure("TIMEOUT"); if (result != WAIT_OBJECT_0) Invalid();
-  if (WaitForSingleObject(child->get(), 0) != WAIT_TIMEOUT) Invalid();
-  if (!SetEvent(approval.get())) Invalid();
+  try {
+    if (WaitForSingleObject(child->get(), 0) != WAIT_TIMEOUT) throw updates::Failure("HANDOFF_FAILED");
+    if (beforePermit) {
+      beforePermit();
+      if (WaitForSingleObject(child->get(), 0) != WAIT_TIMEOUT) throw updates::Failure("HANDOFF_FAILED");
+    }
+    // A successful permit transfers responsibility for all later outcomes.
+    if (!port.GrantPermit(approval.get())) Invalid();
+  } catch (...) {
+    if (automaticClaim) SetEvent(event.get());
+    throw;
+  }
 }
 }
-void StartPendingHandoff(Lease& lease, const Paths& paths, unsigned slot, HandoffPort& port) {
+std::optional<PendingHandoffMode> ParsePendingHandoffMode(const std::wstring& argument) {
+  if (argument == kManualApply) return PendingHandoffMode::manual;
+  if (argument == kSilentApply) return PendingHandoffMode::automaticSilent;
+  if (argument == kTrayApply) return PendingHandoffMode::automaticTray;
+  if (argument == kVisibleApply) return PendingHandoffMode::automaticVisible;
+  return {};
+}
+void StartPendingHandoff(Lease& lease, const Paths& paths, unsigned slot, HandoffPort& port, PendingHandoffMode mode,
+    const std::function<void()>& beforePermit) {
   if (slot > 1) Invalid();
-  StartHandoff(lease, paths, paths.install / L"pending" / (L"slot" + std::to_wstring(slot)) / L"ServerDeckSetup.exe", L"--apply-pending", port);
+  const wchar_t* argument = nullptr;
+  switch (mode) {
+    case PendingHandoffMode::manual: argument = kManualApply; break;
+    case PendingHandoffMode::automaticSilent: argument = kSilentApply; break;
+    case PendingHandoffMode::automaticTray: argument = kTrayApply; break;
+    case PendingHandoffMode::automaticVisible: argument = kVisibleApply; break;
+  }
+  if (!argument) Invalid();
+  StartHandoff(lease, paths, paths.install / L"pending" / (L"slot" + std::to_wstring(slot)) / L"ServerDeckSetup.exe",
+    argument, port, beforePermit, mode != PendingHandoffMode::manual);
 }
 void StartRemovalHandoff(Lease& lease, const Paths& paths, const std::filesystem::path& image, HandoffPort& port) {
   if (!SamePath(image.parent_path().parent_path(), RemovalCacheRoot(paths)) || image.filename() != L"ServerDeckSetup.exe" ||
       !mcp::CanonicalUuid(Utf8(image.parent_path().filename().wstring()))) Invalid();
   StartHandoff(lease, paths, image, L"--uninstall-helper", port);
 }
-void LaunchCanonical(const Paths& paths) {
+std::unique_ptr<Handle> AdoptGuiResumeEvent(const std::wstring& argument) {
+  const auto raw = reinterpret_cast<HANDLE>(ParseHandle(argument));
+  Object(raw, L"Event", EVENT_MODIFY_STATE, ~static_cast<ACCESS_MASK>(EVENT_MODIFY_STATE));
+  if (!SetHandleInformation(raw, HANDLE_FLAG_INHERIT, 0)) Invalid();
+  return std::make_unique<Handle>(raw);
+}
+void WaitForGuiResume(HANDLE ready, HANDLE child, DWORD timeout) {
+  const HANDLE objects[]{ready, child};
+  if (WaitForMultipleObjects(2, objects, FALSE, timeout) != WAIT_OBJECT_0)
+    throw updates::Failure("GUI_LAUNCH_FAILED");
+}
+void LaunchCanonical(const Paths& paths, GuiLaunch launch, const std::string& expectedAttempt) {
   paths.Validate(); const auto executable = paths.install / L"ServerDeck.exe"; RejectReparse(executable);
-  std::wstring command = L"\"" + executable.wstring() + L"\""; if (command.size() >= 32767) Invalid();
+  std::wstring command = L"\"" + executable.wstring() + L"\"";
+  switch (launch) {
+    case GuiLaunch::ordinary: break;
+    case GuiLaunch::resumeTray: command += L" --resume-update-tray"; break;
+    case GuiLaunch::resumeVisible: command += L" --resume-update-visible"; break;
+  }
+  if (launch != GuiLaunch::ordinary) {
+    try {
+      if (!mcp::CanonicalUuid(expectedAttempt)) Invalid();
+      Handle ready(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+      if (!ready.valid()) Invalid();
+      auto signal = Duplicate(ready.get(), EVENT_MODIFY_STATE, 0);
+      const HANDLE value = signal->get();
+      command += L" --resume-id " + Wide(expectedAttempt) +
+        L" --ready-handle " + std::to_wstring(reinterpret_cast<uintptr_t>(value));
+      if (command.size() >= 32767) Invalid();
+      auto child = SpawnWithHandles(executable, command, &value, 1);
+      signal.reset();
+      WaitForGuiResume(ready.get(), child->get(), 15000);
+    } catch (const std::exception&) { throw updates::Failure("GUI_LAUNCH_FAILED"); }
+    return;
+  }
+  if (command.size() >= 32767) Invalid();
   STARTUPINFOW startup{}; startup.cb = sizeof(startup); PROCESS_INFORMATION process{};
   if (!CreateProcessW(ExtendedPath(executable).c_str(), command.data(), nullptr, nullptr, FALSE,
       CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr, &startup, &process)) throw updates::Failure("STORAGE_IO");

@@ -48,6 +48,59 @@ class _ChartCanvas extends Fake implements Canvas {
 }
 
 void main() {
+  testWidgets('C22 wide overview compares readings and expands one series', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1500, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _charts([
+        _row(3600, cpu: 100),
+        _row(10, cpu: 12.5),
+        _row(5, cpu: null),
+        _row(0, cpu: 32),
+      ]),
+    );
+    final cpu = find.byKey(const ValueKey('resource-plot-cpu'));
+    final memory = find.byKey(const ValueKey('resource-plot-memory'));
+    final disk = find.byKey(const ValueKey('resource-plot-disk'));
+    final size = tester.getSize(cpu);
+    expect(tester.getTopLeft(cpu).dy, tester.getTopLeft(memory).dy);
+    expect(tester.getTopLeft(cpu).dy, tester.getTopLeft(disk).dy);
+    expect(tester.getTopRight(cpu).dx, lessThan(tester.getTopLeft(memory).dx));
+    expect(tester.getTopRight(memory).dx, lessThan(tester.getTopLeft(disk).dx));
+    expect(find.text('Мин. за час  12,5%'), findsOneWidget);
+    expect(find.text('Макс. за час  32%'), findsOneWidget);
+    expect(find.text('Последний замер: 12:00:00 UTC'), findsOneWidget);
+    await tester.tap(cpu);
+    await tester.sendKeyEvent(LogicalKeyboardKey.home);
+    await tester.pump();
+    expect(find.text('Выбранный замер: 11:59:50 UTC'), findsOneWidget);
+    const first =
+        'Выбранный замер: 11:59:50 UTC, CPU 12,5%, RAM 50%, Диск / 75%';
+    const missing =
+        'Выбранный замер: 11:59:55 UTC, CPU Нет данных, RAM 50%, Диск / 75%';
+    expect(find.bySemanticsLabel(first), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.bySemanticsLabel(missing), findsOneWidget);
+    await tester.tap(find.byTooltip('Развернуть график CPU'));
+    await tester.pump();
+    expect(tester.getSize(cpu).width, greaterThan(size.width * 2));
+    expect(memory, findsNothing);
+    expect(find.text('RAM  50%'), findsOneWidget);
+    expect(find.bySemanticsLabel(missing), findsOneWidget);
+    await tester.tap(cpu);
+    await tester.sendKeyEvent(LogicalKeyboardKey.home);
+    await tester.pump();
+    expect(find.bySemanticsLabel(first), findsOneWidget);
+    await tester.tap(find.byTooltip('Показать все графики'));
+    await tester.pump();
+    expect(memory, findsOneWidget);
+    expect(disk, findsOneWidget);
+    expect(find.text('Выбранный замер: 11:59:50 UTC'), findsOneWidget);
+  });
+
   testWidgets(
     'C22 full charts use available width and readable height with fixed hour range',
     (tester) async {

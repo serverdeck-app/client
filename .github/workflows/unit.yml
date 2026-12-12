@@ -8,7 +8,7 @@ permissions:
 jobs:
   unit:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install pinned Flutter SDK
@@ -35,6 +35,32 @@ jobs:
         run: |
           $env:PATH = "$env:SERVERDECK_FLUTTER_ROOT/bin;$env:PATH"
           ./tools/test-unit.ps1
+      - name: Isolated native cryptography units
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SERVERDECK_FLUTTER_ROOT/bin;$env:PATH"
+          python tools/check-crypto-vendor.py
+          if ($LASTEXITCODE) { throw 'Pinned crypto source audit failed' }
+          python tools/check-ssh-vendor.py
+          if ($LASTEXITCODE) { throw 'Pinned SSH source audit failed' }
+          cmake -S native/crypto -B build/crypto -A x64 -DSERVERDECK_CRYPTO_TESTS=ON -DSERVERDECK_SIGNATURE_TESTS=ON
+          if ($LASTEXITCODE) { throw 'Crypto unit configure failed' }
+          cmake --build build/crypto --config Release
+          if ($LASTEXITCODE) { throw 'Crypto unit build failed' }
+          ctest --test-dir build/crypto -C Release -L unit --output-on-failure
+          if ($LASTEXITCODE) { throw 'Crypto unit checks failed' }
+          flutter test test_native/crypto/native_crypto_test.dart
+          if ($LASTEXITCODE) { throw 'Native FFI adapter units failed' }
+          python -m unittest discover -s tools/tests -p test_pq_catalog.py
+          if ($LASTEXITCODE) { throw 'PQ publisher adapter units failed' }
+          flutter build windows --debug
+          if ($LASTEXITCODE) { throw 'Flutter native codec preparation failed' }
+          cmake -S native -B build/native-unit -A x64 -DSERVERDECK_BUILD_TESTS=ON -DSERVERDECK_BUILD_HISTORICAL_INTEGRATION=OFF
+          if ($LASTEXITCODE) { throw 'Native unit configure failed' }
+          cmake --build build/native-unit --config Release
+          if ($LASTEXITCODE) { throw 'Native unit build failed' }
+          ctest --test-dir build/native-unit -C Release -L unit --output-on-failure
+          if ($LASTEXITCODE) { throw 'Native units failed' }
       - name: Shared component checks
         shell: pwsh
         run: |

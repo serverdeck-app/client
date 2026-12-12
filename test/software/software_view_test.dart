@@ -4,6 +4,8 @@ import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/receipt_book.dart';
+import 'package:serverdeck/runtime/update_activity.dart';
+import 'package:serverdeck/runtime/update_activity_scope.dart';
 import 'package:serverdeck/software/software_models.dart';
 import 'package:serverdeck/software/software_owner.dart';
 import 'package:serverdeck/software/software_view.dart';
@@ -124,12 +126,16 @@ void main() {
     VoidCallback? console,
     ValueChanged<String>? logs,
     ProfileView? target,
+    UpdateActivity? updateActivity,
     bool settle = true,
   }) async {
     final projection = target ?? h.profile;
     await tester.pumpWidget(
       MaterialApp(
         theme: BrandTheme.dark,
+        builder: (context, child) => updateActivity == null
+            ? child!
+            : UpdateActivityScope(activity: updateActivity, child: child!),
         home: Scaffold(
           body: SingleChildScrollView(
             child: SoftwareView(
@@ -151,8 +157,14 @@ void main() {
     }
   }
 
-  Future<void> click(WidgetTester tester, String text) async {
-    final target = find.text(text);
+  Future<void> click(
+    WidgetTester tester,
+    String text, {
+    bool dialog = false,
+  }) async {
+    final target = dialog
+        ? find.descendant(of: find.byType(Dialog), matching: find.text(text))
+        : find.text(text);
     await tester.ensureVisible(target.first);
     await tester.tap(target.first);
     for (var i = 0; i < 6; i++) {
@@ -160,6 +172,11 @@ void main() {
       await tester.runAsync(() => featureTurns());
     }
     await tester.pumpAndSettle();
+  }
+
+  Future<void> deleteSelected(WidgetTester tester) async {
+    await click(tester, 'Удалить карточку');
+    await click(tester, 'Удалить карточку', dialog: true);
   }
 
   Future<String> seed(
@@ -197,6 +214,24 @@ void main() {
     open.onPressed!();
     await tester.pumpAndSettle();
   }
+
+  testSoftwareWidgets('delete cannot use consent across a changed SSH target', (
+    tester,
+  ) async {
+    final id = await seed(tester);
+    await show(tester);
+    await toggle(tester, id);
+    await click(tester, 'Удалить карточку');
+    h.repository.state.profiles[profile]!.connectionRevision++;
+    await click(tester, 'Удалить карточку', dialog: true);
+    expect(h.repository.state.softwareCards, contains(id));
+    expect(
+      h.repository.state.softwareEvents.values.where(
+        (event) => event.kind == 'deleted',
+      ),
+      isEmpty,
+    );
+  });
 
   Finder action(String id, String label) => find.descendant(
     of: cardPanel(id),
@@ -279,14 +314,14 @@ void main() {
       expect(button().disabledReason, 'Журналы недоступны');
       h.repository.state.softwareCards[id]!.service = 'redis; rm -rf /';
       await show(tester, logs: units.add);
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(button().onPressed, isNull);
       expect(button().disabledReason, contains('.service'));
       h.repository.state.softwareCards[id]!.service = null;
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(button().disabledReason, 'Служба не указана');
       h.repository.state.profiles[profile]!.endpointId = '1' * 64;
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(button().disabledReason, 'Карточка относится к другому хосту');
       expect(
         find.descendant(
@@ -319,6 +354,7 @@ void main() {
         createdAt: 9007199254740991,
       );
       await show(tester);
+      await click(tester, 'История');
       for (final entry in {
         'created': 'Карточка создана',
         'updated': 'Карточка изменена',
@@ -386,6 +422,7 @@ void main() {
       final literalId = seedEvent(summary: literal);
       final emptyId = seedEvent(summary: ' \r\n\t ');
       await show(tester);
+      await click(tester, 'История');
       expect(eventText(exactId, exactly), findsOneWidget);
       expect(eventText(longId, '${'🙂' * 159}…'), findsOneWidget);
       expect(
@@ -416,6 +453,7 @@ void main() {
         final second = seedEvent(softwareId: id);
         var console = 0;
         await show(tester, console: () => console++);
+        await click(tester, 'История');
         final reads = h.authorizations;
         final revision = h.repository.state.settings.dataRevision;
         final events = h.repository.state.softwareEvents.length;
@@ -444,9 +482,12 @@ void main() {
         await toggleEvent(tester, first);
         await toggleEvent(tester, first);
         await toggleEvent(tester, second);
+        await click(tester, 'К списку ПО');
         await toggle(tester, id);
+        await click(tester, 'История');
         expect(eventText(first, 'Цель'), findsOneWidget);
         expect(eventText(second, 'Цель'), findsOneWidget);
+        await click(tester, 'К списку ПО');
         await tester.enterText(
           find.descendant(
             of: find.byType(DeckSearch),
@@ -455,6 +496,7 @@ void main() {
           'absent',
         );
         await tester.pumpAndSettle();
+        await click(tester, 'История');
         expect(eventText(first, 'Цель'), findsOneWidget);
         expect(h.authorizations, reads);
         expect(h.repository.state.settings.dataRevision, revision);
@@ -471,25 +513,59 @@ void main() {
     (tester) async {
       final first = seedEvent();
       await show(tester);
+      await click(tester, 'История');
       await toggleEvent(tester, first);
       final second = seedEvent();
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(eventText(first, 'Цель'), findsOneWidget);
       expect(eventText(second, 'Цель'), findsNothing);
       h.failure = const OperationFailure(FailureCode.storageUnavailable);
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(eventText(first, 'Цель'), findsOneWidget);
       h.failure = null;
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(eventText(first, 'Цель'), findsOneWidget);
       final removed = h.repository.state.softwareEvents.remove(first)!;
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(event(first), findsNothing);
       h.repository.state.softwareEvents[first] = removed;
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(eventText(first, 'Цель'), findsNothing);
     },
   );
+
+  testSoftwareWidgets('history round trip retains search and selected card', (
+    tester,
+  ) async {
+    final id = await seed(tester);
+    final other = await seed(tester, name: 'Docker');
+    final entry = seedEvent(softwareId: id);
+    await show(tester);
+    expect(event(entry), findsNothing);
+    final search = find.descendant(
+      of: find.byType(DeckSearch),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(search, 'red');
+    await tester.pumpAndSettle();
+    await toggle(tester, id);
+    await click(tester, 'История карточки');
+    expect(event(entry), findsOneWidget);
+    expect(card(id), findsNothing);
+    await toggleEvent(tester, entry);
+    await click(tester, 'К списку ПО');
+    expect(tester.widget<TextField>(search).controller!.text, 'red');
+    expect(cardPanel(id), findsOneWidget);
+    expect(card(other), findsNothing);
+    expect(event(entry), findsNothing);
+    await click(tester, 'История карточки');
+    expect(eventText(entry, 'Цель'), findsOneWidget);
+    await click(tester, 'К списку ПО');
+    h.failure = const OperationFailure(FailureCode.storageUnavailable);
+    await click(tester, 'История карточки');
+    expect(eventText(entry, 'Цель'), findsOneWidget);
+    h.failure = null;
+  });
 
   testSoftwareWidgets('event history filters and profile reset disclosure', (
     tester,
@@ -497,7 +573,9 @@ void main() {
     final cardId = await seed(tester);
     final id = seedEvent(softwareId: cardId);
     await show(tester);
+    await click(tester, 'История');
     await toggleEvent(tester, id);
+    await click(tester, 'К списку ПО');
     await toggle(tester, cardId);
     await click(tester, 'История карточки');
     expect(eventText(id, 'Цель'), findsNothing);
@@ -526,6 +604,7 @@ void main() {
     await show(tester, target: other);
     expect(event(id), findsNothing);
     await show(tester);
+    await click(tester, 'История');
     expect(eventText(id, 'Цель'), findsNothing);
   });
 
@@ -538,13 +617,16 @@ void main() {
       h.repository.state.softwareEvents.clear();
       final ids = [for (var i = 0; i < 26; i++) seedEvent(summary: 'Event $i')];
       await show(tester);
+      await click(tester, 'История');
       await toggleEvent(tester, ids.last);
+      await click(tester, 'К списку ПО');
       tester
           .widgetList<DeckPagination>(find.byType(DeckPagination))
           .first
           .onPageChanged(1);
       await tester.runAsync(() => featureTurns());
       await tester.pumpAndSettle();
+      await click(tester, 'История');
       expect(eventText(ids.last, 'Цель'), findsOneWidget);
       Future<void> pageHistory(int page) async {
         tester
@@ -702,7 +784,7 @@ void main() {
         h.repository.state.softwareCards[id]!.updatedAt,
       );
       h.repository.state.softwareCards[id]!.updatedAt = 9007199254740991;
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(find.text('9007199254740991 ms UTC'), findsOneWidget);
       expect(action(id, 'История карточки'), findsOneWidget);
     },
@@ -817,7 +899,11 @@ void main() {
       ..username = other.username;
     await show(tester);
     await toggle(tester, id);
+    await click(tester, 'Удалить карточку');
+    expect(find.byType(Dialog), findsOneWidget);
     await show(tester, target: other);
+    expect(find.byType(Dialog), findsNothing);
+    expect(h.repository.state.softwareCards, contains(id));
     expect(card(id), findsNothing);
     expect(find.text('Карточек ПО нет'), findsOneWidget);
     await show(tester);
@@ -876,7 +962,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Изменить карточку'), findsNothing);
       await toggle(tester, id);
-      await click(tester, 'Удалить карточку');
+      await deleteSelected(tester);
       expect(card(id), findsNothing);
       expect(action(newId, 'Изменить карточку'), findsNothing);
     },
@@ -899,7 +985,7 @@ void main() {
       );
       expect(find.text('Карточек ПО нет'), findsNothing);
       h.failure = null;
-      await click(tester, 'Обновить ПО');
+      await click(tester, 'Обновить список');
       expect(find.text('Карточек ПО нет'), findsOneWidget);
     },
   );
@@ -1033,6 +1119,8 @@ void main() {
         () => h.repository.write(
           (r) => r.putProfile(
             r.profile(profile)!
+              ..profileRevision = 2
+              ..connectionRevision = 2
               ..endpointId = '1' * 64
               ..normalizedHost = 'changed.invalid',
           ),
@@ -1073,7 +1161,7 @@ void main() {
             .onPressed,
         isNull,
       );
-      await click(tester, 'Удалить карточку');
+      await deleteSelected(tester);
       expect(h.repository.state.softwareCards, isEmpty);
       await tester.pumpWidget(const SizedBox());
     },
@@ -1105,7 +1193,9 @@ void main() {
       expect(find.text('Сообщённый исход'), findsOneWidget);
       expect(find.text('unknown'), findsOneWidget);
       expect(find.text('Пользователь'), findsWidgets);
-      await click(tester, 'Удалить карточку');
+      await click(tester, 'К списку ПО');
+      await deleteSelected(tester);
+      await click(tester, 'История');
       expect(
         eventValue(tester, noteId, 'Сообщение').value,
         'Изменён конфиг Redis',
@@ -1153,9 +1243,39 @@ void main() {
         h.repository.state.softwareCards.values.single.softwareId,
       );
       await click(tester, 'Удалить карточку');
+      expect(find.text('Удалить карточку «Redis»?'), findsOneWidget);
+      expect(find.textContaining('Сервер: Synthetic.'), findsOneWidget);
+      await click(tester, 'Отмена', dialog: true);
+      expect(h.repository.state.softwareCards, isNotEmpty);
+      await deleteSelected(tester);
       expect(h.repository.state.softwareCards, isEmpty);
       expect(h.repository.state.softwareEvents.length, 2);
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testSoftwareWidgets(
+    'inline card, report and analysis drafts block automatic restart',
+    (tester) async {
+      final activity = UpdateActivity();
+      addTearDown(activity.dispose);
+      final id = await seed(tester);
+      await show(tester, updateActivity: activity);
+      expect(activity.blocker, isNull);
+      await click(tester, 'Добавить ПО');
+      expect(activity.blocker, UpdateBlocker.dialog);
+      await click(tester, 'Отмена');
+      expect(activity.blocker, isNull);
+      await toggle(tester, id);
+      await click(tester, 'История карточки');
+      await click(tester, 'Написать сообщение');
+      expect(activity.blocker, UpdateBlocker.dialog);
+      await click(tester, 'Отменить сообщение');
+      expect(activity.blocker, isNull);
+      await click(tester, 'К списку ПО');
+      await click(tester, 'Анализ сервера');
+      expect(activity.blocker, UpdateBlocker.dialog);
+      await tester.pumpWidget(const SizedBox());
+      expect(activity.blocker, isNull);
     },
   );
   testSoftwareWidgets('analysis is copied explicitly and invokes no shell', (

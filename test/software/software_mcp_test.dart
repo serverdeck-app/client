@@ -444,8 +444,8 @@ void main() {
     expect(cursor, isNull);
     expect(seen.length, 30);
   });
-  test('registry version 4 retains the original tools with the documented additions', () {
-    expect(registry['contractVersion'], 4);
+  test('registry version 5 retains the original tools with the documented additions', () {
+    expect(registry['contractVersion'], 5);
     expect(schemas.tools.length, 28);
     final original =
         jsonDecode(jsonEncode(schemas.tools.take(21).toList())) as List;
@@ -460,13 +460,39 @@ void main() {
         'maximum': 9007199254740991,
       });
     }
+    for (final tool in original) {
+      final definitions = tool['outputSchema'][r'$defs'] as Map;
+      final profile = definitions['ProfileView'] as Map?;
+      if (profile != null) {
+        expect((profile['properties'] as Map).remove('allowClassicalSsh'), {
+          'type': 'boolean',
+        });
+        expect(
+          (profile['required'] as List).remove('allowClassicalSsh'),
+          isTrue,
+        );
+      }
+      final connection = definitions['ConnectionView'] as Map?;
+      if (connection != null) {
+        final method =
+            (connection['properties'] as Map).remove('negotiatedKex') as Map;
+        expect(method['type'], 'string');
+        expect(method['enum'], contains('mlkem768x25519-sha256'));
+      }
+    }
     final consoleList = original.singleWhere(
       (tool) => tool['name'] == 'console.list',
     );
     final success = (consoleList['outputSchema']['oneOf'] as List).first;
     final sessions =
         success['properties']['value']['properties']['sessions'] as Map;
-    expect(sessions['maxItems'], 8);
+    expect(sessions.containsKey('maxItems'), false);
+    final openTool = original.singleWhere(
+      (tool) => tool['name'] == 'console.open',
+    );
+    final action =
+        openTool['outputSchema'][r'$defs']['Action']['properties'] as Map;
+    expect(action.remove('capacityWarning'), {'type': 'string'});
     sessions['maxItems'] = 4;
 
     final digest = SHA256Digest()

@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <sstream>
 
 namespace sd::install {
@@ -114,7 +115,8 @@ size_t RecordLimit(const std::wstring& path) {
   if (path == L"pending/slot0/catalog.v1" || path == L"pending/slot1/catalog.v1") return updates::kCatalogLimit;
   for (const auto* allowed : {L"installation.v1", L"journal.v1", L"commit.v1", L"recovery/recovery.v1",
       L"pending/consent.v1", L"pending/slot0/owner.v1", L"pending/slot1/owner.v1",
-      L"pending/tombstone.v1", L"pending/defer-once.v1", L"data/update-preferences.v1"}) if (path == allowed) return kRecordLimit;
+      L"pending/tombstone.v1", L"pending/verified-retirement.v1", L"pending/defer-once.v1", L"data/update-preferences.v1",
+      L"data/update-check-outcome.v1", L"update-apply-outcome.v1", L"update-resume.v1"}) if (path == allowed) return kRecordLimit;
   return 0;
 }
 Handle* OpenRead(const std::filesystem::path& path, std::unique_ptr<Handle>& holder, uint64_t maximum) {
@@ -293,22 +295,59 @@ std::unique_ptr<Lease> Lease::Adopt(const Paths& paths, std::unique_ptr<Handle> 
 Files::Files(Paths paths) : paths_(std::move(paths)) { paths_.Validate(); }
 std::filesystem::path Files::Path(const std::wstring& relative) const {
   if (!Artifact(relative) && !RecordLimit(relative)) throw updates::Failure("STORAGE_IO");
-  const auto path = relative == L"data/update-preferences.v1" ? paths_.data / L"update-preferences.v1" : paths_.install / relative;
+  const auto path = relative.rfind(L"data/", 0) == 0 ? paths_.data / relative.substr(5) : paths_.install / relative;
   RejectReparse(path); return path;
 }
-bool Files::Exists(const std::wstring& relative) const {
-  const auto path = Path(relative); const DWORD attrs = GetFileAttributesW(ExtendedPath(path).c_str());
+namespace {
+std::optional<DWORD> FileAttributes(const std::filesystem::path& path) {
+  const DWORD attrs = GetFileAttributesW(ExtendedPath(path).c_str());
   if (attrs == INVALID_FILE_ATTRIBUTES) {
-    if (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND) return false;
+    const auto error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return {};
     Io();
   }
-  if (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) Io();
+  return attrs;
+}
+}
+bool Files::Exists(const std::wstring& relative) const {
+  const auto attrs = FileAttributes(Path(relative));
+  if (!attrs) return false;
+  if (*attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) Io();
   return true;
 }
+bool Files::HasInstallationObject(const std::wstring& relative) const {
+  if ((!Artifact(relative) && !RecordLimit(relative)) || relative.rfind(L"data/", 0) == 0) Invalid();
+  RejectReparse(paths_.install);
+  return FileAttributes(paths_.install / relative).has_value();
+}
+std::optional<std::string> Files::ReadInstallationRecord(const std::wstring& relative) const {
+  if (relative != L"installation.v1" && relative != L"commit.v1") Invalid();
+  RejectReparse(paths_.install);
+  const auto attrs = FileAttributes(paths_.install / relative);
+  if (!attrs) return {};
+  if (*attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) Invalid();
+  auto record = ReadBoundedRecord(relative);
+  if (!record) Invalid();
+  return record;
+}
 std::string Files::ReadRecord(const std::wstring& relative) const {
+  auto record = ReadBoundedRecord(relative);
+  if (!record) Io();
+  return std::move(*record);
+}
+std::optional<std::string> Files::ReadBoundedRecord(const std::wstring& relative) const {
   const auto maximum = RecordLimit(relative); if (!maximum) Io();
-  std::unique_ptr<Handle> holder; auto* file = OpenRead(Path(relative), holder, maximum);
-  LARGE_INTEGER length{}; if (!GetFileSizeEx(file->get(), &length)) Io();
+  std::unique_ptr<Handle> holder; auto* file = OpenRead(Path(relative), holder, UINT64_MAX);
+  LARGE_INTEGER length{}; if (!GetFileSizeEx(file->get(), &length) || length.QuadPart < 0) Io();
+  if (static_cast<uint64_t>(length.QuadPart) > maximum) {
+    // Detect a writer's byte-range lock without reading an oversized payload.
+    OVERLAPPED range{};
+    const auto lengthHigh = static_cast<DWORD>(length.HighPart);
+    if (!LockFileEx(file->get(), LOCKFILE_FAIL_IMMEDIATELY, 0,
+          length.LowPart, lengthHigh, &range)) Io();
+    if (!UnlockFileEx(file->get(), 0, length.LowPart, lengthHigh, &range)) Io();
+    return {};
+  }
   std::string value(static_cast<size_t>(length.QuadPart), '\0'); DWORD read = 0;
   if (!ReadFile(file->get(), value.data(), static_cast<DWORD>(value.size()), &read, nullptr) || read != value.size()) Io();
   return value;
@@ -318,7 +357,7 @@ void Files::EnsureParent(const std::wstring& relative) {
   const auto parent = paths_.install.parent_path();
   if (!std::filesystem::exists(parent)) SecureDirectory(parent);
   SecureDirectory(paths_.install);
-  if (relative == L"data/update-preferences.v1") SecureDirectory(paths_.data);
+  if (relative.rfind(L"data/", 0) == 0) SecureDirectory(paths_.data);
   else {
     auto nested = paths_.install;
     for (const auto& component : std::filesystem::path(relative).parent_path()) {
@@ -424,7 +463,8 @@ void Files::Stage(const std::wstring& relative, uint64_t length, const std::func
 void Files::WriteRecord(const std::wstring& relative, const std::string& value, const std::function<void()>& published) {
   const auto maximum = RecordLimit(relative); if (!maximum || value.size() > maximum) Io();
   if (published) {
-    if (relative != L"pending/consent.v1") Io();
+    if (relative != L"pending/consent.v1" && relative != L"pending/verified-retirement.v1" &&
+        relative != L"data/update-preferences.v1") Io();
     Stage(relative, value.size(), [&](HANDLE file) {
       DWORD written = 0;
       if (!WriteFile(file, value.data(), static_cast<DWORD>(value.size()), &written, nullptr) || written != value.size()) Io();
@@ -449,6 +489,34 @@ Identity Files::Inspect(const std::wstring& relative) const {
     if (size > updates::kArtifactLimit - count) Io(); size += count; digest.Add(bytes.data(), count);
   }
   return {size, digest.Finish()};
+}
+bool Files::MatchesArtifact(const std::wstring& relative, const Identity& expected) const {
+  if (!Artifact(relative)) Io();
+  const auto path = paths_.install / relative;
+  RejectReparse(path.parent_path());
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!GetFileAttributesExW(ExtendedPath(path).c_str(), GetFileExInfoStandard, &data)) {
+    const auto error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return false;
+    Io();
+  }
+  if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+  const auto size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+  return size == expected.size && Inspect(relative) == expected;
+}
+bool Files::MatchesInstalledArtifacts(const Installation& expected) const {
+  const std::pair<const wchar_t*, Identity> artifacts[]{
+    {L"ServerDeck.exe", expected.app}, {L"ServerDeckSetup.exe", expected.setup}};
+  std::exception_ptr unreadable;
+  for (const auto& artifact : artifacts) {
+    try {
+      if (!MatchesArtifact(artifact.first, artifact.second)) return false;
+    } catch (const std::exception&) {
+      if (!unreadable) unreadable = std::current_exception();
+    }
+  }
+  if (unreadable) std::rethrow_exception(unreadable);
+  return true;
 }
 void Files::Copy(const std::wstring& source, const std::wstring& target) {
   if (!Artifact(source) || !Artifact(target)) Io();

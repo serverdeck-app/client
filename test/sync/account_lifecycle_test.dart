@@ -26,6 +26,210 @@ void main() {
   });
   tearDown(() => h.dispose());
 
+  test('account deletion fences sync before POST, keeps local records and sends no logout', () async {
+    final id = await h.local.feature.create();
+    final preview = await h.lifecycle.preview();
+    final origin = SyncServiceOrigin(preview.identity.serviceOrigin);
+    final proof = AccountDeletionProof.parse(
+      '${preview.identity.accountId}.${wire.token(8)}',
+    );
+    h.handler = (request) async {
+      expect(request.uri.path, '/v1/account/delete');
+      expect(
+        h.local.feature.repository.state.syncState.errorCode,
+        syncErasurePending,
+      );
+      expect(
+        h.local.feature.repository.state.syncSecrets.protectedAccess,
+        isNull,
+      );
+      return SyncHttpResponse(204, const {}, const Stream.empty());
+    };
+    await h.lifecycle.eraseAccount(
+      origin,
+      proof,
+      preview: preview,
+      cancel: SyncCancellation(),
+    );
+    expect(h.local.feature.repository.state.profiles.containsKey(id), isTrue);
+    expect(h.local.feature.repository.state.syncState.accountId, isNull);
+    expect(h.count('/v1/account/delete'), 1);
+    expect(h.count('/v1/logout'), 0);
+  });
+
+  test('foreign proof cannot stop sync; unknown result leaves the binding fenced for replay', () async {
+    final preview = await h.lifecycle.preview();
+    final origin = SyncServiceOrigin(preview.identity.serviceOrigin);
+    final foreign = AccountDeletionProof.parse(
+      '${wire.id(999)}.${wire.token(9)}',
+    );
+    await expectLater(
+      h.lifecycle.eraseAccount(
+        origin,
+        foreign,
+        preview: preview,
+        cancel: SyncCancellation(),
+      ),
+      throwsA(isA<OperationFailure>()),
+    );
+    expect(h.count('/v1/account/delete'), 0);
+    expect(
+      h.local.feature.repository.state.syncState.errorCode,
+      isNot(syncErasurePending),
+    );
+    final proof = AccountDeletionProof.parse(
+      '${preview.identity.accountId}.${wire.token(9)}',
+    );
+    h.handler = (_) async => throw const SyncTransportCancelled();
+    await expectLater(
+      h.lifecycle.eraseAccount(
+        origin,
+        proof,
+        preview: preview,
+        cancel: SyncCancellation(),
+      ),
+      throwsA(anything),
+    );
+    expect(
+      h.local.feature.repository.state.syncState.errorCode,
+      syncErasurePending,
+    );
+    h.handler = (_) async =>
+        SyncHttpResponse(204, const {}, const Stream.empty());
+    await h.lifecycle.eraseAccount(
+      origin,
+      proof,
+      preview: await h.lifecycle.preview(),
+      cancel: SyncCancellation(),
+    );
+    expect(h.local.feature.repository.state.syncState.accountId, isNull);
+  });
+
+  test('confirmed erasure survives local failure and restart; cleanup sends no POST', () async {
+    final profile = await h.local.feature.create();
+    final preview = await h.lifecycle.preview();
+    final origin = SyncServiceOrigin(preview.identity.serviceOrigin);
+    final proof = AccountDeletionProof.parse(
+      '${preview.identity.accountId}.${wire.token(12)}',
+    );
+    final repo = h.local.feature.repository;
+    h.handler = (_) async {
+      repo.beforeWrite = () async {
+        if (repo.state.syncState.errorCode == syncErasureConfirmed)
+          repo.failCommit = true;
+      };
+      return SyncHttpResponse(204, const {}, const Stream.empty());
+    };
+    await expectLater(
+      h.lifecycle.eraseAccount(
+        origin,
+        proof,
+        preview: preview,
+        cancel: SyncCancellation(),
+      ),
+      throwsA(isA<AccountDeletedCleanupPending>()),
+    );
+    repo.beforeWrite = null;
+    expect(repo.state.syncState.errorCode, syncErasureConfirmed);
+    await h.recreate();
+    expect(h.owner.view.phase, SyncAuthPhase.disconnectRequired);
+    await expectLater(
+      h.lifecycle.eraseAccount(
+        origin,
+        proof,
+        preview: await h.lifecycle.preview(),
+        cancel: SyncCancellation(),
+      ),
+      throwsA(isA<OperationFailure>()),
+    );
+    await h.lifecycle.disconnect(await h.lifecycle.preview());
+    expect(repo.state.profiles.containsKey(profile), isTrue);
+    expect(h.count('/v1/account/delete'), 1);
+  });
+
+  for (final response in [(401, 'unauthenticated'), (404, 'not_found')]) {
+    test(
+      'erasure HTTP ${response.$1} preserves local data and pending barrier after restart',
+      () async {
+        final preview = await h.lifecycle.preview();
+        final proof = AccountDeletionProof.parse(
+          '${preview.identity.accountId}.${wire.token(9)}',
+        );
+        h.handler = (_) async => wire.jsonResponse({
+          'error': response.$2,
+          'request_id': wire.id(7),
+        }, status: response.$1);
+        await expectLater(
+          h.lifecycle.eraseAccount(
+            SyncServiceOrigin(preview.identity.serviceOrigin),
+            proof,
+            preview: preview,
+            cancel: SyncCancellation(),
+          ),
+          throwsA(isA<SyncRemoteFailure>()),
+        );
+        await h.recreate();
+        expect(h.owner.view.phase, SyncAuthPhase.disconnectRequired);
+        expect(
+          h.local.feature.repository.state.syncState.errorCode,
+          syncErasurePending,
+        );
+      },
+    );
+  }
+
+  test('cancel before barrier commit retains the active session and sends no deletion', () async {
+    final preview = await h.lifecycle.preview();
+    final origin = SyncServiceOrigin(preview.identity.serviceOrigin);
+    final proof = AccountDeletionProof.parse(
+      '${preview.identity.accountId}.${wire.token(10)}',
+    );
+    final cancel = SyncCancellation();
+    final repo = h.local.feature.repository;
+    repo.beforeWrite = () async {
+      repo.beforeWrite = null;
+      cancel.cancel();
+    };
+    await expectLater(
+      h.lifecycle.eraseAccount(origin, proof, preview: preview, cancel: cancel),
+      throwsA(isA<SyncTransportCancelled>()),
+    );
+    expect(repo.state.syncState.errorCode, isNull);
+    expect(repo.state.syncSecrets.protectedAccess, isNotNull);
+    expect(h.count('/v1/account/delete'), 0);
+    expect(h.owner.view.phase, SyncAuthPhase.signedIn);
+  });
+  test('ordinary pending detach at max-1 cannot spend last generation on account deletion', () async {
+    await h.local.feature.repository.write((r) {
+      final state = r.syncState;
+      state.identityGeneration = syncMaxInteger - 1;
+      state.errorCode = syncDisconnectPending;
+      r.putSyncState(state);
+    });
+    final preview = await h.lifecycle.preview();
+    await expectLater(
+      h.lifecycle.eraseAccount(
+        SyncServiceOrigin(preview.identity.serviceOrigin),
+        AccountDeletionProof.parse(
+          '${preview.identity.accountId}.${wire.token(4)}',
+        ),
+        preview: preview,
+        cancel: SyncCancellation(),
+      ),
+      throwsA(
+        isA<OperationFailure>().having(
+          (e) => e.code,
+          'code',
+          FailureCode.resourceExhausted,
+        ),
+      ),
+    );
+    expect(
+      h.local.feature.repository.state.syncState.identityGeneration,
+      syncMaxInteger - 1,
+    );
+    expect(h.count('/v1/account/delete'), 0);
+  });
   test(
     'default keep logout retains local SSH, trust and pending encrypted roots',
     () async {

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../console/console_settings.dart';
 import '../console/console_settings_view.dart';
@@ -9,7 +10,9 @@ import '../updates/update_owner.dart';
 import '../updates/update_view.dart';
 import '../sync/sync_runtime.dart';
 import '../sync/account_view.dart';
+import '../sync/privacy_settings.dart';
 import '../sync/sync_owner.dart';
+import 'update_activity.dart';
 
 /// Content inside the runtime-owned settings route and its nested Navigator.
 class ApplicationSettingsView extends StatefulWidget {
@@ -20,13 +23,16 @@ class ApplicationSettingsView extends StatefulWidget {
     this.platform = 'windows',
     this.mcp,
     this.onUpdateRestart,
+    this.automaticUpdateWait,
     this.terminalSettings,
     this.newTerminalProfileId,
   }) : assert((terminalSettings == null) == (newTerminalProfileId == null));
   final UpdateOwner? updates;
   final SyncRuntime? sync;
   final String platform;
-  final Future<bool> Function(String version)? onUpdateRestart;
+  final Future<bool> Function(String version, String preparedId)?
+  onUpdateRestart;
+  final ValueListenable<UpdateBlocker?>? automaticUpdateWait;
   final McpSettingsController? mcp;
   final ConsoleSettingsOwner? terminalSettings;
   final String Function()? newTerminalProfileId;
@@ -44,7 +50,11 @@ class _ApplicationSettingsViewState extends State<ApplicationSettingsView> {
         (
           'Обновления',
           Icons.system_update_alt,
-          UpdateView(owner: widget.updates!, onRestart: widget.onUpdateRestart),
+          UpdateView(
+            owner: widget.updates!,
+            onRestart: widget.onUpdateRestart,
+            automaticUpdateWait: widget.automaticUpdateWait,
+          ),
         ),
       if (widget.mcp != null)
         ('MCP', Icons.hub_outlined, McpSettingsView(controller: widget.mcp!)),
@@ -64,6 +74,15 @@ class _ApplicationSettingsViewState extends State<ApplicationSettingsView> {
           'Аккаунт и синхронизация',
           Icons.sync,
           _SyncSettings(runtime: widget.sync!, platform: widget.platform),
+        ),
+      if (widget.platform == 'android' && widget.sync != null)
+        (
+          'Конфиденциальность',
+          Icons.privacy_tip_outlined,
+          PrivacySettings(
+            key: ObjectKey(widget.sync!.owner),
+            owner: widget.sync!.owner,
+          ),
         ),
     ];
     if (sections.isEmpty)

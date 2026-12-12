@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/updates/update_owner.dart';
 
@@ -43,9 +44,13 @@ class _Port implements UpdatePort {
   _Port(this.clock, {this.enabled = true, this.attempt});
   final _Clock clock;
   bool enabled;
-  int? attempt, deferred;
+  int? attempt, deferred, observed, recovery;
   UpdateState state = UpdateState.current;
-  int checks = 0, downloads = 0, cancels = 0, reads = 0;
+  int checks = 0, scheduledCalls = 0, downloads = 0, cancels = 0, reads = 0;
+  bool failNextScheduled = false;
+  bool failNextSnapshotAfterCheck = false;
+  bool failModeAcknowledgement = false;
+  bool _failNextSnapshot = false;
   Completer<UpdateSnapshot>? reply;
   Completer<void>? enabling;
   bool accepted = true, failSnapshots = false;
@@ -55,28 +60,60 @@ class _Port implements UpdatePort {
   Future<UpdateSnapshot> snapshot() async {
     reads++;
     if (reply != null) return reply!.future;
+    if (_failNextSnapshot) {
+      _failNextSnapshot = false;
+      throw PlatformException(code: 'STORAGE_IO');
+    }
     if (failSnapshots)
       throw const FormatException('synthetic snapshot failure');
-    return UpdateSnapshot(
-      currentVersion: '0.1.0',
-      state: state,
-      enabled: enabled,
-      lastAttempt: attempt,
-      deferredUntil: deferred,
-      offer: offer,
-    );
+    return _value();
   }
 
+  UpdateSnapshot _value() => UpdateSnapshot(
+    currentVersion: '0.1.0',
+    state: state,
+    mode: enabled ? UpdateMode.notify : UpdateMode.manual,
+    lastAttempt: attempt,
+    deferredUntil: deferred,
+    lastObservedUtc: observed,
+    clockRecoveryUntil: recovery,
+    offer: offer,
+  );
+
   @override
-  Future<bool> check() async {
+  Future<bool> check(UpdateCheckOrigin origin) async {
+    if (origin == UpdateCheckOrigin.scheduled) {
+      scheduledCalls++;
+      if (failNextScheduled) {
+        failNextScheduled = false;
+        throw PlatformException(code: 'STORAGE_IO');
+      }
+      if (failNextSnapshotAfterCheck) {
+        failNextSnapshotAfterCheck = false;
+        _failNextSnapshot = true;
+      }
+      if ((observed ?? 0) > clock.utc ||
+          (recovery == null && (attempt ?? 0) > clock.utc)) {
+        observed = clock.utc;
+        final deadline = clock.utc + 3600;
+        recovery = deadline;
+        if ((deferred ?? 0) > deadline) deferred = deadline;
+        return false;
+      }
+      final due = recovery ?? (attempt == null ? 0 : attempt! + 3600);
+      if (clock.utc < due || clock.utc < (deferred ?? 0)) return false;
+    }
     checks++;
     attempt = clock.utc;
+    observed = clock.utc;
+    recovery = null;
+    deferred = null;
     state = accepted ? UpdateState.checking : UpdateState.failed;
     return accepted;
   }
 
   @override
-  Future<bool> download(String version) async {
+  Future<bool> download(String version, String offerId) async {
     downloads++;
     state = UpdateState.downloading;
     return true;
@@ -89,19 +126,26 @@ class _Port implements UpdatePort {
   }
 
   @override
-  Future<void> setEnabled(bool value) async {
+  Future<UpdateSnapshot> setMode(UpdateMode mode) async {
     if (enabling != null) await enabling!.future;
-    enabled = value;
+    enabled = mode != UpdateMode.manual;
+    if (failModeAcknowledgement) throw PlatformException(code: 'STORAGE_IO');
+    return _value();
   }
 
   @override
-  Future<void> defer() async {
-    deferred = clock.utc + 86400;
+  Future<UpdateSnapshot> retrySchedule() async => _value();
+
+  @override
+  Future<UpdateSnapshot> defer() async {
+    deferred = clock.utc + 3600;
     state = UpdateState.idle;
+    return _value();
   }
 }
 
 const _offer = UpdateOffer(
+  id: '10000000-0000-4000-8000-000000000001',
   version: '0.2.0',
   notes: 'Исправления',
   publishedUtc: 90000,
@@ -121,6 +165,7 @@ UpdateOwner _owner(_Port port, _Clock clock) => UpdateOwner(
   schedule: clock.schedule,
 );
 const _changedOffer = UpdateOffer(
+  id: '10000000-0000-4000-8000-000000000002',
   version: '0.2.0',
   notes: 'Изменённое предложение',
   publishedUtc: 90001,
@@ -173,7 +218,7 @@ void main() {
       await Future<void>.value();
       expect(port.drains, 0);
       port.reply!.complete(
-        const UpdateSnapshot(currentVersion: '0.1.0', enabled: false),
+        const UpdateSnapshot(currentVersion: '0.1.0', mode: UpdateMode.manual),
       );
       await starting;
       for (var i = 0; i < 5; i++) {
@@ -216,7 +261,7 @@ void main() {
             const UpdateSnapshot(
               currentVersion: '0.1.0',
               state: UpdateState.ready,
-              enabled: false,
+              mode: UpdateMode.manual,
               offer: _offer,
             ),
           );
@@ -254,7 +299,7 @@ void main() {
         delayed.complete(
           UpdateSnapshot(
             currentVersion: '0.1.0',
-            enabled: true,
+            mode: UpdateMode.notify,
             state: UpdateState.failed,
             lastAttempt: port.attempt,
           ),
@@ -281,7 +326,7 @@ void main() {
       const UpdateSnapshot(
         currentVersion: '0.1.0',
         state: UpdateState.failed,
-        enabled: false,
+        mode: UpdateMode.manual,
         code: 'UPDATE_NOT_CONFIGURED',
       ),
     );
@@ -302,7 +347,7 @@ void main() {
     final owner = _owner(port, clock);
     await owner.start();
     port.enabling = Completer<void>();
-    final setting = owner.setEnabled(false);
+    final setting = owner.setMode(UpdateMode.manual);
     for (var step = 0; step < 5; step++) {
       await Future<void>.value();
     }
@@ -340,7 +385,7 @@ void main() {
         const UpdateSnapshot(
           currentVersion: '0.1.0',
           state: UpdateState.checking,
-          enabled: false,
+          mode: UpdateMode.manual,
         ),
       );
       await check;
@@ -354,14 +399,14 @@ void main() {
     final owner = _owner(port, clock);
     await owner.start();
     port.enabling = Completer<void>();
-    final setting = owner.setEnabled(false);
+    final setting = owner.setMode(UpdateMode.manual);
     for (var step = 0; step < 5; step++) {
       await Future<void>.value();
     }
     await owner.stopAdmission();
     port.enabling!.complete();
     await setting;
-    expect(owner.snapshot.enabled, isTrue);
+    expect(owner.snapshot.mode, UpdateMode.notify);
     expect(port.enabled, isFalse);
     expect(clock.active, isEmpty);
     await owner.dispose();
@@ -371,7 +416,7 @@ void main() {
     () async {
       for (final defer in [false, true]) {
         final clock = _Clock();
-        final port = _Port(clock, attempt: clock.utc - (defer ? 86401 : 86399));
+        final port = _Port(clock, attempt: clock.utc - (defer ? 3601 : 3599));
         if (defer) {
           port.state = UpdateState.available;
           port.offer = _offer;
@@ -380,7 +425,9 @@ void main() {
         await owner.start();
         final delayed = Completer<UpdateSnapshot>();
         port.reply = delayed;
-        final command = defer ? owner.defer() : owner.setEnabled(false);
+        final command = defer
+            ? owner.defer()
+            : owner.setMode(UpdateMode.manual);
         for (var step = 0; step < 10; step++) {
           await Future<void>.value();
         }
@@ -389,13 +436,13 @@ void main() {
         if (defer) {
           expect(owner.snapshot.state, UpdateState.idle);
         } else {
-          expect(owner.snapshot.enabled, isFalse);
+          expect(owner.snapshot.mode, UpdateMode.manual);
           expect(clock.active, isEmpty);
         }
         delayed.complete(
           UpdateSnapshot(
             currentVersion: '0.1.0',
-            enabled: defer,
+            mode: defer ? UpdateMode.notify : UpdateMode.manual,
             lastAttempt: port.attempt,
             deferredUntil: port.deferred,
           ),
@@ -428,7 +475,7 @@ void main() {
       expect(port.checks, 1);
       port.reply = null;
       if (disable) {
-        await owner.setEnabled(false);
+        await owner.setMode(UpdateMode.manual);
         expect(port.enabled, isFalse);
       } else {
         await owner.cancel();
@@ -443,7 +490,7 @@ void main() {
       await checking;
       await owner.drain();
       expect(owner.snapshot.state, UpdateState.failed);
-      expect(owner.snapshot.enabled, isFalse);
+      expect(owner.snapshot.mode, UpdateMode.manual);
       await owner.dispose();
     }
   });
@@ -469,27 +516,138 @@ void main() {
     },
   );
 
-  test(
-    'persisted daily attempt and rollback use one bounded monotonic wait',
-    () async {
+  test('native observes rollback before waiting one hour', () async {
+    final clock = _Clock();
+    final port = _Port(clock, attempt: clock.utc + 1800);
+    final owner = _owner(port, clock);
+    await owner.start();
+    await clock.advance(Duration.zero);
+    expect(port.scheduledCalls, 1);
+    expect(owner.snapshot.lastAttempt, 101800);
+    expect(owner.snapshot.clockRecoveryUntil, 103600);
+    await clock.advance(const Duration(seconds: 3599));
+    await owner.refresh();
+    expect(port.checks, 0);
+    await clock.advance(const Duration(seconds: 1));
+    expect(port.checks, 1);
+    await owner.dispose();
+  });
+
+  test('a new check can reuse the old future UTC second', () async {
+    final clock = _Clock();
+    final port = _Port(clock, attempt: clock.utc + 3600);
+    final owner = _owner(port, clock);
+    await owner.start();
+    await clock.advance(Duration.zero);
+    await clock.advance(const Duration(hours: 1));
+    expect(port.checks, 1);
+    port.state = UpdateState.current;
+    await owner.refresh();
+    await clock.advance(const Duration(seconds: 3599));
+    expect(port.checks, 1);
+    await clock.advance(const Duration(seconds: 1));
+    expect(port.checks, 2);
+    await owner.dispose();
+  });
+
+  test('rollback caps an older durable deferral', () async {
+    final clock = _Clock();
+    final attempt = clock.utc + 7200;
+    final port = _Port(clock, attempt: attempt)..deferred = attempt + 86400;
+    final owner = _owner(port, clock);
+    await owner.start();
+    await clock.advance(Duration.zero);
+    expect(owner.snapshot.deferredUntil, 103600);
+    await clock.advance(const Duration(seconds: 3599));
+    expect(port.checks, 0);
+    await clock.advance(const Duration(seconds: 1));
+    expect(port.checks, 1);
+    await owner.dispose();
+  });
+
+  test('a second rollback during recovery sets a new durable hour', () async {
+    final clock = _Clock();
+    final port = _Port(clock, attempt: clock.utc + 1800);
+    final owner = _owner(port, clock);
+    await owner.start();
+    await clock.advance(Duration.zero);
+    expect(port.scheduledCalls, 1);
+    expect(owner.snapshot.clockRecoveryUntil, 103600);
+    clock.utc -= 600;
+    await clock.advance(const Duration(minutes: 1), moveUtc: false);
+    expect(port.scheduledCalls, 2);
+    expect(owner.snapshot.clockRecoveryUntil, 103000);
+    await clock.advance(const Duration(seconds: 3599));
+    expect(port.checks, 0);
+    await clock.advance(const Duration(seconds: 1));
+    expect(port.checks, 1);
+    expect(port.downloads, 0);
+    await owner.dispose();
+  });
+
+  test('temporary scheduled failure retries only while enabled', () async {
+    for (final switchToManual in [false, true]) {
       final clock = _Clock();
-      final port = _Port(clock, attempt: clock.utc - 3600);
+      final port = _Port(clock)..failNextScheduled = true;
       final owner = _owner(port, clock);
       await owner.start();
-      await clock.advance(const Duration(hours: 22));
-      expect(port.checks, 0);
-      await clock.advance(const Duration(hours: 1));
-      expect(port.checks, 1);
-      port.state = UpdateState.current;
-      port.attempt = clock.utc + 1000000;
-      await owner.refresh();
-      await clock.advance(const Duration(hours: 23), moveUtc: false);
-      expect(port.checks, 1);
-      await owner.refresh(); // Polling cannot restart the rollback timer.
-      await clock.advance(const Duration(hours: 1), moveUtc: false);
-      expect(port.checks, 2);
-      expect(port.downloads, 0);
+      await clock.advance(Duration.zero);
+      expect(owner.error, 'STORAGE_IO');
+      expect(port.scheduledCalls, 1);
+      if (switchToManual) await owner.setMode(UpdateMode.manual);
+      await clock.advance(const Duration(seconds: 59));
+      expect(port.scheduledCalls, 1);
+      await clock.advance(const Duration(seconds: 1));
+      expect(port.scheduledCalls, switchToManual ? 1 : 2);
+      expect(owner.error, isNull);
       await owner.dispose();
+    }
+  });
+
+  test('an unresolved switch from manual recovers by reading only', () async {
+    final clock = _Clock();
+    final port = _Port(clock, enabled: false, attempt: clock.utc);
+    final owner = _owner(port, clock);
+    await owner.start();
+    port
+      ..failModeAcknowledgement = true
+      ..failSnapshots = true;
+    await owner.setMode(UpdateMode.notify);
+    expect(owner.error, 'STORAGE_IO');
+    expect(owner.snapshot.mode, UpdateMode.manual);
+    port.failSnapshots = false;
+    await clock.advance(const Duration(minutes: 1));
+    expect(owner.error, isNull);
+    expect(owner.snapshot.mode, UpdateMode.notify);
+    expect(port.scheduledCalls, 0);
+    await owner.dispose();
+  });
+
+  test(
+    'a failed post-check snapshot retries reading before scheduling',
+    () async {
+      for (final rollback in [false, true]) {
+        final clock = _Clock();
+        final port = _Port(clock, attempt: rollback ? clock.utc + 1800 : null)
+          ..failNextSnapshotAfterCheck = true;
+        final owner = _owner(port, clock);
+        await owner.start();
+        await clock.advance(Duration.zero);
+        expect(port.scheduledCalls, 1);
+        expect(owner.error, 'STORAGE_IO');
+        expect(owner.snapshot.clockRecoveryUntil, isNull);
+        port.state = UpdateState.current;
+        await clock.advance(const Duration(seconds: 59));
+        expect(owner.error, 'STORAGE_IO');
+        await clock.advance(const Duration(seconds: 1));
+        expect(owner.error, isNull);
+        expect(owner.snapshot.state, UpdateState.current);
+        expect(owner.snapshot.clockRecoveryUntil, rollback ? 103600 : isNull);
+        expect(port.scheduledCalls, 1);
+        await clock.advance(const Duration(minutes: 59));
+        expect(port.scheduledCalls, 2);
+        await owner.dispose();
+      }
     },
   );
 
@@ -502,7 +660,7 @@ void main() {
       await owner.start();
       await clock.advance(Duration.zero);
       expect(automaticPort.checks, 1);
-      await owner.setEnabled(false);
+      await owner.setMode(UpdateMode.manual);
       expect(automaticPort.cancels, 1);
       automaticPort.state = UpdateState.available;
       automaticPort.offer = _offer;
@@ -511,7 +669,7 @@ void main() {
       expect(automaticPort.downloads, 0);
       await owner.download(_offer);
       expect(automaticPort.downloads, 1);
-      await owner.setEnabled(false);
+      await owner.setMode(UpdateMode.manual);
       expect(automaticPort.cancels, 1);
       expect(automaticPort.checks, 1);
       await owner.dispose();
@@ -568,7 +726,9 @@ void main() {
       final map = <Object?, Object?>{
         'state': 'available',
         'currentVersion': '0.1.0',
-        'enabled': true,
+        'mode': 'notify',
+        'policyGeneration': 0,
+        'offerId': _offer.id,
         'targetVersion': '0.2.0',
         'notes': 'Исправления',
         'bytes': 0,
@@ -580,6 +740,8 @@ void main() {
         'compatibility': 'compatible',
         'compatibilityReason': 'Совместимо',
         'preparedVersion': '0.1.1',
+        'preparedId': '20000000-0000-4000-8000-000000000001',
+        'preparedAuthority': 'manual',
         'preparedCode': 'RELEASE_REVOKED',
       };
       final decoded = UpdateSnapshot.decode(map);
@@ -587,7 +749,10 @@ void main() {
       expect(decoded.offer?.setupSize, 123456);
       expect(decoded.total, isNull);
       expect(decoded.preparedVersion, '0.1.1');
-      expect(decoded.withEnabled(false).preparedCode, 'RELEASE_REVOKED');
+      expect(
+        decoded.withMode(UpdateMode.manual).preparedCode,
+        'RELEASE_REVOKED',
+      );
       final orphan = {...map}..remove('preparedVersion');
       expect(
         () => UpdateSnapshot.decode(orphan),

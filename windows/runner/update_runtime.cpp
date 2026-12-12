@@ -2,6 +2,7 @@
 #include "../../native/include/setup_package.h"
 #include "../../native/include/mcp_json.h"
 #include "../../native/include/github_releases.h"
+#include "../../native/include/update_schedule.h"
 #include <sstream>
 
 sd::updates::Version UpdateBuildVersion() {
@@ -17,12 +18,12 @@ std::optional<sd::updates::Policy> ReadUpdatePolicy(const std::filesystem::path&
     LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
   if (!module) throw sd::updates::Failure("INVALID_ARTIFACT");
   try {
-    const auto resource = FindResourceW(module, L"SERVERDECK_TRUST_V1", RT_RCDATA);
+    const auto resource = FindResourceW(module, L"SERVERDECK_PQ_TRUST_V1", RT_RCDATA);
     std::optional<sd::updates::Policy> policy;
     if (resource) {
       const auto size = SizeofResource(module, resource); const auto loaded = LoadResource(module, resource);
       const auto* bytes = static_cast<const char*>(LockResource(loaded));
-      if (!bytes || !size || size > 8192) throw sd::updates::Failure("INVALID_ARTIFACT");
+      if (!bytes || !size || size > sd::updates::kPqPolicyLimit) throw sd::updates::Failure("INVALID_ARTIFACT");
       policy = sd::updates::ParsePolicy(std::string(bytes, size));
       sd::updates::ValidateGitHubPolicy(*policy);
     } else {
@@ -62,8 +63,13 @@ std::unique_ptr<UpdateRuntime> CreateUpdateRuntime(const ServerDeckHostArgsV1& a
   }
   auto runtime = std::make_unique<UpdateRuntime>();
   runtime->preferences = sd::updates::MakeFilePreferenceStore(paths);
+  runtime->outcomes = std::make_unique<sd::updates::OutcomeStore>(paths);
   if (policy) runtime->pending = std::make_unique<sd::updates::PendingStore>(paths, *policy, sd::install::ValidateEmbeddedSetup);
   runtime->service = std::make_unique<sd::updates::UpdateService>(policy, current, *runtime->preferences,
-    nullptr, sd::updates::UpdateService::Clock{}, runtime->pending.get(), nullptr, installed);
+    nullptr, sd::updates::UpdateService::Clock{}, runtime->pending.get(), nullptr, installed, runtime->outcomes.get(),
+    sd::updates::UpdateService::WorkerLauncher{}, [paths](bool enabled, bool revalidate) {
+      sd::install::Lease maintenance(paths, false, 0);
+      sd::install::ReconcileWindowsUpdateTask(paths, enabled, revalidate);
+    });
   return runtime;
 }

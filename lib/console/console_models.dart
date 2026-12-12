@@ -145,12 +145,14 @@ final class ConsoleActionValue extends ConsoleProjection {
     required this.sessionId,
     required this.generation,
     required this.state,
+    this.capacityWarning,
     this.replayed = false,
     this.status = 'accepted',
     this.acceptedBytes = 0,
     this.leaseToken,
     this.operationSequence = 0,
   });
+  final String? capacityWarning;
   final String sessionId, state, status;
   final int generation, acceptedBytes, operationSequence;
   final bool replayed;
@@ -159,6 +161,7 @@ final class ConsoleActionValue extends ConsoleProjection {
     sessionId: sessionId,
     generation: generation,
     state: state,
+    capacityWarning: capacityWarning,
     replayed: true,
     status: status,
     acceptedBytes: acceptedBytes,
@@ -170,6 +173,7 @@ final class ConsoleActionValue extends ConsoleProjection {
     'sessionId': sessionId,
     'generation': generation,
     'state': state,
+    if (capacityWarning != null) 'capacityWarning': capacityWarning,
     'replayed': replayed,
     'status': status,
     'acceptedBytes': acceptedBytes,

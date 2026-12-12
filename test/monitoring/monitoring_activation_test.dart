@@ -10,7 +10,7 @@ import '../runtime/fakes.dart';
 
 void main() {
   testWidgets(
-    'runtime keeps server workspace monitoring active until tray or disposal',
+    'tray keeps polling, history and automatic admission active until disposal',
     (tester) async {
       final h = MonitoringHarness();
       addTearDown(h.dispose);
@@ -35,14 +35,19 @@ void main() {
       platform.emit('closeRequested');
       await tester.pumpAndSettle();
       expect(runtime.window, WindowState.trayHidden);
-      expect(h.owner.active, isFalse);
+      expect(h.owner.active, isTrue);
+      expect(h.port.collected, [mid(1)]);
+      h.add(2);
+      h.clock.advance(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(h.port.admitted, [mid(2)]);
+      expect(h.port.collected.where((id) => id == mid(1)), hasLength(2));
+      expect(h.owner.history(mid(1), 1), hasLength(2));
       final count = h.port.collected.length;
-      h.clock.advance(const Duration(seconds: 10));
-      await tester.pump();
-      expect(h.port.collected, hasLength(count));
       platform.emit('trayOpen');
       await tester.pumpAndSettle();
       expect(h.owner.active, isTrue);
+      expect(h.port.collected, hasLength(count));
       runtime.window = WindowState.minimized;
       runtime.notifyListeners();
       await tester.pump();

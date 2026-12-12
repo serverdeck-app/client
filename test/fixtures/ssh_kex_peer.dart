@@ -88,7 +88,9 @@ final class MemoryKexPeer implements SSHSocket {
         hostKey: hostKey.toPublicKey().encode(),
         clientPublicKey: clientKey,
         serverPublicKey: _kex.publicKey,
-        sharedSecret: _kex.computeSecret(clientKey),
+        encodedSharedSecret: SSHKexUtils.encodeClassicSecret(
+          _kex.computeSecret(clientKey),
+        ),
       );
       exchangeHash = hash;
       late SSHSignature signed;

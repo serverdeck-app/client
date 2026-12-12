@@ -1,19 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:serverdeck/console/console_models.dart';
+import 'package:serverdeck/console/console_owner.dart';
+import 'package:serverdeck/console/console_view.dart';
 import 'package:serverdeck/domain/receipt_book.dart';
 import 'package:serverdeck/journals/journal_owner.dart';
 import 'package:serverdeck/journals/journal_view.dart';
 import 'package:serverdeck/profiles/profile_controller.dart';
 import 'package:serverdeck/profiles/profile_view.dart';
+import 'package:serverdeck/runtime/platform_ports.dart';
 import 'package:serverdeck/software/software_models.dart';
 import 'package:serverdeck/software/software_owner.dart';
 import 'package:serverdeck/software/software_view.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/ui/deck_components.dart';
 
+import '../console/fakes.dart';
 import '../fixtures/feature_harness.dart' show featureTurns;
 import '../journals/journal_owner_test.dart' show FakeJournalConnection;
-import '../software/software_view_test.dart' show SoftwareWidgetHarness;
+import '../software/software_view_test.dart'
+    show SoftwareWidgetHarness, WidgetOperationState;
 import 'server_workflow_test.dart' show WorkflowOperations;
 
 void main() {
@@ -21,6 +27,8 @@ void main() {
   late FakeJournalConnection port;
   late JournalsOwner journals;
   late SoftwareOwner software;
+  late FakeConsolePort consolePort;
+  late ConsoleOwner console;
   late ProfileController controller;
   setUp(() {
     h = SoftwareWidgetHarness();
@@ -41,6 +49,19 @@ void main() {
       newId: h.newId,
       utcNow: h.clock.now,
     );
+    final state = WidgetOperationState(h);
+    consolePort = FakeConsolePort(state.versions)..connected = false;
+    console = ConsoleOwner(
+      actors: h.actors,
+      gate: h.gate,
+      state: state,
+      repository: h.repository,
+      connections: consolePort,
+      configuration: () => const ConsoleConfiguration(),
+      newId: h.newId,
+      monotonicNow: h.clock.monotonic,
+      schedule: h.clock.schedule,
+    );
     final operations = WorkflowOperations()..profile = h.profile;
     controller = ProfileController(
       operations: operations,
@@ -50,7 +71,7 @@ void main() {
     );
   });
   testWidgets(
-    'software logs opens same profile and clears intent for manual tabs',
+    'software actions open logs and console for the selected profile',
     (tester) async {
       try {
         final saved = await tester.runAsync(
@@ -68,19 +89,31 @@ void main() {
           ),
         );
         final id = saved!.value!.entityId;
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: BrandTheme.dark,
-            home: Scaffold(
-              body: ProfileViewPanel(
-                pickKey: () async => null,
-                controller: controller,
-                software: software,
-                journals: journals,
-              ),
+        Future<void> openCard() async {
+          final collection = tester.widget<DeckCollection<SoftwareCardView>>(
+            find.byType(DeckCollection<SoftwareCardView>),
+          );
+          final card = collection.rows.singleWhere(
+            (row) => row.softwareId == id,
+          );
+          collection.actions!(card).whereType<DeckButton>().first.onPressed!();
+          await tester.pumpAndSettle();
+        }
+
+        Widget workspace(PlatformCapabilities capabilities) => MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: ProfileViewPanel(
+              pickKey: () async => null,
+              controller: controller,
+              software: software,
+              journals: journals,
+              consoles: console,
+              capabilities: capabilities,
             ),
           ),
         );
+        await tester.pumpWidget(workspace(PlatformCapabilities.windows));
         await tester.runAsync(() => featureTurns());
         await tester.pumpAndSettle();
         await tester.tap(find.text(h.profile.displayName));
@@ -109,12 +142,40 @@ void main() {
           tester.widget<JournalView>(find.byType(JournalView)).initialService,
           isNull,
         );
+        tester.widget<DeckTabs>(find.byType(DeckTabs)).onSelected!(0);
+        await tester.runAsync(() => featureTurns());
+        await tester.pumpAndSettle();
+        await openCard();
+        tester
+            .widget<DeckButton>(find.byKey(ValueKey('software-console-$id')))
+            .onPressed!();
+        await tester.pumpAndSettle();
+        final terminal = tester.widget<ConsoleView>(find.byType(ConsoleView));
+        expect(terminal.profileId, h.profile.profileId);
+        expect(terminal.connectionRevision, h.profile.connectionRevision);
+        expect(terminal.serverLabel, h.profile.displayName);
+        expect(consolePort.openings, isEmpty);
+
+        await tester.pumpWidget(workspace(PlatformCapabilities.android));
+        await tester.runAsync(() => featureTurns());
+        await tester.pumpAndSettle();
+        expect(find.byType(ConsoleView), findsNothing);
+        expect(find.byType(SoftwareView), findsOneWidget);
+        await openCard();
+        expect(
+          tester
+              .widget<DeckButton>(find.byKey(ValueKey('software-console-$id')))
+              .onPressed,
+          isNull,
+        );
       } finally {
         await tester.pumpWidget(const SizedBox());
         controller.dispose();
         await tester.runAsync(() async {
           await software.dispose();
           await journals.dispose();
+          await console.dispose();
+          await consolePort.events.close();
           await port.stream.close();
           await h.dispose();
         });

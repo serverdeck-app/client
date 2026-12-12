@@ -70,6 +70,7 @@ void main() {
         }
       };
       final transport = StrictSshTransport(
+        allowClassicalSsh: true,
         socket: peer,
         username: 'unit',
         credential: PasswordCredential(

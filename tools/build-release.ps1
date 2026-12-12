@@ -1,7 +1,8 @@
 ﻿param(
     [string]$OutputDirectory = 'output/release',
     [ValidateSet('developer', 'publishable')][string]$Profile = 'publishable',
-    [string]$UpdatePolicy
+    [string]$UpdatePolicy,
+    [string]$PqUpdatePolicy
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +14,12 @@ try {
     }
     if ($Profile -eq 'publishable' -and !$UpdatePolicy) {
         $UpdatePolicy = Join-Path (Get-Location) 'release/update-policy.json'
+    }
+    if ($Profile -eq 'publishable' -and !$PqUpdatePolicy) {
+        $PqUpdatePolicy = Join-Path (Get-Location) 'release/update-policy-pq.json'
+    }
+    if ([bool]$UpdatePolicy -ne [bool]$PqUpdatePolicy -or ($PqUpdatePolicy -and !(Test-Path -LiteralPath $PqUpdatePolicy -PathType Leaf))) {
+        throw 'Both public trust policies are required; run the explicit PQ publisher initializer before building'
     }
     if ($Profile -eq 'publishable' -and !(Test-Path -LiteralPath $UpdatePolicy -PathType Leaf)) {
         throw 'Publishable build requires the checked-in public update policy; developer builds must be requested explicitly'
@@ -32,7 +39,7 @@ try {
     if ($Profile -eq 'publishable') { $policyArguments += '--publishable' }
     $trustResource = ''
     if ($UpdatePolicy) {
-        $policyArguments += @('--policy', (Resolve-Path -LiteralPath $UpdatePolicy).Path)
+        $policyArguments += @('--policy', (Resolve-Path -LiteralPath $UpdatePolicy).Path, '--pq-policy', (Resolve-Path -LiteralPath $PqUpdatePolicy).Path)
         Run-Checked python (@('tools/package-installer.py', '--canonicalize-policy', '--output', $evidence) + $policyArguments)
         $trustResource = "$evidence/trust.rc"
     }
@@ -46,6 +53,7 @@ try {
         throw 'Use Flutter 3.47.7 / Dart 3.13.5'
     }
     Run-Checked python @('tools/check-ssh-vendor.py')
+    Run-Checked python @('tools/check-crypto-vendor.py')
     Run-Checked flutter @('pub', 'get', '--enforce-lockfile')
     Run-Checked flutter @('build', 'windows', '--release', '--no-tree-shake-icons')
     $flutterRoot = Split-Path -Parent (Split-Path -Parent (Get-Command flutter).Source)
@@ -77,6 +85,8 @@ try {
         $packageRoot = ([uri]$package.rootUri).LocalPath
         Copy-Item -LiteralPath (Join-Path $packageRoot 'LICENSE') -Destination "$licenseDirectory/$name.txt"
     }
+    Copy-Item -LiteralPath third_party/mlkem-native/LICENSE -Destination "$licenseDirectory/mlkem-native.txt"
+    Copy-Item -LiteralPath third_party/mldsa-native/LICENSE -Destination "$licenseDirectory/mldsa-native.txt"
     Copy-Item -LiteralPath third_party/dartssh2/LICENSE -Destination "$licenseDirectory/dartssh2.txt"
     Copy-Item -LiteralPath third_party/dartssh2/THIRD_PARTY_NOTICES.txt -Destination "$licenseDirectory/dartssh2-notices.txt"
     Copy-Item -LiteralPath pubspec.lock -Destination "$evidence/pubspec.lock"

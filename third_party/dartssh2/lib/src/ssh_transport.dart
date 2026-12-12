@@ -118,6 +118,9 @@ class SSHTransport {
   final SSHHostkeyChangedHandler? onHostKeyChanged;
 
   final SSHHostSignatureVerifier? onVerifyHostSignature;
+  final Future<SSHKexHybrid> Function()? createHybridKex;
+  String? _verifiedKexName;
+  String? get negotiatedKex => _verifiedKexName;
 
   /// Function called when the transport is ready to send data.
   final SSHTransportReadyHandler? onReady;
@@ -169,6 +172,7 @@ class SSHTransport {
     this.onVerifyHostKey,
     this.onHostKeyChanged,
     this.onVerifyHostSignature,
+    this.createHybridKex,
     this.onReady,
     this.onPacket,
     this.onMessage,
@@ -279,7 +283,14 @@ class SSHTransport {
 
   /// Shared secret derived from the key exchange process. Kept to derive the
   /// cipher IV, cipher key and MAC key.
-  BigInt? _sharedSecret;
+  Uint8List? _encodedSharedSecret;
+
+  void _disposeKexSecrets() {
+    final kex = _kex;
+    if (kex is SSHKexHybrid) kex.dispose();
+    _encodedSharedSecret?.fillRange(0, _encodedSharedSecret!.length, 0);
+    _encodedSharedSecret = null;
+  }
 
   /// A [BlockCipher] to encrypt data sent to the other side.
   BlockCipher? _encryptCipher;
@@ -652,6 +663,8 @@ class SSHTransport {
   Future<void> close() async {
     printDebug?.call('SSHTransport.close');
     if (isClosed) return;
+    _disposeKexSecrets();
+    _verifiedKexName = null;
     _socketSubscription?.cancel();
     _socketSubscription = null;
     _doneCompleter.complete();
@@ -667,6 +680,8 @@ class SSHTransport {
   void closeWithError(SSHError error, [StackTrace? stackTrace]) {
     printDebug?.call('SSHTransport.closeWithError $error');
     if (isClosed) return;
+    _disposeKexSecrets();
+    _verifiedKexName = null;
     _socketSubscription?.cancel();
     _socketSubscription = null;
     _doneCompleter.completeError(error, stackTrace ?? StackTrace.current);
@@ -1397,7 +1412,7 @@ class SSHTransport {
   Uint8List _deriveKey(SSHDeriveKeyType keyType, int keySize) {
     return SSHKexUtils.deriveKey(
       digest: _kexType!.createDigest(),
-      sharedSecret: _sharedSecret!,
+      encodedSharedSecret: _encodedSharedSecret!,
       exchangeHash: _exchangeHash!,
       keyType: keyType,
       sessionId: sessionId!,
@@ -1602,6 +1617,8 @@ class SSHTransport {
 
     if (kex is SSHKexDH) {
       message = SSH_Message_KexDH_Init(e: kex.e);
+    } else if (kex is SSHKexHybrid) {
+      message = SSH_Message_KexECDH_Init(kex.publicKey);
     } else if (kex is SSHKexECDH) {
       message = SSH_Message_KexECDH_Init(kex.publicKey);
     } else {
@@ -1868,7 +1885,7 @@ class SSHTransport {
     );
 
     if (_kexType == null) {
-      throw StateError('No matching key exchange algorithm');
+      throw SSHHandshakeError('No matching key exchange algorithm');
     }
     if (_hostkeyType == null) {
       throw StateError('No matching host key algorithm');
@@ -1894,6 +1911,18 @@ class SSHTransport {
     printDebug?.call('SSHTransport._serverMacType: $_serverMacType');
 
     switch (_kexType) {
+      case SSHKexType.mlkem768x25519:
+        final factory = createHybridKex;
+        if (isServer || factory == null) {
+          throw SSHHandshakeError('Hybrid key exchange is unavailable');
+        }
+        final hybrid = await factory();
+        if (isClosed) {
+          hybrid.dispose();
+          return;
+        }
+        _kex = hybrid;
+        break;
       // Elliptic curve key generation is a single fixed-size scalar multiply,
       // well under a millisecond. Spawning an isolate for it costs several
       // times more than the work it offloads, and the server is timing our
@@ -1961,7 +1990,7 @@ class SSHTransport {
     late Uint8List hostSignature;
     late Uint8List serverKexKey;
     late Uint8List clientKexKey;
-    late BigInt sharedSecret;
+    late Uint8List encodedSecret;
 
     if (kex is SSHKexDH) {
       final message = kexType.isGroupExchange
@@ -1972,7 +2001,22 @@ class SSHTransport {
       hostSignature = message.signature;
       serverKexKey = encodeBigInt(message.f);
       clientKexKey = encodeBigInt(kex.e);
-      sharedSecret = await kex.computeSecretAsync(message.f);
+      encodedSecret = SSHKexUtils.encodeClassicSecret(
+          await kex.computeSecretAsync(message.f));
+    } else if (kex is SSHKexHybrid) {
+      final message = SSH_Message_KexECDH_Reply.decode(payload);
+      hostkey = message.hostPublicKey;
+      hostSignature = message.signature;
+      serverKexKey = message.ecdhPublicKey;
+      clientKexKey = kex.publicKey;
+      Uint8List? rawSecret;
+      try {
+        rawSecret = await kex.computeSecret(serverKexKey);
+        encodedSecret = SSHKexUtils.encodeHybridSecret(rawSecret);
+      } finally {
+        rawSecret?.fillRange(0, rawSecret.length, 0);
+        kex.dispose();
+      }
     } else if (kex is SSHKexECDH) {
       final message = SSH_Message_KexECDH_Reply.decode(payload);
       printTrace?.call('<- $socket: $message');
@@ -1980,11 +2024,18 @@ class SSHTransport {
       hostSignature = message.signature;
       serverKexKey = message.ecdhPublicKey;
       clientKexKey = kex.publicKey;
-      sharedSecret = kex.computeSecret(message.ecdhPublicKey);
+      encodedSecret = SSHKexUtils.encodeClassicSecret(
+          kex.computeSecret(message.ecdhPublicKey));
     } else {
       throw UnimplementedError('$kex');
     }
 
+    if (isClosed) {
+      encodedSecret.fillRange(0, encodedSecret.length, 0);
+      return;
+    }
+    _encodedSharedSecret?.fillRange(0, _encodedSharedSecret!.length, 0);
+    _encodedSharedSecret = encodedSecret;
     final exchangeHash = SSHKexUtils.computeExchangeHash(
       digest: _kexType!.createDigest(),
       groupExchange: kexType.isGroupExchange ? kex as SSHKexDH : null,
@@ -1995,7 +2046,7 @@ class SSHTransport {
       hostKey: hostkey,
       clientPublicKey: clientKexKey,
       serverPublicKey: serverKexKey,
-      sharedSecret: sharedSecret,
+      encodedSharedSecret: encodedSecret,
     );
 
     if (!disableHostkeyVerification) {
@@ -2024,7 +2075,7 @@ class SSHTransport {
 
     _exchangeHash = exchangeHash;
     _sessionId ??= exchangeHash;
-    _sharedSecret = sharedSecret;
+    _verifiedKexName = kexType.name;
 
     final fingerprint = _hostkeyFingerprint(hostkey);
 
@@ -2109,6 +2160,7 @@ class SSHTransport {
     _signalOwnedReady();
     _sentKexInit = false;
     _isFirstKex = false;
+    _disposeKexSecrets();
     _kex = null;
 
     // The reset is deferred to [_processPackets]: this handler runs before the

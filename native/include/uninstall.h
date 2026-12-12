@@ -18,5 +18,6 @@ struct RemovalResult {
 // Requires both leases. The callback durably registers the marked temporary
 // helper's fixed retry command before any owned installation file is removed.
 RemovalResult RemoveInstallation(Files& files, Lease& lease, Registration& registration,
-    const RemovalTicket& ticket, const std::function<void()>& preserveRetry, Checkpoint checkpoint = {});
+    const RemovalTicket& ticket, SetupValidator validateSetup, const std::function<void()>& preserveRetry,
+    Checkpoint checkpoint = {});
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'actor.dart';
 import 'models.dart';
+import '../runtime/update_activity.dart';
 
 /// Typed API shared by controllers/router. No generic dispatch, raw DB or actor JSON.
 /// Business implementations arrive in T006/T010/T013; this is the common contract.
@@ -184,11 +185,13 @@ final class DomainCommandGate {
     required ActorAuthority actors,
     required OperationState state,
     this.onFailure,
+    this.updateActivity,
   }) : _actors = actors,
        _state = state;
   final ActorAuthority _actors;
   final OperationState _state;
   final void Function(Object, StackTrace)? onFailure;
+  final UpdateActivity? updateActivity;
   static const maxQueuedCommands = 64;
   Future<void> _tail = Future.value();
   bool _accepting = true;
@@ -197,9 +200,10 @@ final class DomainCommandGate {
 
   Future<OperationResult<T>> submit<T extends PublicValue>(
     CommandActor actor,
-    FutureOr<T> Function(CommandContext context) action,
-  ) async {
-    final outcome = await _enqueue(actor, action);
+    FutureOr<T> Function(CommandContext context) action, {
+    bool blocksUpdate = true,
+  }) async {
+    final outcome = await _enqueue(actor, action, blocksUpdate: blocksUpdate);
     if (outcome.error != null) return OperationResult.failure(outcome.error!);
     return OperationResult.success(outcome.value as T, outcome.meta!);
   }
@@ -219,8 +223,9 @@ final class DomainCommandGate {
 
   Future<_CommandOutcome<T>> _enqueue<T>(
     CommandActor actor,
-    FutureOr<T> Function(CommandContext context) action,
-  ) {
+    FutureOr<T> Function(CommandContext context) action, {
+    bool blocksUpdate = true,
+  }) {
     // Preliminary fail-closed check avoids admitting stale actors into the queue.
     // It never replaces the canonical admission/boundary/response checks below.
     try {
@@ -243,6 +248,9 @@ final class DomainCommandGate {
       );
     }
     final result = Completer<_CommandOutcome<T>>();
+    final release = blocksUpdate
+        ? updateActivity?.begin(UpdateBlocker.data)
+        : null;
     _queued++;
     _tail = _tail.then((_) async {
       _queued--;
@@ -291,7 +299,9 @@ final class DomainCommandGate {
         }
       }
     });
-    return result.future;
+    return release == null
+        ? result.future
+        : result.future.whenComplete(release);
   }
 
   OperationFailure _failure(Object error, StackTrace stack) {

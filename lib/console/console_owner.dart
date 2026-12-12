@@ -9,6 +9,7 @@ import '../domain/app_operations.dart';
 import '../domain/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 import '../storage/domain_repository.dart';
 import 'console_models.dart';
 import 'console_port.dart';
@@ -31,6 +32,7 @@ final class ConsoleOwner
     required this.connections,
     required this.configuration,
     required this.newId,
+    this.updateActivity,
     Duration Function()? monotonicNow,
     ScheduleOwnedDeadline? schedule,
   }) : _monotonic = monotonicNow,
@@ -44,13 +46,15 @@ final class ConsoleOwner
   final ConsoleConnectionPort connections;
   final ConsoleConfiguration Function() configuration;
   final String Function() newId;
+  final UpdateActivity? updateActivity;
   final Duration Function()? _monotonic;
   final ScheduleOwnedDeadline _schedule;
   final _clock = Stopwatch()..start();
   late final _replay = ConsoleReplayBook(actors.ownerEpoch);
   final _notifier = _ConsoleNotifier();
-  static const _perProfileLimit = 4, _globalLimit = 16;
+  static const _perProfileLimit = 8, _globalLimit = 32;
   final _sessions = <String, _ConsoleSession>{};
+  final _updateSessions = <String, VoidCallback>{};
   final _history = <String, _ConsoleSession>{};
 
   final _selectedSessions = <String, String>{};
@@ -88,12 +92,16 @@ final class ConsoleOwner
   }
 
   void _track(Future<void> pending) {
+    final release = updateActivity?.begin(UpdateBlocker.console);
     final handled = pending.then<void>(
       (_) {},
       onError: (Object _, StackTrace __) {},
     );
     _pending.add(handled);
-    handled.whenComplete(() => _pending.remove(handled));
+    handled.whenComplete(() {
+      _pending.remove(handled);
+      release?.call();
+    });
   }
 
   void _checkCaller(ConsoleCaller caller) {
@@ -136,6 +144,25 @@ final class ConsoleOwner
   );
   List<ConsoleSessionView> sessionsFor(String profileId) =>
       _viewsFor(profileId, _allSessions);
+
+  String? capacityWarning(String profileId) {
+    var profileCount = 0;
+    var total = 0;
+    for (final session in _sessions.values) {
+      if (session.binding?.isTransportClosed() == true ||
+          _channelFailure(session) != null)
+        continue;
+      total++;
+      if (session.profileId == profileId) profileCount++;
+    }
+    if (profileCount < _perProfileLimit && total < _globalLimit) return null;
+    return [
+      if (profileCount >= _perProfileLimit)
+        'В профиле открыто консолей: $profileCount (порог $_perProfileLimit).',
+      if (total >= _globalLimit)
+        'Всего открыто консолей: $total (порог $_globalLimit).',
+    ].join(' ');
+  }
 
   List<ConsoleSessionView> liveSessionsFor(String profileId) =>
       _viewsFor(profileId, _sessions.values);
@@ -237,10 +264,8 @@ final class ConsoleOwner
       _sanitizeSessions();
       if (!isCanonicalUuid(profileId))
         throw const OperationFailure(FailureCode.invalidArgument);
-      if (_sessions.length >= _globalLimit ||
-          _sessions.values.where((s) => s.profileId == profileId).length >=
-              _perProfileLimit) {
-        throw const OperationFailure(FailureCode.resourceExhausted);
+      for (final session in _sessions.values.toList()) {
+        _retireIfChannelAborted(session);
       }
       final settings = configuration();
       final shell = settings.profile(shellProfileId ?? settings.defaultId);
@@ -260,6 +285,10 @@ final class ConsoleOwner
         engine: model,
       );
       _sessions[sessionId] = session;
+      final activity = updateActivity;
+      if (activity != null) {
+        _updateSessions[sessionId] = activity.begin(UpdateBlocker.console);
+      }
       final lease = _issue(session, caller);
       model.terminal.onOutput = (text) => _keyboard(session, text);
       session.deadline = _schedule(const Duration(seconds: 15), () {
@@ -275,6 +304,7 @@ final class ConsoleOwner
         sessionId: sessionId,
         generation: 1,
         state: 'opening',
+        capacityWarning: capacityWarning(profileId),
         leaseToken: lease.token,
         operationSequence: operationSequence ?? 0,
       );
@@ -433,6 +463,7 @@ final class ConsoleOwner
     required bool abort,
   }) {
     _sessions.remove(session.id);
+    _updateSessions.remove(session.id)?.call();
     _visible.remove(session.id);
     if (!session.ready.isCompleted)
       session.ready.completeError(const WorkCancelled());
@@ -481,9 +512,12 @@ final class ConsoleOwner
       ..freeze();
   }
 
+  String? _channelFailure(_ConsoleSession session) =>
+      session.channel?.failure ?? session.opening?.failure?.name;
+
   bool _retireIfChannelAborted(_ConsoleSession session) {
     if (_retireIfTransportClosed(session)) return true;
-    final failure = session.channel?.failure ?? session.opening?.failure?.name;
+    final failure = _channelFailure(session);
     if (failure != null) {
       _terminate(session, 'error', failure);
       return true;

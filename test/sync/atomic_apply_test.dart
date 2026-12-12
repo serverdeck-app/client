@@ -53,6 +53,63 @@ void main() {
       expect(cardContent(stored).toJson(), incoming.toJson());
     },
   );
+  for (final changeBinding in [false, true]) {
+    test(
+      'remote apply preserves local SSH exception only for unchanged profile binding: $changeBinding',
+      () async {
+        final id = await h.feature.create();
+        final local = h.feature.repository.state.profiles[id]!;
+        local.allowClassicalSsh = true;
+        final value = data.profile(number: 10);
+        (value['profile']! as Map)
+          ..['profileId'] = id
+          ..['originalHost'] = changeBinding
+              ? 'other.invalid'
+              : local.originalHost
+          ..['port'] = local.port
+          ..['username'] = local.username;
+        final incoming = PortableSyncProfile.parse(value);
+        expect(
+          incoming.toJson()['profile'],
+          isNot(contains('allowClassicalSsh')),
+        );
+        final remote = await h.remote([incoming]);
+        await h.run(remote, choice: SyncMergeChoice.server);
+        expect(
+          h.feature.repository.state.profiles[id]!.allowClassicalSsh,
+          !changeBinding,
+        );
+        await h.transfer.withExportedProfile(
+          h.transfer.capture(h.access.context),
+          id,
+          (content, _) {
+            expect(
+              content.toJson()['profile'],
+              isNot(contains('allowClassicalSsh')),
+            );
+          },
+          cancellation: WorkCancellation(),
+        );
+      },
+    );
+  }
+  test(
+    'a newly imported profile has no local classical SSH exception',
+    () async {
+      final remote = await h.remote([profile(50)]);
+      await h.run(remote, choice: SyncMergeChoice.server);
+      expect(
+        h.feature.repository.state.profiles[data.id(50)]!.allowClassicalSsh,
+        isFalse,
+      );
+      final forbidden = data.profile(number: 60);
+      (forbidden['profile']! as Map)['allowClassicalSsh'] = true;
+      expect(
+        () => PortableSyncProfile.parse(forbidden),
+        throwsA(isA<OperationFailure>()),
+      );
+    },
+  );
   test('whole-set replacement at the same endpoint retains exact local accepted trust', () async {
     final id = await h.feature.create(), session = await h.connected(id);
     final original = h

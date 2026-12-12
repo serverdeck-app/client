@@ -2,11 +2,11 @@ diff --git a/SERVERDECK.md b/SERVERDECK.md
 new file mode 100644
 --- /dev/null
 +++ b/SERVERDECK.md
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,87 @@
 +# ServerDeck policy variant
 +
 +Upstream source and MIT license are preserved. UPSTREAM.json records archive and
-+per-file pristine hashes; patches/dartssh2-4.1.0-policy.patch records the three
++per-file pristine hashes; patches/dartssh2-4.1.0-policy.patch records the reviewed
 +changed library files. Upstream README examples describe upstream defaults, not
 +this stricter application variant.
 +
@@ -80,6 +80,16 @@ new file mode 100644
 +queued gate callback is latched inactive; up to64 such active/retired admissions
 +are retained until their original callbacks settle. Committed ciphertext keeps
 +its flush/FIFO reservation independently from an action's returned unknown outcome.
++
++## Hybrid client exchange (2026-12-08)
++
++Injected async SSHKexHybrid owns ephemeral state; vendor never loads native code.
++Registered mlkem768x25519-sha256 uses exact byte-preserving SSH string K in H and
++all derivation/rekey paths, unlike classical mpint. Closed or replaced exchanges
++dispose private state and encoded secret buffers. Signature checks precede exposing
++negotiated method; application policy controls whether classical KEX is offered.
++No alternate retry after a hybrid error. Public registry is contractVersion5 with
++unchanged MCP protocol2025-11-25; policy mutation remains local UI only.
 diff --git a/THIRD_PARTY_NOTICES.txt b/THIRD_PARTY_NOTICES.txt
 new file mode 100644
 --- /dev/null
@@ -178,6 +188,30 @@ new file mode 100644
 +    avoid_print: false
 +    prefer_single_quotes: false
 +    unawaited_futures: false
+diff --git a/lib/dartssh2.dart b/lib/dartssh2.dart
+--- a/lib/dartssh2.dart
++++ b/lib/dartssh2.dart
+@@ -41,3 +41,5 @@
+ export 'src/http/http_exception.dart';
+ export 'src/http/http_content_type.dart';
+ export 'src/http/http_headers.dart';
++
++export 'src/ssh_kex.dart' show SSHKexHybrid;
+diff --git a/lib/src/algorithm/ssh_kex_type.dart b/lib/src/algorithm/ssh_kex_type.dart
+--- a/lib/src/algorithm/ssh_kex_type.dart
++++ b/lib/src/algorithm/ssh_kex_type.dart
+@@ -2,6 +2,11 @@
+ import 'package:pointycastle/export.dart';
+ 
+ class SSHKexType extends SSHAlgorithm {
++  static const mlkem768x25519 = SSHKexType._(
++    name: 'mlkem768x25519-sha256',
++    digestFactory: digestSha256,
++  );
++
+   static const x25519 = SSHKexType._(
+     name: 'curve25519-sha256@libssh.org',
+     digestFactory: digestSha256,
 diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
 --- a/lib/src/ssh_channel.dart
 +++ b/lib/src/ssh_channel.dart
@@ -337,7 +371,15 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
 diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 --- a/lib/src/ssh_client.dart
 +++ b/lib/src/ssh_client.dart
-@@ -28,6 +28,8 @@
+@@ -15,6 +15,7 @@
+ import 'package:dartssh2/src/ssh_identity.dart';
+ import 'package:dartssh2/src/ssh_session.dart';
+ import 'package:dartssh2/src/ssh_transport.dart';
++import 'package:dartssh2/src/ssh_kex.dart';
+ import 'package:dartssh2/src/utils/async_queue.dart';
+ import 'package:dartssh2/src/utils/auth_methods.dart';
+ import 'package:dartssh2/src/utils/pending_requests.dart';
+@@ -28,6 +29,8 @@
  import 'package:dartssh2/src/ssh_userauth.dart';
  import 'package:meta/meta.dart';
  
@@ -346,7 +388,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
  /// https://datatracker.ietf.org/doc/html/rfc4252#section-8
  typedef SSHPasswordRequestHandler = FutureOr<String?> Function();
  
-@@ -169,15 +171,15 @@
+@@ -169,15 +172,16 @@
    /// Crypto algorithms available for the client.
    final SSHAlgorithms algorithms;
  
@@ -367,19 +409,21 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +  final SSHHostkeyChangedHandler? onHostKeyChanged;
 +
 +  final SSHHostSignatureVerifier? onVerifyHostSignature;
++  final Future<SSHKexHybrid> Function()? createHybridKex;
  
    /// List of identities (key pairs or external signers) to use for
    /// authentication. Set this field to enable authentication with public key.
-@@ -286,6 +288,8 @@
+@@ -286,6 +290,9 @@
      this.printTrace,
      this.algorithms = const SSHAlgorithms(),
      this.onVerifyHostKey,
 +    this.onHostKeyChanged,
 +    this.onVerifyHostSignature,
++    this.createHybridKex,
      this.identities,
      this.hostbasedIdentities,
      this.hostName,
-@@ -304,6 +308,19 @@
+@@ -304,6 +311,19 @@
      this.pipelineChannelRequests = false,
      String ident = 'DartSSH_2.0',
    }) : ident = _validateIdent(ident) {
@@ -399,16 +443,17 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
      _transport = SSHTransport(
        socket,
        isServer: false,
-@@ -311,6 +328,8 @@
+@@ -311,6 +331,9 @@
        printTrace: printTrace,
        algorithms: algorithms,
        onVerifyHostKey: onVerifyHostKey,
 +      onHostKeyChanged: onHostKeyChanged,
 +      onVerifyHostSignature: onVerifyHostSignature,
++      createHybridKex: createHybridKex,
        onReady: _handleTransportReady,
        onMessage: _handlePacket,
        disableHostkeyVerification: disableHostkeyVerification,
-@@ -385,6 +404,55 @@
+@@ -385,6 +408,55 @@
    );
  
    final _channels = <int, SSHChannelController>{};
@@ -464,7 +509,15 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
  
    final _authMethodsLeft = Queue<SSHAuthMethod>();
  
-@@ -930,6 +998,8 @@
+@@ -420,6 +492,7 @@
+   /// "SSH-2.0-OpenSSH_7.4p1". May be null if the handshake has not yet
+   /// completed.
+   String? get remoteVersion => _transport.remoteVersion;
++  String? get negotiatedKex => _transport.negotiatedKex;
+ 
+   /// Whether strict key exchange is in effect for this connection.
+   ///
+@@ -930,6 +1003,8 @@
  
    /// Close all channels that are currently open.
    void _closeChannels([Object? error, StackTrace? stackTrace]) {
@@ -473,7 +526,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
      for (final channel in _channels.values) {
        channel.destroy(error, stackTrace);
        _channelIdAllocator.release(channel.localId);
-@@ -1139,7 +1209,8 @@
+@@ -1139,7 +1214,8 @@
          'Authentication partially succeeded with '
          '${_currentAuthMethod?.name}',
        );
@@ -483,7 +536,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
      } else {
        _markCurrentAuthMethodAttempted();
      }
-@@ -1468,6 +1539,7 @@
+@@ -1468,6 +1544,7 @@
      _requirePendingChannelOpen(message.recipientChannel, 'failure');
  
      _channelIdAllocator.release(message.recipientChannel);
@@ -491,7 +544,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
      _pendingChannelOpens.fail(
        message.recipientChannel,
        SSHChannelOpenError(message.reasonCode, message.description),
-@@ -1524,6 +1596,7 @@
+@@ -1524,6 +1601,7 @@
        channel.handleMessage(message);
        _channels.remove(message.recipientChannel);
        _channelIdAllocator.release(message.recipientChannel);
@@ -499,7 +552,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
      }
    }
  
-@@ -1554,9 +1627,7 @@
+@@ -1554,9 +1632,7 @@
        _preferredAuthMethods.add(SSHAuthMethod.hostbased);
      }
  
@@ -510,7 +563,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
  
      _tryNextAuthMethod();
    }
-@@ -1741,16 +1812,6 @@
+@@ -1741,16 +1817,6 @@
      }
    }
  
@@ -527,7 +580,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
    Future<SSHChannelController> _openSessionChannel() {
      final localChannelId = _channelIdAllocator.allocate();
  
-@@ -1831,19 +1892,30 @@
+@@ -1831,19 +1897,30 @@
        throw SSHStateError('Channel $localChannelId is already open');
      }
  
@@ -559,7 +612,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
      return channelController;
    }
  
-@@ -1855,6 +1927,144 @@
+@@ -1855,6 +1932,144 @@
    }
  }
  
@@ -732,6 +785,78 @@ diff --git a/lib/src/ssh_errors.dart b/lib/src/ssh_errors.dart
 +  @override
 +  final String message = 'SSH receive buffer limit exceeded';
 +}
+diff --git a/lib/src/ssh_kex.dart b/lib/src/ssh_kex.dart
+--- a/lib/src/ssh_kex.dart
++++ b/lib/src/ssh_kex.dart
+@@ -10,3 +10,11 @@
+ 
+   BigInt computeSecret(Uint8List remotePublicKey);
+ }
++
++/// Injected RFC10042 client exchange. Owns ephemeral private material until
++/// dispose; computeSecret returns the raw32 hybrid hash, never a BigInt/mpint.
++abstract class SSHKexHybrid implements SSHKex {
++  Uint8List get publicKey;
++  Future<Uint8List> computeSecret(Uint8List peerReply);
++  void dispose();
++}
+diff --git a/lib/src/ssh_kex_utils.dart b/lib/src/ssh_kex_utils.dart
+--- a/lib/src/ssh_kex_utils.dart
++++ b/lib/src/ssh_kex_utils.dart
+@@ -6,6 +6,17 @@
+ import 'package:pointycastle/export.dart';
+ 
+ abstract class SSHKexUtils {
++  static Uint8List encodeClassicSecret(BigInt value) {
++    final writer = SSHMessageWriter()..writeMpint(value);
++    return writer.takeBytes();
++  }
++
++  static Uint8List encodeHybridSecret(Uint8List value) {
++    if (value.length != 32) throw ArgumentError('Invalid hybrid secret size');
++    final writer = SSHMessageWriter()..writeString(value);
++    return writer.takeBytes();
++  }
++
+   /// The first algorithm on the client's name-list and is also supported by the
+   /// server must be chosen. (rfc4253, section 7.1)
+   static T? selectAlgorithm<T extends SSHAlgorithm>({
+@@ -40,7 +51,7 @@
+     required Uint8List hostKey,
+     required Uint8List clientPublicKey,
+     required Uint8List serverPublicKey,
+-    required BigInt sharedSecret,
++    required Uint8List encodedSharedSecret,
+   }) {
+     final writer = SSHMessageWriter();
+     writer.writeUtf8(clientVersion);
+@@ -59,7 +70,7 @@
+ 
+     writer.writeString(clientPublicKey);
+     writer.writeString(serverPublicKey);
+-    writer.writeMpint(sharedSecret);
++    writer.writeBytes(encodedSharedSecret);
+ 
+     final message = writer.takeBytes();
+     digest.update(message, 0, message.length);
+@@ -71,7 +82,7 @@
+   /// Derive various keys from the exchange hash.
+   static Uint8List deriveKey({
+     required Digest digest,
+-    required BigInt sharedSecret,
++    required Uint8List encodedSharedSecret,
+     required Uint8List exchangeHash,
+     required SSHDeriveKeyType keyType,
+     required Uint8List sessionId,
+@@ -81,7 +92,7 @@
+ 
+     while (result.length < keySize) {
+       final writer = SSHMessageWriter();
+-      writer.writeMpint(sharedSecret);
++      writer.writeBytes(encodedSharedSecret);
+       writer.writeBytes(exchangeHash);
+       if (result.isEmpty) {
+         writer.writeUint8(keyType.magicChar);
 diff --git a/lib/src/ssh_owned_pty.dart b/lib/src/ssh_owned_pty.dart
 new file mode 100644
 --- /dev/null
@@ -1121,7 +1246,7 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
  );
  
  Uint8List _hostkeyFingerprint(Uint8List hostkey) {
-@@ -98,6 +113,11 @@
+@@ -98,6 +113,14 @@
    /// Function called when the hostkey has been received. Returns true if the
    /// hostkey is valid, false to reject key and disconnect.
    final SSHHostkeyVerifyHandler? onVerifyHostKey;
@@ -1130,19 +1255,23 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
 +  final SSHHostkeyChangedHandler? onHostKeyChanged;
 +
 +  final SSHHostSignatureVerifier? onVerifyHostSignature;
++  final Future<SSHKexHybrid> Function()? createHybridKex;
++  String? _verifiedKexName;
++  String? get negotiatedKex => _verifiedKexName;
  
    /// Function called when the transport is ready to send data.
    final SSHTransportReadyHandler? onReady;
-@@ -147,6 +167,8 @@
+@@ -147,6 +170,9 @@
      this.printTrace,
      this.algorithms = const SSHAlgorithms(),
      this.onVerifyHostKey,
 +    this.onHostKeyChanged,
 +    this.onVerifyHostSignature,
++    this.createHybridKex,
      this.onReady,
      this.onPacket,
      this.onMessage,
-@@ -249,6 +271,7 @@
+@@ -249,6 +275,7 @@
    /// only latches whether verification ever succeeded, not which key it
    /// succeeded for.
    Uint8List? _verifiedHostkeyFingerprint;
@@ -1150,7 +1279,23 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
  
    /// Host key type verified during the first key exchange, checked alongside
    /// [_verifiedHostkeyFingerprint] on rekey.
-@@ -367,6 +390,40 @@
+@@ -256,7 +283,14 @@
+ 
+   /// Shared secret derived from the key exchange process. Kept to derive the
+   /// cipher IV, cipher key and MAC key.
+-  BigInt? _sharedSecret;
++  Uint8List? _encodedSharedSecret;
++
++  void _disposeKexSecrets() {
++    final kex = _kex;
++    if (kex is SSHKexHybrid) kex.dispose();
++    _encodedSharedSecret?.fillRange(0, _encodedSharedSecret!.length, 0);
++    _encodedSharedSecret = null;
++  }
+ 
+   /// A [BlockCipher] to encrypt data sent to the other side.
+   BlockCipher? _encryptCipher;
+@@ -367,6 +401,40 @@
    /// (if encryption has been negotiated), and writes the bytes to the underlying socket.
    /// If a key exchange is currently in progress, packets are queued and sent after
    /// the key exchange completes (except for key exchange control messages which bypass the queue).
@@ -1191,7 +1336,12 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
    void sendPacket(Uint8List data) {
      if (isClosed) {
        throw SSHStateError('Transport is closed');
-@@ -598,6 +655,7 @@
+@@ -595,9 +663,12 @@
+   Future<void> close() async {
+     printDebug?.call('SSHTransport.close');
+     if (isClosed) return;
++    _disposeKexSecrets();
++    _verifiedKexName = null;
      _socketSubscription?.cancel();
      _socketSubscription = null;
      _doneCompleter.complete();
@@ -1199,7 +1349,12 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
      _failPendingRekey(
        SSHStateError('Transport closed before the key exchange completed'),
        StackTrace.current,
-@@ -612,6 +670,7 @@
+@@ -609,9 +680,12 @@
+   void closeWithError(SSHError error, [StackTrace? stackTrace]) {
+     printDebug?.call('SSHTransport.closeWithError $error');
+     if (isClosed) return;
++    _disposeKexSecrets();
++    _verifiedKexName = null;
      _socketSubscription?.cancel();
      _socketSubscription = null;
      _doneCompleter.completeError(error, stackTrace ?? StackTrace.current);
@@ -1207,7 +1362,7 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
      _failPendingRekey(error, stackTrace ?? StackTrace.current);
      socket.destroy();
    }
-@@ -633,7 +692,13 @@
+@@ -633,7 +707,13 @@
    }
  
    /// Callback triggered when new raw bytes are received from the socket.
@@ -1221,7 +1376,16 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
      _buffer.add(data);
      _hasNewData = true;
      _scheduleProcessData();
-@@ -1381,33 +1446,94 @@
+@@ -1332,7 +1412,7 @@
+   Uint8List _deriveKey(SSHDeriveKeyType keyType, int keySize) {
+     return SSHKexUtils.deriveKey(
+       digest: _kexType!.createDigest(),
+-      sharedSecret: _sharedSecret!,
++      encodedSharedSecret: _encodedSharedSecret!,
+       exchangeHash: _exchangeHash!,
+       keyType: keyType,
+       sessionId: sessionId!,
+@@ -1381,33 +1461,94 @@
      return writer.takeBytes();
    }
  
@@ -1339,7 +1503,103 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
      }
    }
  
-@@ -1874,11 +2000,25 @@
+@@ -1476,6 +1617,8 @@
+ 
+     if (kex is SSHKexDH) {
+       message = SSH_Message_KexDH_Init(e: kex.e);
++    } else if (kex is SSHKexHybrid) {
++      message = SSH_Message_KexECDH_Init(kex.publicKey);
+     } else if (kex is SSHKexECDH) {
+       message = SSH_Message_KexECDH_Init(kex.publicKey);
+     } else {
+@@ -1742,7 +1885,7 @@
+     );
+ 
+     if (_kexType == null) {
+-      throw StateError('No matching key exchange algorithm');
++      throw SSHHandshakeError('No matching key exchange algorithm');
+     }
+     if (_hostkeyType == null) {
+       throw StateError('No matching host key algorithm');
+@@ -1768,6 +1911,18 @@
+     printDebug?.call('SSHTransport._serverMacType: $_serverMacType');
+ 
+     switch (_kexType) {
++      case SSHKexType.mlkem768x25519:
++        final factory = createHybridKex;
++        if (isServer || factory == null) {
++          throw SSHHandshakeError('Hybrid key exchange is unavailable');
++        }
++        final hybrid = await factory();
++        if (isClosed) {
++          hybrid.dispose();
++          return;
++        }
++        _kex = hybrid;
++        break;
+       // Elliptic curve key generation is a single fixed-size scalar multiply,
+       // well under a millisecond. Spawning an isolate for it costs several
+       // times more than the work it offloads, and the server is timing our
+@@ -1835,7 +1990,7 @@
+     late Uint8List hostSignature;
+     late Uint8List serverKexKey;
+     late Uint8List clientKexKey;
+-    late BigInt sharedSecret;
++    late Uint8List encodedSecret;
+ 
+     if (kex is SSHKexDH) {
+       final message = kexType.isGroupExchange
+@@ -1846,7 +2001,22 @@
+       hostSignature = message.signature;
+       serverKexKey = encodeBigInt(message.f);
+       clientKexKey = encodeBigInt(kex.e);
+-      sharedSecret = await kex.computeSecretAsync(message.f);
++      encodedSecret = SSHKexUtils.encodeClassicSecret(
++          await kex.computeSecretAsync(message.f));
++    } else if (kex is SSHKexHybrid) {
++      final message = SSH_Message_KexECDH_Reply.decode(payload);
++      hostkey = message.hostPublicKey;
++      hostSignature = message.signature;
++      serverKexKey = message.ecdhPublicKey;
++      clientKexKey = kex.publicKey;
++      Uint8List? rawSecret;
++      try {
++        rawSecret = await kex.computeSecret(serverKexKey);
++        encodedSecret = SSHKexUtils.encodeHybridSecret(rawSecret);
++      } finally {
++        rawSecret?.fillRange(0, rawSecret.length, 0);
++        kex.dispose();
++      }
+     } else if (kex is SSHKexECDH) {
+       final message = SSH_Message_KexECDH_Reply.decode(payload);
+       printTrace?.call('<- $socket: $message');
+@@ -1854,11 +2024,18 @@
+       hostSignature = message.signature;
+       serverKexKey = message.ecdhPublicKey;
+       clientKexKey = kex.publicKey;
+-      sharedSecret = kex.computeSecret(message.ecdhPublicKey);
++      encodedSecret = SSHKexUtils.encodeClassicSecret(
++          kex.computeSecret(message.ecdhPublicKey));
+     } else {
+       throw UnimplementedError('$kex');
+     }
+ 
++    if (isClosed) {
++      encodedSecret.fillRange(0, encodedSecret.length, 0);
++      return;
++    }
++    _encodedSharedSecret?.fillRange(0, _encodedSharedSecret!.length, 0);
++    _encodedSharedSecret = encodedSecret;
+     final exchangeHash = SSHKexUtils.computeExchangeHash(
+       digest: _kexType!.createDigest(),
+       groupExchange: kexType.isGroupExchange ? kex as SSHKexDH : null,
+@@ -1869,22 +2046,36 @@
+       hostKey: hostkey,
+       clientPublicKey: clientKexKey,
+       serverPublicKey: serverKexKey,
+-      sharedSecret: sharedSecret,
++      encodedSharedSecret: encodedSecret,
+     );
  
      if (!disableHostkeyVerification) {
        printDebug?.call('SSHTransport._verifyHostkey');
@@ -1370,7 +1630,14 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
        if (!verified) throw SSHHostkeyError('Signature verification failed');
      }
  
-@@ -1894,9 +2034,8 @@
+     _exchangeHash = exchangeHash;
+     _sessionId ??= exchangeHash;
+-    _sharedSecret = sharedSecret;
++    _verifiedKexName = kexType.name;
+ 
+     final fingerprint = _hostkeyFingerprint(hostkey);
+ 
+@@ -1894,9 +2085,8 @@
        // the same key the user (or [onVerifyHostKey]) already approved.
        // OpenSSH rejects a host key change during rekey; do the same.
        final verifiedFingerprint = _verifiedHostkeyFingerprint;
@@ -1382,7 +1649,7 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
          closeWithError(
            SSHHostkeyError(
              'Host key changed during rekey: was $_verifiedHostkeyType '
-@@ -1905,6 +2044,11 @@
+@@ -1905,6 +2095,11 @@
              '${utf8.decode(fingerprint, allowMalformed: true)}',
            ),
          );
@@ -1394,7 +1661,7 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
          return;
        }
        _sendNewKeys();
-@@ -1917,9 +2061,14 @@
+@@ -1917,9 +2112,14 @@
      // bracket it in the debug log rather than leaving a silent gap.
      printDebug?.call('SSHTransport.onVerifyHostKey');
      final userVerified = onVerifyHostKey != null
@@ -1411,7 +1678,7 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
  
      if (!userVerified) {
        closeWithError(SSHHostkeyError('Hostkey verification failed'));
-@@ -1928,6 +2077,7 @@
+@@ -1928,6 +2128,7 @@
  
      _hostkeyVerified = true;
      _verifiedHostkeyFingerprint = fingerprint;
@@ -1419,11 +1686,14 @@ diff --git a/lib/src/ssh_transport.dart b/lib/src/ssh_transport.dart
      _verifiedHostkeyType = _hostkeyType;
      _sendNewKeys();
      _applyLocalKeys();
-@@ -1956,6 +2106,7 @@
+@@ -1956,8 +2157,10 @@
  
      // Key exchange round finished.
      _kexInProgress = false;
 +    _signalOwnedReady();
      _sentKexInit = false;
      _isFirstKex = false;
++    _disposeKexSecrets();
      _kex = null;
+ 
+     // The reset is deferred to [_processPackets]: this handler runs before the

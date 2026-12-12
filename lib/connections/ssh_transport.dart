@@ -16,35 +16,47 @@ import '../monitoring/linux_metrics.dart';
 import '../monitoring/monitoring_models.dart';
 import 'host_signature.dart';
 import 'private_signer.dart';
+import 'pq_kex.dart';
+import '../crypto/native_crypto.dart';
 
+const _classicalKex = [
+  SSHKexType.x25519Rfc,
+  SSHKexType.x25519,
+  SSHKexType.nistp521,
+  SSHKexType.nistp384,
+  SSHKexType.nistp256,
+  SSHKexType.dhGexSha256,
+  SSHKexType.dh14Sha256,
+];
+const _hostAlgorithms = [
+  SSHHostkeyType.ed25519,
+  SSHHostkeyType.rsaSha512,
+  SSHHostkeyType.rsaSha256,
+];
+const _cipherAlgorithms = [
+  SSHCipherType.aes256gcm,
+  SSHCipherType.aes128gcm,
+  SSHCipherType.chacha20poly1305,
+  SSHCipherType.aes256ctr,
+  SSHCipherType.aes128ctr,
+];
+const _macAlgorithms = [
+  SSHMacType.hmacSha256Etm,
+  SSHMacType.hmacSha512Etm,
+  SSHMacType.hmacSha256,
+  SSHMacType.hmacSha512,
+];
 const strictSshAlgorithms = SSHAlgorithms(
-  kex: [
-    SSHKexType.x25519Rfc,
-    SSHKexType.x25519,
-    SSHKexType.nistp521,
-    SSHKexType.nistp384,
-    SSHKexType.nistp256,
-    SSHKexType.dhGexSha256,
-    SSHKexType.dh14Sha256,
-  ],
-  hostkey: [
-    SSHHostkeyType.ed25519,
-    SSHHostkeyType.rsaSha512,
-    SSHHostkeyType.rsaSha256,
-  ],
-  cipher: [
-    SSHCipherType.aes256gcm,
-    SSHCipherType.aes128gcm,
-    SSHCipherType.chacha20poly1305,
-    SSHCipherType.aes256ctr,
-    SSHCipherType.aes128ctr,
-  ],
-  mac: [
-    SSHMacType.hmacSha256Etm,
-    SSHMacType.hmacSha512Etm,
-    SSHMacType.hmacSha256,
-    SSHMacType.hmacSha512,
-  ],
+  kex: [SSHKexType.mlkem768x25519],
+  hostkey: _hostAlgorithms,
+  cipher: _cipherAlgorithms,
+  mac: _macAlgorithms,
+);
+const compatibleSshAlgorithms = SSHAlgorithms(
+  kex: [SSHKexType.mlkem768x25519, ..._classicalKex],
+  hostkey: _hostAlgorithms,
+  cipher: _cipherAlgorithms,
+  mac: _macAlgorithms,
 );
 
 final class HostObservation {
@@ -139,6 +151,10 @@ typedef AdmitSshWrite = Future<void> Function(void Function() actualWrite);
 
 /// One already-dialed owned socket. No shell, channel, exec or raw-client API.
 /// Root owns the shared crypto pools, trust/prompt effects and attempt budget.
+abstract interface class NegotiatedSshConnection {
+  String? get negotiatedKex;
+}
+
 abstract interface class SshConnection {
   Future<void> get authenticated;
   Future<OperationFailure?> get ended;
@@ -158,6 +174,7 @@ abstract interface class MonitoringSshConnection {
 final class StrictSshTransport
     implements
         SshConnection,
+        NegotiatedSshConnection,
         MonitoringSshConnection,
         JournalSshConnection,
         ConsoleSshConnection {
@@ -174,6 +191,8 @@ final class StrictSshTransport
     required Future<String?> Function() requestPassphrase,
     required Duration Function() remainingBudget,
     required WorkCancellation cancellation,
+    bool allowClassicalSsh = false,
+    PqCryptoPool? pqCrypto,
   }) : _credential = credential,
        _checkAuthentication = checkAuthentication {
     _socket = _AdmittedSocket(socket, admitWrite, _fail);
@@ -200,7 +219,17 @@ final class StrictSshTransport
       _client = SSHClient(
         _socket,
         username: username,
-        algorithms: strictSshAlgorithms,
+        algorithms: allowClassicalSsh
+            ? compatibleSshAlgorithms
+            : strictSshAlgorithms,
+        createHybridKex: () {
+          if (pqCrypto == null) throw const NativeCryptoFailure();
+          return PqHybridExchange.create(
+            pqCrypto,
+            cancellation,
+            remainingBudget,
+          );
+        },
         identities: identity == null ? null : [identity],
         onPasswordRequest: identity != null
             ? null
@@ -308,6 +337,8 @@ final class StrictSshTransport
   Future<void> get authenticated => _authenticated.future;
   Future<OperationFailure?> get ended => _ended.future;
   bool get isClosed => _stopped || _client.isClosed;
+  @override
+  String? get negotiatedKex => isClosed ? null : _client.negotiatedKex;
 
   @override
   ConsoleOpening openConsole({
@@ -684,6 +715,14 @@ OperationFailure sshFailure(
     return sshFailure(error.error, changed: changed, depth: depth + 1);
   if (error is SSHAuthAbortError && error.reason != null)
     return sshFailure(error.reason!, changed: changed, depth: depth + 1);
+  if (error is NativeCryptoFailure)
+    return const OperationFailure(FailureCode.unsupportedServer);
+  if (error is WorkFailure)
+    return OperationFailure(switch (error.kind) {
+      WorkFailureKind.capacity => FailureCode.resourceExhausted,
+      WorkFailureKind.stopped => FailureCode.shuttingDown,
+      WorkFailureKind.timeout => FailureCode.timeout,
+    });
   if (error is WorkCancelled)
     return const OperationFailure(FailureCode.conflict);
   if (error is SSHSignatureVerificationError)

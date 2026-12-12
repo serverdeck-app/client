@@ -52,27 +52,47 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           UPDATE_SIGNING_KEY: ${{ secrets.SERVERDECK_UPDATE_SIGNING_KEY }}
+          UPDATE_PQ_SIGNING_SEED: ${{ secrets.SERVERDECK_UPDATE_PQ_SIGNING_SEED }}
+          PQ_BOOTSTRAP_TAG: ${{ vars.SERVERDECK_PQ_BOOTSTRAP_TAG }}
         run: |
           $ErrorActionPreference = 'Stop'
           if (!$env:UPDATE_SIGNING_KEY) { throw 'SERVERDECK_UPDATE_SIGNING_KEY secret is required' }
+          if (!$env:UPDATE_PQ_SIGNING_SEED) { throw 'SERVERDECK_UPDATE_PQ_SIGNING_SEED secret is required' }
           $key = Join-Path $env:RUNNER_TEMP 'serverdeck-update-signing.pem'
+          $seedFile = Join-Path $env:RUNNER_TEMP 'serverdeck-update-signing.seed'
           try {
+            cmake -S native/crypto/signature -B build/pq-publisher -A x64
+            if ($LASTEXITCODE) { throw 'Publisher configure failed' }
+            cmake --build build/pq-publisher --config Release --target serverdeck_pq_publisher
+            if ($LASTEXITCODE) { throw 'Publisher build failed' }
+            ./tools/write-ci-pq-seed.ps1 -Destination $seedFile
+            if ($LASTEXITCODE) { throw 'Protected PQ seed import failed' }
             [IO.File]::WriteAllText($key, $env:UPDATE_SIGNING_KEY)
             $env:UPDATE_SIGNING_KEY = ''
             # 0.1.1 starts a clean-install catalog; old +N versions are retired.
             if ($env:GITHUB_REF_NAME -ceq 'v0.1.1') {
-              ./tools/prepare-release.ps1 -PrivateKey $key -FirstRelease
+              ./tools/prepare-release.ps1 -PrivateKey $key -PqSeed $seedFile -FirstRelease
               if ($LASTEXITCODE) { throw 'First catalog preparation failed' }
             } else {
               $previous = Join-Path $env:RUNNER_TEMP 'previous-release'
-              gh release download --pattern serverdeck-update-catalog.txt --dir $previous
+              $asset = 'serverdeck-update-catalog-pq.txt'
+              $options = @{}
+              # One explicit tag may bootstrap from the original authenticated P256
+              # catalog. Absence of PQ assets never enables a fallback automatically.
+              if ($env:PQ_BOOTSTRAP_TAG -ceq $env:GITHUB_REF_NAME) {
+                $asset = 'serverdeck-update-catalog.txt'
+                $options.BootstrapFromLegacyCatalog = $true
+              }
+              gh release download --pattern $asset --dir $previous
               if ($LASTEXITCODE) { throw 'Cannot download previous catalog' }
-              ./tools/prepare-release.ps1 -PrivateKey $key -PreviousCatalog (Join-Path $previous 'serverdeck-update-catalog.txt')
+              ./tools/prepare-release.ps1 -PrivateKey $key -PqSeed $seedFile -PreviousCatalog (Join-Path $previous $asset) @options
               if ($LASTEXITCODE) { throw 'Catalog preparation failed' }
             }
           } finally {
             $env:UPDATE_SIGNING_KEY = ''
+            $env:UPDATE_PQ_SIGNING_SEED = ''
             if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Force }
+            if (Test-Path -LiteralPath $seedFile) { Remove-Item -LiteralPath $seedFile -Force }
           }
       - name: Publish tag release
         shell: pwsh
@@ -82,7 +102,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = $env:GITHUB_REF_NAME.Substring(1)
-          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "ServerDeck $version" --notes-file "release/notes/$version.md" output/release/ServerDeckSetup.exe output/release/serverdeck-update-catalog.txt
+          python tools/pq-catalog.py check-pair --directory output/release
+          if ($LASTEXITCODE) { throw 'Complete committed catalog pair required before upload' }
+          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "ServerDeck $version" --notes-file "release/notes/$version.md" output/release/ServerDeckSetup.exe output/release/serverdeck-update-catalog.txt output/release/serverdeck-update-catalog-pq.txt output/release/catalog-pair.json
           if ($LASTEXITCODE) { throw 'Draft release upload failed' }
           gh release edit $env:GITHUB_REF_NAME --draft=false --latest
           if ($LASTEXITCODE) { throw 'Release publication failed' }
@@ -92,4 +114,6 @@ jobs:
           path: |
             output/release/ServerDeckSetup.exe
             output/release/serverdeck-update-catalog.txt
+            output/release/serverdeck-update-catalog-pq.txt
+            output/release/catalog-pair.json
             output/release-evidence/

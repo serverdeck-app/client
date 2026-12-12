@@ -145,9 +145,14 @@ void main() {
       await t.runAsync(h.local.feature.create);
       await show(t, h);
       await tap(t, 'sync-switch-account');
+      expect(find.byType(DeckPlanSummary), findsOneWidget);
       expect(find.textContaining('импорт'), findsWidgets);
       await tap(t, 'sync-disconnect-consent');
       await tap(t, 'sync-clear-local');
+      expect(
+        find.textContaining('Сохранённая копия остаётся локально'),
+        findsNothing,
+      );
       expect(enabled(t, 'sync-disconnect-confirm'), isFalse);
       expect(h.local.feature.repository.state.profiles, isNotEmpty);
       await tap(t, 'sync-disconnect-consent');
@@ -257,6 +262,13 @@ void main() {
       await show(t, h);
       await tap(t, 'sync-self-revoke');
       expect(find.text('Отзыв этого устройства'), findsOneWidget);
+      expect(find.text('Подтвердить отзыв этого устройства'), findsOneWidget);
+      expect(
+        find.text(
+          'Синхронизация на этом устройстве остановится. Отзыв доступа вступит в силу после подтверждения сервиса. Разрешения остальных устройств сохранятся.',
+        ),
+        findsOneWidget,
+      );
       expect(h.http.requests, isEmpty);
       await tap(t, 'sync-disconnect-consent');
       await tap(t, 'sync-disconnect-confirm');
@@ -266,6 +278,32 @@ void main() {
         1,
       );
       expect(h.local.feature.repository.state.syncState.enabled, isFalse);
+      await finish(t, h);
+    },
+  );
+
+  testWidgets(
+    'offline self revoke describes local stop and reports remote uncertainty',
+    (t) async {
+      final h = await harness(t);
+      final path = '/v1/devices/${h.local.fence.identity.deviceId}/revoke';
+      h.handler = (request) async {
+        if (request.uri.path == path) throw StateError('offline');
+        return null;
+      };
+      await show(t, h);
+      await tap(t, 'sync-self-revoke');
+      expect(
+        find.textContaining(
+          'Отзыв доступа вступит в силу после подтверждения сервиса',
+        ),
+        findsOneWidget,
+      );
+      await tap(t, 'sync-disconnect-consent');
+      await tap(t, 'sync-disconnect-confirm');
+      expect(h.count(path), 1);
+      expect(h.local.feature.repository.state.syncState.enabled, isFalse);
+      expect(find.textContaining('Сервис не подтвердил отзыв'), findsOneWidget);
       await finish(t, h);
     },
   );

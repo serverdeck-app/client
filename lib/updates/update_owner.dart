@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../runtime/capability.dart';
 
@@ -15,8 +16,13 @@ enum UpdateState {
   failed,
 }
 
+enum UpdateMode { manual, notify, automatic }
+
+enum UpdateCheckOrigin { manual, scheduled }
+
 final class UpdateOffer {
   const UpdateOffer({
+    required this.id,
     required this.version,
     required this.notes,
     required this.publishedUtc,
@@ -27,15 +33,31 @@ final class UpdateOffer {
     required this.compatibility,
     required this.compatibilityReason,
   });
+  final String id;
   final String version, notes, platform, compatibility, compatibilityReason;
   final int publishedUtc, setupSize, bootstrapAbi, storeFormat;
+}
+
+final class UpdateOutcome {
+  const UpdateOutcome(
+    this.state,
+    this.targetVersion,
+    this.code,
+    this.utc, {
+    this.stage,
+  });
+  final String state;
+  final String? targetVersion, code, stage;
+  final int utc;
 }
 
 final class UpdateSnapshot {
   const UpdateSnapshot({
     required this.currentVersion,
     this.state = UpdateState.idle,
-    this.enabled = true,
+    this.mode = UpdateMode.notify,
+    this.policyGeneration = 0,
+    this.schedulerCode,
     this.offer,
     this.bytes = 0,
     this.total,
@@ -43,21 +65,33 @@ final class UpdateSnapshot {
     this.lastAttempt,
     this.lastSuccess,
     this.deferredUntil,
+    this.clockRecoveryUntil,
+    this.lastObservedUtc,
     this.preparedVersion,
+    this.preparedId,
+    this.preparedAuthority,
     this.preparedCode,
+    this.lastCheckOutcome,
+    this.lastOutcome,
   });
   final String currentVersion;
   final UpdateState state;
-  final bool enabled;
+  final UpdateMode mode;
+  final int policyGeneration;
+  final String? schedulerCode;
   final UpdateOffer? offer;
   final int bytes;
-  final int? total, lastAttempt, lastSuccess, deferredUntil;
+  final int? total, lastAttempt, lastSuccess, deferredUntil, clockRecoveryUntil;
+  final int? lastObservedUtc;
   final String? code;
-  final String? preparedVersion, preparedCode;
-  UpdateSnapshot withEnabled(bool value) => UpdateSnapshot(
+  final String? preparedVersion, preparedCode, preparedId, preparedAuthority;
+  final UpdateOutcome? lastCheckOutcome, lastOutcome;
+  UpdateSnapshot withMode(UpdateMode value) => UpdateSnapshot(
     currentVersion: currentVersion,
     state: state,
-    enabled: value,
+    mode: value,
+    policyGeneration: policyGeneration,
+    schedulerCode: schedulerCode,
     offer: offer,
     bytes: bytes,
     total: total,
@@ -65,14 +99,48 @@ final class UpdateSnapshot {
     lastAttempt: lastAttempt,
     lastSuccess: lastSuccess,
     deferredUntil: deferredUntil,
+    clockRecoveryUntil: clockRecoveryUntil,
+    lastObservedUtc: lastObservedUtc,
     preparedVersion: preparedVersion,
     preparedCode: preparedCode,
+    preparedId: preparedId,
+    preparedAuthority: preparedAuthority,
+    lastCheckOutcome: lastCheckOutcome,
+    lastOutcome: lastOutcome,
   );
+  UpdateSnapshot _hideAutomaticPreparation() {
+    if (preparedAuthority != 'automatic') return this;
+    final hideReady = state == UpdateState.ready;
+    return UpdateSnapshot(
+      currentVersion: currentVersion,
+      state: hideReady ? UpdateState.idle : state,
+      mode: mode,
+      policyGeneration: policyGeneration,
+      schedulerCode: schedulerCode,
+      offer: hideReady ? null : offer,
+      bytes: hideReady ? 0 : bytes,
+      total: hideReady ? null : total,
+      code: code,
+      lastAttempt: lastAttempt,
+      lastSuccess: lastSuccess,
+      deferredUntil: deferredUntil,
+      clockRecoveryUntil: clockRecoveryUntil,
+      lastObservedUtc: lastObservedUtc,
+      lastCheckOutcome: lastCheckOutcome,
+      lastOutcome: lastOutcome,
+    );
+  }
+
   bool get active => const {
     UpdateState.checking,
     UpdateState.downloading,
     UpdateState.verifying,
   }.contains(state);
+  bool get hasError =>
+      state == UpdateState.failed ||
+      (code != null &&
+          code != 'MANUAL_PENDING' &&
+          code != 'AUTO_HELPER_UNSUPPORTED');
 
   factory UpdateSnapshot.decode(Map<Object?, Object?> value) {
     int number(
@@ -88,19 +156,45 @@ final class UpdateSnapshot {
     }
 
     int? optional(String key) => value[key] == null ? null : number(key);
-    String text(String key, int maximum) {
-      final item = value[key];
+    String boundedText(Object? item, int maximum) {
       if (item is! String || item.length > maximum || item.contains('\u0000')) {
         throw const FormatException('Invalid update text');
       }
       return item;
     }
 
-    final state = UpdateState.values.byName(text('state', 16));
-    final enabled = value['enabled'];
-    if (enabled is! bool) {
-      throw const FormatException('Invalid update preference');
+    String text(String key, int maximum) => boundedText(value[key], maximum);
+    String id(String key) {
+      final result = text(key, 36);
+      if (!_uuid.hasMatch(result))
+        throw const FormatException('Invalid update ID');
+      return result;
     }
+
+    UpdateOutcome? outcome(String key, Set<String> states) {
+      final row = value[key];
+      if (row == null) return null;
+      if (row is! Map<Object?, Object?>)
+        throw const FormatException('Invalid update outcome');
+      final state = boundedText(row['state'], 16);
+      final utc = row['utc'];
+      final stage = row['stage'] == null ? null : boundedText(row['stage'], 16);
+      if (!states.contains(state) || utc is! int || utc < 0) {
+        throw const FormatException('Invalid update outcome');
+      }
+      return UpdateOutcome(
+        state,
+        row['targetVersion'] == null
+            ? null
+            : boundedText(row['targetVersion'], 32),
+        row['code'] == null ? null : boundedText(row['code'], 64),
+        utc,
+        stage: stage,
+      );
+    }
+
+    final state = UpdateState.values.byName(text('state', 16));
+    final mode = UpdateMode.values.byName(text('mode', 16));
     UpdateOffer? offer;
     if (const {
       UpdateState.available,
@@ -114,6 +208,7 @@ final class UpdateSnapshot {
         throw const FormatException('Invalid offered compatibility');
       }
       offer = UpdateOffer(
+        id: id('offerId'),
         version: text('targetVersion', 32),
         notes: text('notes', 16384),
         publishedUtc: number('publishedUTC'),
@@ -131,14 +226,27 @@ final class UpdateSnapshot {
     final preparedCode = value['preparedCode'] == null
         ? null
         : text('preparedCode', 64);
+    final preparedId = value['preparedId'] == null ? null : id('preparedId');
+    final preparedAuthority = value['preparedAuthority'] == null
+        ? null
+        : text('preparedAuthority', 16);
     if (preparedVersion?.isEmpty == true ||
+        (preparedVersion == null) != (preparedId == null) ||
+        (preparedVersion == null) != (preparedAuthority == null) ||
+        (preparedAuthority != null &&
+            preparedAuthority != 'manual' &&
+            preparedAuthority != 'automatic') ||
         (preparedCode != null && preparedVersion == null)) {
       throw const FormatException('Invalid prepared update');
     }
     return UpdateSnapshot(
       currentVersion: text('currentVersion', 32),
       state: state,
-      enabled: enabled,
+      mode: mode,
+      policyGeneration: number('policyGeneration'),
+      schedulerCode: value['schedulerCode'] == null
+          ? null
+          : text('schedulerCode', 64),
       offer: offer,
       bytes: number('bytes', maximum: 1024 * 1024 * 1024),
       total: optional('total'),
@@ -146,19 +254,38 @@ final class UpdateSnapshot {
       lastAttempt: optional('lastAttempt'),
       lastSuccess: optional('lastSuccess'),
       deferredUntil: optional('deferredUntil'),
+      clockRecoveryUntil: optional('clockRecoveryUntil'),
+      lastObservedUtc: optional('lastObservedUtc'),
       preparedVersion: preparedVersion,
       preparedCode: preparedCode,
+      preparedId: preparedId,
+      preparedAuthority: preparedAuthority,
+      lastCheckOutcome: outcome('lastCheckOutcome', const {
+        'ok',
+        'waiting',
+        'failed',
+      }),
+      lastOutcome: outcome('lastOutcome', const {
+        'waiting',
+        'applying',
+        'installed',
+        'failed',
+      }),
     );
   }
+  static final _uuid = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+  );
 }
 
 abstract interface class UpdatePort {
   Future<UpdateSnapshot> snapshot();
-  Future<bool> check();
-  Future<bool> download(String version);
+  Future<bool> check(UpdateCheckOrigin origin);
+  Future<bool> download(String version, String offerId);
   Future<void> cancel();
-  Future<void> setEnabled(bool enabled);
-  Future<void> defer();
+  Future<UpdateSnapshot> setMode(UpdateMode mode);
+  Future<UpdateSnapshot> retrySchedule();
+  Future<UpdateSnapshot> defer();
 }
 
 typedef ScheduleUpdate = void Function() Function(Duration, void Function());
@@ -198,21 +325,30 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
   UpdateSnapshot _snapshot;
   UpdateSnapshot get snapshot => _snapshot;
   String? error;
+  bool get hasPreparedPackage =>
+      _snapshot.preparedVersion != null &&
+      _snapshot.preparedVersion!.isNotEmpty &&
+      _snapshot.preparedId != null &&
+      _snapshot.preparedCode == null;
   bool get canRestart =>
       !_stopped &&
       !_disposed &&
       error == null &&
       !_snapshot.active &&
-      _snapshot.preparedVersion != null &&
-      _snapshot.preparedVersion!.isNotEmpty &&
-      _snapshot.preparedCode == null;
+      hasPreparedPackage &&
+      (_snapshot.preparedAuthority == 'manual' ||
+          (_snapshot.preparedAuthority == 'automatic' &&
+              _snapshot.mode == UpdateMode.automatic &&
+              _snapshot.policyGeneration > 0));
   bool _started = false, _stopped = false, _disposed = false;
+  bool _snapshotUnreadable = false;
+  bool _awaitingModeSnapshot = false;
   bool _backgroundCheck = false;
   Future<void> _commands = Future<void>.value();
   int _generation = 0;
   int _readSequence = 0;
-  int? _futureAttempt;
-  Duration? _rollbackAnchor;
+  static const _checkInterval = Duration(hours: 1);
+  Duration? _scheduledRetry;
   void Function()? _cancelTimer;
   Duration get _now => _monotonic?.call() ?? _clock.elapsed;
   static int _systemUtc() =>
@@ -249,6 +385,8 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
       if (_stopped || generation != _generation || sequence != _readSequence)
         return;
       _snapshot = value;
+      _snapshotUnreadable = false;
+      _awaitingModeSnapshot = false;
       error = null;
       if (value.state != UpdateState.checking) _backgroundCheck = false;
       _notify();
@@ -256,44 +394,63 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
     } catch (_) {
       if (_stopped || generation != _generation || sequence != _readSequence)
         return;
+      _snapshotUnreadable = true;
+      _snapshot = _snapshot._hideAutomaticPreparation();
       error = 'STORAGE_IO';
       _notify();
-      _cancelTimer?.call();
-      _cancelTimer = null;
+      _arm();
     }
   }
 
   Duration _automaticDelay() {
     final utc = _utc(), attempt = _snapshot.lastAttempt;
-    if (attempt != null && attempt > utc) {
-      if (_futureAttempt != attempt) {
-        _futureAttempt = attempt;
-        _rollbackAnchor = _now;
-      }
-      final remaining = const Duration(hours: 24) - (_now - _rollbackAnchor!);
-      return remaining.isNegative ? Duration.zero : remaining;
+    final recovery = _snapshot.clockRecoveryUntil;
+    final retry = _scheduledRetry;
+    if (retry != null && retry > _now) return retry - _now;
+    if ((_snapshot.lastObservedUtc ?? 0) > utc ||
+        (recovery == null && (attempt ?? 0) > utc)) {
+      return Duration.zero;
     }
-    _futureAttempt = null;
-    _rollbackAnchor = null;
-    var due = attempt == null ? utc : attempt + 86400;
+    var due =
+        recovery ??
+        (attempt == null ? utc : attempt + _checkInterval.inSeconds);
     final deferred = _snapshot.deferredUntil;
     if (deferred != null && deferred > due) due = deferred;
     final remaining = due > utc ? due - utc : 0;
-    return Duration(seconds: remaining > 86400 ? 86400 : remaining);
+    return Duration(
+      seconds: remaining > _checkInterval.inSeconds
+          ? _checkInterval.inSeconds
+          : remaining,
+    );
   }
 
   void _arm() {
     _cancelTimer?.call();
     _cancelTimer = null;
     if (_stopped || !_started) return;
+    if (_snapshotUnreadable) {
+      if (_awaitingModeSnapshot ||
+          _snapshot.active ||
+          _snapshot.mode != UpdateMode.manual) {
+        _cancelTimer = _schedule(const Duration(minutes: 1), () {
+          unawaited(refresh());
+        });
+      }
+      return;
+    }
     if (_snapshot.active) {
       _cancelTimer = _schedule(const Duration(milliseconds: 500), () {
         unawaited(refresh());
       });
-    } else if (_snapshot.enabled) {
-      _cancelTimer = _schedule(_automaticDelay(), () {
-        unawaited(_check(automatic: true));
-      });
+    } else if (_snapshot.mode != UpdateMode.manual) {
+      final due = _automaticDelay();
+      const observationInterval = Duration(minutes: 1);
+      _cancelTimer = _schedule(
+        due > observationInterval ? observationInterval : due,
+        () {
+          unawaited(_check(automatic: true));
+        },
+      );
     }
   }
 
@@ -322,9 +479,9 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
     try {
       await action();
       return !_stopped && generation == _generation;
-    } catch (_) {
+    } catch (failure) {
       if (!_stopped && generation == _generation) {
-        error = 'STORAGE_IO';
+        error = failure is PlatformException ? failure.code : 'STORAGE_IO';
         _notify();
       }
       return false;
@@ -332,14 +489,34 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
   }
 
   Future<void> _check({required bool automatic}) => _command(() async {
-    if (_snapshot.active) return;
+    if (_snapshot.active || (automatic && _snapshotUnreadable)) return;
     if (automatic &&
-        (!_snapshot.enabled || _automaticDelay() > Duration.zero)) {
+        (_snapshot.mode == UpdateMode.manual ||
+            _automaticDelay() > Duration.zero)) {
       _arm();
       return;
     }
     _backgroundCheck = automatic;
-    final accepted = await port.check();
+    final bool accepted;
+    try {
+      accepted = await port.check(
+        automatic ? UpdateCheckOrigin.scheduled : UpdateCheckOrigin.manual,
+      );
+    } catch (_) {
+      _backgroundCheck = false;
+      if (automatic && !_stopped) {
+        _scheduledRetry = _now + const Duration(minutes: 1);
+        _arm();
+      }
+      rethrow;
+    }
+    _scheduledRetry = automatic && !accepted
+        ? _now + const Duration(minutes: 1)
+        : null;
+    if (automatic && !accepted) {
+      _backgroundCheck = false;
+      return;
+    }
     _acknowledge(
       _operation(
         accepted ? UpdateState.checking : UpdateState.failed,
@@ -352,15 +529,14 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
   });
   Future<void> check() => _check(automatic: false);
 
-  /// Retain the confirmed projection through queued admission, including when
-  /// another command refreshes a same-version offer before this action runs.
+  /// Carry the displayed ID through queued admission and native revalidation.
   Future<void> download(UpdateOffer confirmedOffer) => _command(() async {
     if (_snapshot.state != UpdateState.available ||
-        !identical(_snapshot.offer, confirmedOffer)) {
+        _snapshot.offer?.id != confirmedOffer.id) {
       return;
     }
     final offer = _snapshot.offer;
-    if (await port.download(confirmedOffer.version)) {
+    if (await port.download(confirmedOffer.version, confirmedOffer.id)) {
       _backgroundCheck = false;
       _acknowledge(_operation(UpdateState.downloading, offer: offer));
     }
@@ -382,14 +558,22 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
   }) => UpdateSnapshot(
     currentVersion: _snapshot.currentVersion,
     state: state,
-    enabled: _snapshot.enabled,
+    mode: _snapshot.mode,
+    policyGeneration: _snapshot.policyGeneration,
+    schedulerCode: _snapshot.schedulerCode,
     offer: offer,
     code: code,
     lastAttempt: lastAttempt ?? _snapshot.lastAttempt,
     lastSuccess: _snapshot.lastSuccess,
     deferredUntil: _snapshot.deferredUntil,
+    clockRecoveryUntil: _snapshot.clockRecoveryUntil,
+    lastObservedUtc: _snapshot.lastObservedUtc,
     preparedVersion: _snapshot.preparedVersion,
     preparedCode: _snapshot.preparedCode,
+    preparedId: _snapshot.preparedId,
+    preparedAuthority: _snapshot.preparedAuthority,
+    lastCheckOutcome: _snapshot.lastCheckOutcome,
+    lastOutcome: _snapshot.lastOutcome,
   );
   void _acknowledge(UpdateSnapshot value) {
     if (_stopped) return;
@@ -401,28 +585,23 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
 
   Future<void> defer() => _command(() async {
     if (_snapshot.state != UpdateState.available) return;
-    await port.defer();
-    final now = _utc();
-    final scheduled = (_snapshot.lastAttempt ?? 0) + 86400;
-    _acknowledge(
-      UpdateSnapshot(
-        currentVersion: _snapshot.currentVersion,
-        enabled: _snapshot.enabled,
-        lastAttempt: _snapshot.lastAttempt,
-        lastSuccess: _snapshot.lastSuccess,
-        deferredUntil: scheduled > now ? scheduled : now + 86400,
-        preparedVersion: _snapshot.preparedVersion,
-        preparedCode: _snapshot.preparedCode,
-      ),
-    );
+    _acknowledge(await port.defer());
   });
-  Future<void> setEnabled(bool enabled) => _command(() async {
-    await port.setEnabled(enabled);
-    _acknowledge(_snapshot.withEnabled(enabled));
-    if (!enabled && _backgroundCheck) {
+  Future<void> setMode(UpdateMode mode) => _command(() async {
+    try {
+      _acknowledge(await port.setMode(mode));
+    } on PlatformException {
+      _awaitingModeSnapshot = true;
+      await refresh();
+      rethrow;
+    }
+    if (mode == UpdateMode.manual && _backgroundCheck) {
       _backgroundCheck = false;
       await port.cancel();
     }
+  });
+  Future<void> retrySchedule() => _command(() async {
+    _acknowledge(await port.retrySchedule());
   });
   @override
   Future<void> stopAdmission() async {

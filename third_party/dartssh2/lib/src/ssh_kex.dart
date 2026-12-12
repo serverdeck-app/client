@@ -10,3 +10,11 @@ abstract class SSHKexECDH implements SSHKex {
 
   BigInt computeSecret(Uint8List remotePublicKey);
 }
+
+/// Injected RFC10042 client exchange. Owns ephemeral private material until
+/// dispose; computeSecret returns the raw32 hybrid hash, never a BigInt/mpint.
+abstract class SSHKexHybrid implements SSHKex {
+  Uint8List get publicKey;
+  Future<Uint8List> computeSecret(Uint8List peerReply);
+  void dispose();
+}

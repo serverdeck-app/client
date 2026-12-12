@@ -4,13 +4,24 @@
 
 #include "flutter/generated_plugin_registrant.h"
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project, const ServerDeckHostArgsV1& args)
-    : project_(project), args_(args) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project, const ServerDeckHostArgsV1& args,
+    ServerDeckVisibleResume* visibleResume, const char* automaticSkip)
+    : project_(project), args_(args), visibleResume_(visibleResume), automaticSkip_(automaticSkip) {}
 
 FlutterWindow::~FlutterWindow() {
   // The channel borrows the engine messenger; release it first even when
   // the message pump exits without WM_DESTROY.
   OnDestroy();
+}
+
+bool FlutterWindow::ExportUpdateTarget(ServerDeckHostUpdateTargetV1& target) const {
+  return runtime_.platform && runtime_.platform->ExportUpdateTarget(target);
+}
+bool FlutterWindow::ExportUpdateTarget(ServerDeckHostUpdateTargetV2& target) const {
+  return runtime_.platform && runtime_.platform->ExportUpdateTarget(target);
+}
+bool FlutterWindow::ExportUpdateTarget(ServerDeckHostUpdateTargetV3& target) const {
+  return runtime_.platform && runtime_.platform->ExportUpdateTarget(target);
 }
 
 bool FlutterWindow::OnCreate() {
@@ -30,11 +41,13 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(runtime_.engine->engine());
   runtime_.platform = std::make_unique<PlatformChannel>(GetHandle(),
-    runtime_.engine->engine()->messenger(), args_);
+    runtime_.engine->engine()->messenger(), args_, PlatformChannelHooks{}, visibleResume_, automaticSkip_);
   SetChildContent(runtime_.engine->view()->GetNativeWindow());
 
   runtime_.engine->engine()->SetNextFrameCallback([&]() {
-    if (runtime_.platform && runtime_.platform->ShouldShowFirstFrame()) this->Show();
+    if (!runtime_.platform) return;
+    if (runtime_.platform->ShouldShowFirstFrame()) Show();
+    runtime_.platform->ObserveFirstFrame();
   });
 
   // Flutter can complete the first frame before the "show window" callback is

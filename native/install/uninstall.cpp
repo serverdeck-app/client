@@ -1,5 +1,6 @@
 #include "uninstall.h"
 #include "pending_update.h"
+#include "update_service.h"
 
 namespace sd::install {
 namespace {
@@ -25,11 +26,14 @@ void ValidatePending(Files& files) {
   }
   if (files.Exists(L"pending/consent.v1")) Sid(updates::DecodePending(files.ReadRecord(L"pending/consent.v1")).sid, files);
   if (files.Exists(L"pending/tombstone.v1")) Sid(updates::DecodeRetirement(files.ReadRecord(L"pending/tombstone.v1")).consent.sid, files);
+  if (files.Exists(updates::kVerifiedRetirementPath))
+    Sid(updates::DecodeVerifiedRetirement(files.ReadRecord(updates::kVerifiedRetirementPath)).consent.sid, files);
   if (files.Exists(L"pending/defer-once.v1")) Sid(updates::DecodeDeferral(files.ReadRecord(L"pending/defer-once.v1")).consent.sid, files);
 }
 }
 RemovalResult RemoveInstallation(Files& files, Lease& lease, Registration& registration,
-    const RemovalTicket& ticket, const std::function<void()>& preserveRetry, Checkpoint checkpoint) {
+    const RemovalTicket& ticket, SetupValidator validateSetup, const std::function<void()>& preserveRetry,
+    Checkpoint checkpoint) {
   files.roots().Validate();
   if (!lease.Owns(files.roots(), true)) throw updates::Failure("OWNER_RUNNING");
   EncodeRemovalTicket(ticket); const auto& expected = ticket.target;
@@ -38,11 +42,15 @@ RemovalResult RemoveInstallation(Files& files, Lease& lease, Registration& regis
   if (files.Exists(L"journal.v1")) {
     journal = DecodeJournal(files.ReadRecord(L"journal.v1"));
     if (journal.kind != Operation::remove || journal.id != ticket.id || !Same(journal.target, expected)) Invalid();
+    const auto prior = updates::OutcomeStore(files.roots()).ReadApply();
+    if (prior && prior->state == updates::ApplyState::applying) Invalid();
   } else {
     if (!files.Exists(L"installation.v1") || !Same(DecodeInstallation(files.ReadRecord(L"installation.v1")), expected)) Invalid();
     if (!files.Exists(L"commit.v1")) Invalid();
     const auto commit = files.ReadRecord(L"commit.v1");
     if (Sha256(reinterpret_cast<const uint8_t*>(commit.data()), commit.size()) != ticket.commitHash) Invalid();
+    Executor executor(files, lease, registration, std::move(validateSetup));
+    executor.Recover();
   }
   registration.CheckOwnership(); ValidatePending(files);
   if (files.Exists(L"recovery/recovery.v1")) Sid(DecodeRecovery(files.ReadRecord(L"recovery/recovery.v1")).sid, files);
@@ -52,6 +60,31 @@ RemovalResult RemoveInstallation(Files& files, Lease& lease, Registration& regis
   files.WriteRecord(L"journal.v1", EncodeJournal(journal));
   preserveRetry(); if (checkpoint) checkpoint("remove-prepared");
   RemovalResult result;
+  std::unique_ptr<updates::PreferenceStore> preferences;
+  updates::Preferences revoked;
+  try {
+    preferences = updates::MakeFilePreferenceStore(files.roots());
+    revoked = preferences->Load();
+    if (revoked.mode == updates::UpdateMode::automatic)
+      revoked = updates::WithUpdateMode(std::move(revoked), updates::UpdateMode::notify);
+    if (revoked.policyGeneration > 0 && revoked.schedulerCode.empty()) {
+      revoked.schedulerCode = "SCHEDULER_UNAVAILABLE";
+      preferences->Save(revoked);
+    }
+  } catch (const std::exception&) {
+    result.remaining.push_back(L"update-preferences"); return result;
+  }
+  if (revoked.policyGeneration > 0) {
+    try { registration.SetUpdateSchedule(false); }
+    catch (const std::exception&) { result.remaining.push_back(L"update-schedule"); return result; }
+  }
+  if (!revoked.schedulerCode.empty()) {
+    revoked.schedulerCode.clear();
+    try { preferences->Save(revoked); }
+    catch (const std::exception&) { result.remaining.push_back(L"update-preferences"); return result; }
+  }
+  try { registration.RemoveStartup(); }
+  catch (const std::exception&) { result.remaining.push_back(L"startup-registration"); return result; }
   const auto remove = [&](const std::wstring& path) {
     try { files.Remove(path); if (checkpoint) checkpoint("remove-file"); }
     catch (const std::exception&) { result.remaining.push_back(path); }
@@ -64,7 +97,8 @@ RemovalResult RemoveInstallation(Files& files, Lease& lease, Registration& regis
   for (const auto* path : {L"ServerDeck.exe", L"ServerDeckSetup.exe", L"ServerDeck.new", L"ServerDeckSetup.new",
       L"ServerDeck.previous", L"ServerDeckSetup.previous", L"recovery/ServerDeckSetup.exe"}) remove(path);
   if (!result.complete()) return result;
-  for (const auto* path : {L"pending/consent.v1", L"pending/tombstone.v1", L"pending/defer-once.v1", L"recovery/recovery.v1"}) remove(path);
+  for (const auto* path : {L"pending/consent.v1", L"pending/tombstone.v1", updates::kVerifiedRetirementPath, L"pending/defer-once.v1",
+      L"recovery/recovery.v1", L"update-apply-outcome.v1", L"update-resume.v1"}) remove(path);
   if (!result.complete()) return result;
   try { files.CleanupStaging(true); } catch (const std::exception&) { result.remaining.push_back(L"staging"); }
   if (!result.complete()) return result;

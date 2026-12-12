@@ -4,10 +4,45 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/domain/app_operations.dart';
 import 'package:serverdeck/runtime/owned_work.dart';
+import 'package:serverdeck/runtime/update_activity.dart';
 
 import 'connection_owner_test.dart' as fixture;
 
 void main() {
+  test(
+    'background SSH becomes a blocker only when explicitly taken over',
+    () async {
+      final h = fixture.Harness(autoDial: false);
+      final activity = UpdateActivity();
+      h.owner.updateActivity = activity;
+      try {
+        final background = await h.owner.connectForMonitoring(
+          h.actors.ui,
+          fixture.id(1),
+          expectedRevision: 1,
+          cancellation: WorkCancellation(),
+        );
+        expect(background.operation.ok, isTrue);
+        expect(activity.blocker, isNull);
+        final foreground = await h.connect();
+        expect(foreground.ok, isTrue);
+        expect(
+          foreground.value!.attemptId,
+          background.operation.value!.attemptId,
+        );
+        expect(activity.blocker, UpdateBlocker.connection);
+        await h.owner.cancelConnection(
+          h.actors.ui,
+          fixture.id(1),
+          attemptId: foreground.value!.attemptId!,
+        );
+        expect(activity.blocker, isNull);
+      } finally {
+        await h.dispose();
+        activity.dispose();
+      }
+    },
+  );
   test(
     'completed canonical failure receipt is unchanged by later cancellation',
     () async {

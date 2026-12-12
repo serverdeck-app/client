@@ -1,0 +1,4 @@
+SDSETUP001
+0.9.9
+256
+db619c3e023ecffd5aa56dfe0fc344b9cc7251d2f1eb7c3e4010bb2b9bda0e1e

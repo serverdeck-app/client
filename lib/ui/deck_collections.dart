@@ -97,6 +97,12 @@ class DeckCollection<T> extends StatelessWidget {
   final DeckCollectionLayout layout;
   final bool showColumnLabels;
 
+  // Reserve room for a pair of custom actions, including their disabled hints.
+  double _actionsWidth(BuildContext context) {
+    if (actions == null) return onOpen == null ? 0 : 100;
+    return 280 * MediaQuery.textScalerOf(context).scale(14) / 14;
+  }
+
   void _toggle(T row, bool selected) {
     final id = idOf(row);
     if (canSelect?.call(row) == false) return;
@@ -144,7 +150,7 @@ class DeckCollection<T> extends StatelessWidget {
         final minimumWidth =
             columns.fold<double>(0, (v, c) => v + c.minimumWidth) * textScale +
             (selection == DeckSelection.none ? 0 : 56) +
-            (onOpen == null && actions == null ? 0 : 100);
+            _actionsWidth(context);
         final narrow =
             layout == DeckCollectionLayout.list ||
             constraints.maxWidth <= BrandGeometry.phoneBreakpoint ||
@@ -261,7 +267,7 @@ class DeckCollection<T> extends StatelessWidget {
       1.0,
       width -
           (selection == DeckSelection.none ? 0 : 56) -
-          (onOpen == null && actions == null ? 0 : 100),
+          _actionsWidth(context),
     );
     final total = columns.fold<double>(0, (v, c) => v + c.minimumWidth);
     var height = BrandGeometry.minTarget;
@@ -330,7 +336,7 @@ class DeckCollection<T> extends StatelessWidget {
                 ),
         ),
       if (actions != null || onOpen != null)
-        const SizedBox(width: 100, child: Text('Действия')),
+        SizedBox(width: _actionsWidth(context), child: const Text('Действия')),
     ],
   );
 
@@ -421,8 +427,17 @@ class DeckCollection<T> extends StatelessWidget {
                     ),
                   if (rowActions.isNotEmpty)
                     SizedBox(
-                      width: 100,
-                      child: DeckActions(children: rowActions),
+                      width: _actionsWidth(context),
+                      child: rowActions.length == 2
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(child: rowActions.first),
+                                const SizedBox(width: BrandSpacing.space8),
+                                Expanded(child: rowActions.last),
+                              ],
+                            )
+                          : DeckActions(children: rowActions),
                     ),
                 ],
               ),

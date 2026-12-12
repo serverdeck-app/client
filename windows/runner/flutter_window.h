@@ -14,8 +14,12 @@
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  FlutterWindow(const flutter::DartProject& project, const ServerDeckHostArgsV1& args);
+  FlutterWindow(const flutter::DartProject& project, const ServerDeckHostArgsV1& args,
+                ServerDeckVisibleResume* visibleResume, const char* automaticSkip);
   virtual ~FlutterWindow();
+  bool ExportUpdateTarget(ServerDeckHostUpdateTargetV1& target) const;
+  bool ExportUpdateTarget(ServerDeckHostUpdateTargetV2& target) const;
+  bool ExportUpdateTarget(ServerDeckHostUpdateTargetV3& target) const;
 
  protected:
   // Win32Window:
@@ -28,6 +32,8 @@ class FlutterWindow : public Win32Window {
   // The project to run.
   flutter::DartProject project_;
   ServerDeckHostArgsV1 args_;
+  ServerDeckVisibleResume* visibleResume_;
+  const char* automaticSkip_;
 
   sd::RuntimeOwners<flutter::FlutterViewController, PlatformChannel> runtime_;
 };

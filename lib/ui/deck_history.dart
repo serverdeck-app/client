@@ -165,7 +165,10 @@ class _DeckHistoryState extends State<DeckHistory> {
         if (widget.receivedAt != null)
           Text('Получено: ${widget.receivedAt} · UTC'),
         if (rows.isEmpty) const Text('Истории пока нет.'),
-        if (_hasMissingValues(rows))
+        if (_hasMissingValues(rows) &&
+            (!widget.fullSize ||
+                stale ||
+                !const [null, 'known', 'incomplete'].contains(quality)))
           const Text(
             'В истории есть пропуски значений; они не заменены нулями.',
           ),

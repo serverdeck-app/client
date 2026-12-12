@@ -3,6 +3,7 @@ import 'dart:async';
 import '../domain/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
+import '../runtime/update_activity.dart';
 import 'sync_apply.dart';
 import 'sync_atomic_apply.dart';
 import 'sync_crypto.dart';
@@ -86,6 +87,7 @@ final class SyncCycleOwner implements RuntimeCapability, SyncCycleActions {
     required this.utcNow,
     ScheduleOwnedDeadline? schedule,
     int Function()? monotonicMicros,
+    this.updateActivity,
   }) : _schedule = schedule ?? _timer {
     final clock = Stopwatch()..start();
     _clock = monotonicMicros ?? (() => clock.elapsedMicroseconds);
@@ -134,6 +136,7 @@ final class SyncCycleOwner implements RuntimeCapability, SyncCycleActions {
   final SyncApply apply;
   final String Function() newId;
   final int Function() utcNow;
+  final UpdateActivity? updateActivity;
   late final SyncPendingPublisher publisher;
   late final SyncUploadRetirement retirement;
   late final SyncSnapshotReader reader;
@@ -377,6 +380,11 @@ final class SyncCycleOwner implements RuntimeCapability, SyncCycleActions {
     SyncCancellation cancel,
     Future<void> Function(int, SyncCancellation) action,
   ) async {
+    final pending = updateActivity?.pendingAdmission;
+    if (pending != null && (!await pending || !_admitted || epoch != _epoch)) {
+      return;
+    }
+    final release = updateActivity?.begin(UpdateBlocker.data);
     try {
       await action(epoch, cancel);
       _guard(epoch);
@@ -422,6 +430,8 @@ final class SyncCycleOwner implements RuntimeCapability, SyncCycleActions {
         merge.cancel();
         _emit(SyncCyclePhase.error, error: code);
       }
+    } finally {
+      release?.call();
     }
   }
 

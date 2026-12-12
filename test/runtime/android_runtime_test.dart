@@ -43,7 +43,7 @@ void main() {
       expect(() => runtime.restore(), throwsUnsupportedError);
       expect(() => runtime.retryTray(), throwsUnsupportedError);
       expect(
-        () => runtime.requestUpdateRestart('0.3.5'),
+        () => runtime.requestUpdateRestart('0.3.5', 'prepared'),
         throwsUnsupportedError,
       );
       expect(calls, ['initialize']);

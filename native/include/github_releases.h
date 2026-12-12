@@ -2,13 +2,14 @@
 #include "update_service.h"
 
 namespace sd::updates {
+inline constexpr char kGitHubCanonicalLatest[] = "https://api.github.com/repos/serverdeck-app/client/releases/latest";
 #ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
 // Compiled only into the 0.3.6 setup helper, never the application/bootstrap.
 inline constexpr char kGitHubLatest[] = "https://api.github.com/repos/unng-lab/serverdeck/releases/latest";
 inline constexpr char kGitHubDownloadPrefix[] = "https://github.com/unng-lab/serverdeck/releases/download/";
 inline constexpr char kGitHubTagPrefix[] = "https://api.github.com/repos/unng-lab/serverdeck/releases/tags/";
 #else
-inline constexpr char kGitHubLatest[] = "https://api.github.com/repos/serverdeck-app/client/releases/latest";
+inline constexpr auto& kGitHubLatest = kGitHubCanonicalLatest;
 inline constexpr char kGitHubDownloadPrefix[] = "https://github.com/serverdeck-app/client/releases/download/";
 inline constexpr char kGitHubTagPrefix[] = "https://api.github.com/repos/serverdeck-app/client/releases/tags/";
 #endif
@@ -35,9 +36,16 @@ class GitHubReleaseSource final : public CatalogSource {
   GitHubReleaseSource(Policy policy, Version current, std::unique_ptr<MetadataTransport> transport,
                       Clock monotonic = {}, Clock utc = {});
   std::string Fetch(const std::atomic<bool>& cancel) override;
+  CatalogWithPendingValidation FetchExcluding(const std::string& retiredVersion, const std::atomic<bool>& cancel) override;
   std::string FetchFor(const Release& consent, const std::atomic<bool>& cancel) override;
+  std::string FetchForExcluding(const Release& consent, const std::string& retiredVersion,
+      const std::atomic<bool>& cancel) override;
+  CatalogWithPendingValidation FetchWithPending(const Release& consent, const std::atomic<bool>& cancel,
+      const std::string& retiredVersion = {}) override;
  private:
-  std::string FetchImpl(const Release*, const std::atomic<bool>&);
+  std::string FetchImpl(const Release*, const std::atomic<bool>&, CatalogWithPendingValidation* = nullptr,
+      const std::string& = {});
+  PendingValidation VerifyPending(const Catalog&, const Release&, uint64_t deadline, const std::atomic<bool>& cancel);
   MetadataResponse Get(const std::string& url, bool api, size_t limit, uint64_t deadline,
                        const std::atomic<bool>& cancel);
   void Gate(uint64_t deadline, const std::atomic<bool>& cancel) const;

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../updates/update_owner.dart';
 import 'platform_ports.dart';
+import 'update_activity.dart';
 import '../sync/sync_wire.dart';
 
 enum WindowState { visible, minimized, trayHidden }
@@ -18,12 +19,16 @@ class PlatformSnapshot {
     required this.osEnding,
     this.exitRequested = false,
     this.updateRestartRequested = false,
+    this.automaticUpdateShutdown = false,
+    this.updateSessionRevision = 0,
   });
   final String epoch;
   final int seq;
   final WindowState window;
   final bool trayAvailable, osEnding;
   final bool exitRequested, updateRestartRequested;
+  final bool automaticUpdateShutdown;
+  final int updateSessionRevision;
 
   factory PlatformSnapshot.decode(Map<Object?, Object?> value) =>
       PlatformSnapshot(
@@ -34,6 +39,8 @@ class PlatformSnapshot {
         osEnding: value['osEnding'] as bool,
         exitRequested: value['exitRequested'] == true,
         updateRestartRequested: value['updateRestartRequested'] == true,
+        automaticUpdateShutdown: value['automaticUpdateShutdown'] == true,
+        updateSessionRevision: value['updateSessionRevision'] as int? ?? 0,
       );
 }
 
@@ -49,8 +56,13 @@ final class NativeUpdatePort implements UpdatePort, UpdateLifecyclePort {
   }
 
   @override
-  Future<UpdateSnapshot> snapshot() async {
-    final value = await platform._invoke<Object?>('updates.snapshot');
+  Future<UpdateSnapshot> snapshot() => _snapshot('updates.snapshot');
+
+  Future<UpdateSnapshot> _snapshot(
+    String method, [
+    Map<String, Object?>? arguments,
+  ]) async {
+    final value = await platform._invoke<Object?>(method, arguments);
     if (value is! Map<Object?, Object?>) {
       throw const FormatException('Invalid update snapshot');
     }
@@ -58,17 +70,20 @@ final class NativeUpdatePort implements UpdatePort, UpdateLifecyclePort {
   }
 
   @override
-  Future<bool> check() => _accepted('updates.check');
+  Future<bool> check(UpdateCheckOrigin origin) =>
+      _accepted('updates.check', {'origin': origin.name});
   @override
-  Future<bool> download(String version) =>
-      _accepted('updates.download', {'version': version});
+  Future<bool> download(String version, String offerId) =>
+      _accepted('updates.download', {'version': version, 'offerId': offerId});
   @override
   Future<void> cancel() => platform._invoke<void>('updates.cancel');
   @override
-  Future<void> setEnabled(bool enabled) =>
-      platform._invoke<void>('updates.setEnabled', {'enabled': enabled});
+  Future<UpdateSnapshot> setMode(UpdateMode mode) =>
+      _snapshot('updates.setMode', {'mode': mode.name});
   @override
-  Future<void> defer() => platform._invoke<void>('updates.defer');
+  Future<UpdateSnapshot> retrySchedule() => _snapshot('updates.retrySchedule');
+  @override
+  Future<UpdateSnapshot> defer() => _snapshot('updates.defer');
   @override
   Future<void> stopAdmission() =>
       platform._invoke<void>('updates.stopAdmission');
@@ -116,16 +131,17 @@ abstract interface class RuntimePlatform {
   Stream<PlatformEvent> get events;
   Future<PlatformSnapshot> snapshot({String? runtimeState});
   Future<bool> hideToTray();
-  Future<bool> restore();
+  Future<bool> restore({bool afterShutdownFailure = false});
   Future<bool> retryTray();
   Future<void> closeActivation();
   Future<void> finishExit();
-  Future<bool> requestUpdateRestart(String version);
+  Future<bool> requestUpdateRestart(String version, String preparedId);
 }
 
 class NativePlatform
     implements
         RuntimePlatform,
+        AutomaticUpdatePlatform,
         PlatformCapabilityPort,
         PlatformSecretPort,
         PlatformKeyPickerPort,
@@ -135,9 +151,37 @@ class NativePlatform
   PlatformCapabilities get capabilities => PlatformCapabilities.windows;
 
   @override
-  Future<bool> requestUpdateRestart(String version) async =>
+  Future<bool> reserveAutomaticUpdate(
+    String version,
+    String preparedId,
+    int policyGeneration,
+  ) async =>
+      await _invoke<bool>('runtime.requestAutomaticUpdateRestart', {
+        'version': version,
+        'preparedId': preparedId,
+        'policyGeneration': policyGeneration,
+      }) ==
+      true;
+
+  @override
+  Future<bool> beginAutomaticShutdown() async =>
+      await _invoke<bool>('runtime.beginAutomaticUpdateShutdown') == true;
+
+  @override
+  Future<void> cancelAutomaticUpdate({bool resumeOwner = false}) =>
+      _invoke<void>('runtime.cancelAutomaticUpdateRestart', {
+        if (resumeOwner) 'resumeOwner': true,
+      });
+
+  @override
+  Future<bool> recoverAutomaticShutdown() async =>
+      await _invoke<bool>('runtime.recoverAutomaticUpdateShutdown') == true;
+
+  @override
+  Future<bool> requestUpdateRestart(String version, String preparedId) async =>
       await _invoke<bool>('runtime.requestUpdateRestart', {
         'version': version,
+        'preparedId': preparedId,
       }) ==
       true;
 
@@ -147,6 +191,7 @@ class NativePlatform
   }
 
   final MethodChannel _channel;
+  UpdateActivity? updateActivity;
   final String epoch;
   final _events = StreamController<PlatformEvent>.broadcast();
   PlatformContext? _context;
@@ -193,15 +238,6 @@ class NativePlatform
   Future<T?> _invoke<T>(String method, [Map<String, Object?>? extra]) =>
       _channel.invokeMethod<T>(method, {'ownerEpoch': epoch, ...?extra});
 
-  /// Native publication must succeed before the caller admits auto connections.
-  Future<bool> beginMonitoringRun() async {
-    final reply = await _invoke<Object?>('monitoring.beginRun');
-    if (reply is! Map || reply['autoAllowed'] is! bool) {
-      throw const FormatException('Invalid monitoring run classification');
-    }
-    return reply['autoAllowed'] as bool;
-  }
-
   @override
   Future<PlatformSnapshot> snapshot({String? runtimeState}) async =>
       PlatformSnapshot.decode(
@@ -213,8 +249,11 @@ class NativePlatform
   Future<bool> hideToTray() async =>
       await _invoke<bool>('window.hideToTray') ?? false;
   @override
-  Future<bool> restore() async =>
-      await _invoke<bool>('window.restore') ?? false;
+  Future<bool> restore({bool afterShutdownFailure = false}) async =>
+      await _invoke<bool>('window.restore', {
+        if (afterShutdownFailure) 'afterShutdownFailure': true,
+      }) ??
+      false;
   @override
   Future<bool> retryTray() async => await _invoke<bool>('tray.retry') ?? false;
   @override
@@ -280,10 +319,12 @@ class NativePlatform
             !activation.hasMatch(target)) {
       throw const FormatException('Invalid service page');
     }
-    return _invoke<void>('browser.openServicePage', {
-      'origin': origin,
-      'page': target,
-    });
+    return _userDialog(
+      () => _invoke<void>('browser.openServicePage', {
+        'origin': origin,
+        'page': target,
+      }),
+    );
   }
 
   Future<void> publishMcpOwner() => _invoke<void>('mcp.publishOwner');
@@ -303,8 +344,21 @@ class NativePlatform
   Future<void> deleteMcpGrant(String clientId) =>
       _invoke<void>('mcp.deleteGrantBlob', {'clientId': clientId});
   @override
-  Future<Uint8List?> pickPrivateKey() async {
+  Future<Uint8List?> pickPrivateKey() => _userDialog(() async {
     final bytes = await _invoke<Uint8List>('credential.pickKey');
     return bytes == null ? null : Uint8List.fromList(bytes);
+  });
+
+  Future<T> _userDialog<T>(Future<T> Function() action) async {
+    final pending = updateActivity?.pendingAdmission;
+    if (pending != null && !await pending) {
+      throw PlatformException(code: 'CANCELLED');
+    }
+    final release = updateActivity?.begin(UpdateBlocker.dialog);
+    try {
+      return await action();
+    } finally {
+      release?.call();
+    }
   }
 }

@@ -60,7 +60,8 @@ void Published(const std::string& value) {
 }
 struct Asset { uint64_t size = 0; std::string hash, url; };
 struct ApiRelease { Version version; Asset setup, catalog; };
-ApiRelease ParseApi(const std::string& body, bool target) {
+enum class SetupRule { required, optional };
+ApiRelease ParseApi(const std::string& body, bool target, bool pq, SetupRule setupRule = SetupRule::required) {
   try {
     if (body.empty() || body.size() > kApiLimit) Invalid();
     const auto json = mcp::Decode(body);
@@ -75,10 +76,11 @@ ApiRelease ParseApi(const std::string& body, bool target) {
     bool setup = false, catalog = false;
     for (const auto& item : assets) {
       const auto& name = item.at("name").string();
-      const bool isSetup = name == "ServerDeckSetup.exe", isCatalog = name == "serverdeck-update-catalog.txt";
+      const bool isSetup = name == "ServerDeckSetup.exe", isCatalog = name == (pq ? "serverdeck-update-catalog-pq.txt" : "serverdeck-update-catalog.txt");
       if (!isSetup && (!isCatalog || target)) continue;
       bool& found = isSetup ? setup : catalog; if (found) Invalid(); found = true;
-      if (item.at("state").string() != "uploaded") throw Failure(target ? "RELEASE_REVOKED" : "INVALID_CATALOG");
+      if (item.at("state").string() != "uploaded")
+        throw Failure(target && setupRule == SetupRule::required ? "RELEASE_REVOKED" : "INVALID_CATALOG");
       const auto size = item.at("size").integer(); const auto& digest = item.at("digest").string();
       if (size <= 0 || static_cast<uint64_t>(size) > (isSetup ? kArtifactLimit : kCatalogLimit) ||
           digest.rfind("sha256:", 0) || !Hex(digest.substr(7))) Invalid();
@@ -86,7 +88,7 @@ ApiRelease ParseApi(const std::string& body, bool target) {
       asset.size = static_cast<uint64_t>(size); asset.hash = digest.substr(7);
       asset.url = AssetUrl(item.at("browser_download_url").string(), result.version, name);
     }
-    if (!setup) throw Failure(target ? "RELEASE_REVOKED" : "INVALID_CATALOG");
+    if (!setup && setupRule == SetupRule::required) throw Failure(target ? "RELEASE_REVOKED" : "INVALID_CATALOG");
     if (!target && !catalog) Invalid();
     return result;
   } catch (const Failure&) { throw; }
@@ -100,7 +102,8 @@ void CheckSetup(const Release& release, const ApiRelease& api) {
 void ValidateGitHubPolicy(const Policy& policy) {
   const std::set<std::string> expected{"github.com", "release-assets.githubusercontent.com",
     "objects.githubusercontent.com", "github-releases.githubusercontent.com"};
-  if (policy.endpoint != kGitHubLatest || policy.downloadHosts.size() != expected.size() ||
+  if ((policy.authority != CatalogAuthority::pq && policy.authority != CatalogAuthority::legacyBootstrap) ||
+      policy.endpoint != kGitHubLatest || policy.downloadHosts.size() != expected.size() ||
       std::set<std::string>(policy.downloadHosts.begin(), policy.downloadHosts.end()) != expected) Invalid();
 }
 GitHubReleaseSource::GitHubReleaseSource(Policy policy, Version current, std::unique_ptr<MetadataTransport> transport,
@@ -127,13 +130,62 @@ MetadataResponse GitHubReleaseSource::Get(const std::string& url, bool api, size
   return response;
 }
 std::string GitHubReleaseSource::Fetch(const std::atomic<bool>& cancel) { return FetchImpl(nullptr, cancel); }
+CatalogWithPendingValidation GitHubReleaseSource::FetchExcluding(const std::string& retiredVersion, const std::atomic<bool>& cancel) {
+  CatalogWithPendingValidation result;
+  result.bytes = FetchImpl(nullptr, cancel, &result, retiredVersion);
+  return result;
+}
 std::string GitHubReleaseSource::FetchFor(const Release& consent, const std::atomic<bool>& cancel) { return FetchImpl(&consent, cancel); }
-std::string GitHubReleaseSource::FetchImpl(const Release* consent, const std::atomic<bool>& cancel) {
+std::string GitHubReleaseSource::FetchForExcluding(const Release& consent, const std::string& retiredVersion,
+    const std::atomic<bool>& cancel) {
+  if (consent.version.text == retiredVersion) throw Failure("RELEASE_REVOKED");
+  return FetchImpl(&consent, cancel, nullptr, retiredVersion);
+}
+CatalogWithPendingValidation GitHubReleaseSource::FetchWithPending(const Release& consent, const std::atomic<bool>& cancel,
+    const std::string& retiredVersion) {
+  CatalogWithPendingValidation result;
+  try { result.bytes = FetchImpl(&consent, cancel, &result, retiredVersion); }
+  catch (const Failure& error) { return {{}, {{}, error.what()}, {}, {}}; }
+  return result;
+}
+PendingValidation GitHubReleaseSource::VerifyPending(const Catalog& catalog, const Release& consent, uint64_t deadline,
+    const std::atomic<bool>& cancel) {
+  try {
+    const auto target = Get(kTagPrefix + Tag(consent.version), true, kApiLimit, deadline, cancel);
+    if (target.status == 404) return {RetirementReason::revoked, {}};
+    if (target.status != 200) return {{}, "NETWORK_UNAVAILABLE"};
+    const auto header = mcp::Decode(target.body);
+    if (header.at("tag_name").string() != Tag(consent.version)) return {{}, "SOURCE_CHANGED"};
+    const auto draft = std::get<bool>(header.at("draft").value);
+    const auto prerelease = std::get<bool>(header.at("prerelease").value);
+    if (draft || prerelease) return {RetirementReason::revoked, {}};
+    const auto exact = ParseApi(target.body, true, policy_.authority == CatalogAuthority::pq, SetupRule::optional);
+    if (!exact.setup.size) return {RetirementReason::revoked, {}};
+    const auto signedTarget = std::find_if(catalog.releases.begin(), catalog.releases.end(), [&](const Release& release) {
+      return release.version == consent.version;
+    });
+    if (signedTarget == catalog.releases.end()) return {RetirementReason::revoked, {}};
+    CheckSetup(*signedTarget, exact);
+    if (!Compatible(*signedTarget, policy_)) return {RetirementReason::incompatible, {}};
+    if (!SameIdentity(*signedTarget, consent)) return {RetirementReason::changed, {}};
+    return {};
+  } catch (const Failure& error) {
+    return {{}, error.what()};
+  } catch (const std::exception&) {
+    return {{}, "INVALID_CATALOG"};
+  }
+}
+std::string GitHubReleaseSource::FetchImpl(const Release* consent, const std::atomic<bool>& cancel,
+    CatalogWithPendingValidation* result, const std::string& retiredVersion) {
   const auto start = monotonic_(); if (start > UINT64_MAX - 30000) throw Failure("TIMEOUT");
   const auto deadline = start + 30000;
   const auto latestResponse = Get(kGitHubLatest, true, kApiLimit, deadline, cancel);
   if (latestResponse.status != 200) throw Failure("NETWORK_UNAVAILABLE");
-  const auto latest = ParseApi(latestResponse.body, false);
+  const bool pq = policy_.authority == CatalogAuthority::pq;
+  const auto latest = ParseApi(latestResponse.body, false, pq, SetupRule::optional);
+  const bool excludedLatest = latest.version.text == retiredVersion;
+  const bool validatingLatest = result && consent && consent->version == latest.version;
+  if (!latest.setup.size && !excludedLatest && !validatingLatest) Invalid();
   std::string url = latest.catalog.url, bytes;
   for (unsigned hops = 0;; ++hops) {
     // Expected API size is identity, not the absolute resource cap: replacing
@@ -149,21 +201,30 @@ std::string GitHubReleaseSource::FetchImpl(const Release* consent, const std::at
   if (bytes.size() != latest.catalog.size || sd::Sha256(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()) != latest.catalog.hash)
     throw Failure("SOURCE_CHANGED");
   const auto catalog = ParseCatalog(bytes, policy_, utc_());
-  if (catalog.protocol != 2) Invalid();
+  if (catalog.protocol != (pq ? 3u : 2u)) Invalid();
   const Release* selected = nullptr;
   for (const auto& release : catalog.releases) {
     if (latest.version < release.version || AssetUrl(release.url, release.version, "ServerDeckSetup.exe") != release.url) Invalid();
     if (release.version == latest.version) selected = &release;
   }
-  if (!selected) Invalid(); CheckSetup(*selected, latest);
-  if (!consent && current_ < selected->version && !Compatible(*selected, policy_)) throw Failure("RELEASE_INCOMPATIBLE");
-  if (consent) {
+  if (!selected) Invalid();
+  if (latest.setup.size) CheckSetup(*selected, latest);
+  if (!consent && !excludedLatest && current_ < selected->version && !Compatible(*selected, policy_))
+    throw Failure("RELEASE_INCOMPATIBLE");
+  if (result) {
+    if (!latest.setup.size) result->missingLatestSetup = latest.version;
+    if (current_ < selected->version && !Compatible(*selected, policy_))
+      result->incompatibleLatest = selected->version;
+    if (consent) result->pending = VerifyPending(catalog, *consent, deadline, cancel);
+    if (validatingLatest && !latest.setup.size && !result->pending.invalidated && result->pending.unconfirmedCode.empty())
+      result->pending.unconfirmedCode = "SOURCE_CHANGED";
+  } else if (consent) {
     const auto* exact = FindConsented(catalog, *consent, policy_);
     if (!(exact->version == latest.version)) {
       const auto targetResponse = Get(kTagPrefix + Tag(exact->version), true, kApiLimit, deadline, cancel);
       if (targetResponse.status == 404) throw Failure("RELEASE_REVOKED");
       if (targetResponse.status != 200) throw Failure("NETWORK_UNAVAILABLE");
-      CheckSetup(*exact, ParseApi(targetResponse.body, true));
+      CheckSetup(*exact, ParseApi(targetResponse.body, true, pq));
     }
   }
   Gate(deadline, cancel); return bytes;

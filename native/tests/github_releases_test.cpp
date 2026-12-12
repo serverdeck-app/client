@@ -28,7 +28,7 @@ struct Signer {
   Policy PolicyValue() {
     uint8_t blob[72]{}; ULONG length = 0;
     Require(BCryptExportKey(key, nullptr, BCRYPT_ECCPUBLIC_BLOB, blob, 72, &length, 0) >= 0 && length == 72, "public");
-    return ParsePolicy(sd::mcp::Encode(Json::Object{{"schema", 1}, {"endpoint", kGitHubLatest}, {"storeFormat", 2},
+    return ParseLegacyPolicy(sd::mcp::Encode(Json::Object{{"schema", 1}, {"endpoint", kGitHubLatest}, {"storeFormat", 2},
       {"downloadHosts", Json::Array{"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github-releases.githubusercontent.com"}},
       {"keys", Json::Array{Json::Object{{"id", "unit"}, {"p256", Hex(blob + 8, 64)}}}}}));
   }
@@ -97,6 +97,100 @@ int main() {
       Run run(policy, responses); Require(run.source.FetchFor(old, run.cancel) == catalog && run.http->requests.size() == 3 &&
         run.http->requests.back().url == std::string(kGitHubTagPrefix) + "v0.1.1", "old consent retargeted");
     }
+    {
+      auto responses = Responses(api, catalog);
+      responses.push_back({404, {}, {}});
+      Run run(policy, responses);
+      const auto probe = run.source.FetchWithPending(latest, run.cancel);
+      Require(probe.bytes == catalog && probe.pending.invalidated == RetirementReason::revoked &&
+        probe.pending.unconfirmedCode.empty() && run.http->requests.size() == 3 &&
+        run.http->requests.back().url == std::string(kGitHubTagPrefix) + Tag(latest.version) &&
+        run.http->requests.front().deadline == run.http->requests.back().deadline,
+        "target in signed latest was not checked at its exact tag");
+    }
+    {
+      auto responses = Responses(api, catalog);
+      responses[1].body.back() = 'x';
+      responses.push_back({404, {}, {}});
+      Run run(policy, responses);
+      const auto probe = run.source.FetchWithPending(old, run.cancel);
+      Require(probe.bytes.empty() && !probe.pending.invalidated && probe.pending.unconfirmedCode == "SOURCE_CHANGED" &&
+        run.http->requests.size() == 2, "transport mismatch produced a verified retirement");
+    }
+    for (const bool exactTag : {false, true}) {
+      auto row = Api(exactTag ? old : latest, {}, true).object();
+      row["draft"] = true;
+      auto responses = Responses(api, catalog);
+      responses.push_back({200, {}, sd::mcp::Encode(row)});
+      Run run(policy, responses);
+      const auto probe = run.source.FetchWithPending(old, run.cancel);
+      Require(exactTag ? probe.pending.invalidated == RetirementReason::revoked :
+        !probe.pending.invalidated && probe.pending.unconfirmedCode == "SOURCE_CHANGED",
+        "a draft response authenticated the wrong tag");
+    }
+    for (const bool complete : {false, true}) {
+      auto tag = Api(old, {}, true).object();
+      if (complete) tag["assets"] = Json::Array{};
+      else tag.erase("assets");
+      auto responses = Responses(api, catalog);
+      responses.push_back({200, {}, sd::mcp::Encode(tag)});
+      Run run(policy, responses);
+      const auto probe = run.source.FetchWithPending(old, run.cancel);
+      Require(complete ? probe.pending.invalidated == RetirementReason::revoked :
+        !probe.pending.invalidated && probe.pending.unconfirmedCode == "INVALID_CATALOG",
+        "complete missing setup was not distinguished from an incomplete metadata response");
+    }
+    {
+      auto missingLatest = Api(latest, catalog).object();
+      missingLatest["assets"] = Json::Array{Asset("serverdeck-update-catalog.txt", catalog.size(), Hash(catalog),
+        Url(latest.version, "serverdeck-update-catalog.txt"))};
+      auto missingExact = Api(latest, {}, true).object();
+      missingExact["assets"] = Json::Array{};
+      auto responses = Responses(missingLatest, catalog);
+      responses.push_back({200, {}, sd::mcp::Encode(missingExact)});
+      Run retire(policy, responses);
+      const auto probe = retire.source.FetchWithPending(latest, retire.cancel);
+      Require(probe.bytes == catalog && probe.pending.invalidated == RetirementReason::revoked &&
+        retire.http->requests.back().url == std::string(kGitHubTagPrefix) + Tag(latest.version),
+        "latest without setup prevented authenticated exact retirement");
+      Run next(policy, Responses(missingLatest, catalog));
+      Require(next.source.FetchExcluding(latest.version.text, next.cancel).bytes == catalog,
+        "excluded latest without setup blocked later checks for B");
+      responses.back().body = sd::mcp::Encode(Api(old, {}, true));
+      Run apply(policy, responses);
+      Require(apply.source.FetchForExcluding(old, latest.version.text, apply.cancel) == catalog &&
+        apply.http->requests.back().url == std::string(kGitHubTagPrefix) + Tag(old.version),
+        "missing latest setup blocked fresh exact revalidation of B");
+      Run denied(policy, Responses(missingLatest, catalog));
+      Reject([&] { denied.source.FetchFor(latest, denied.cancel); }, "INVALID_CATALOG");
+      Run unproved(policy, Responses(missingLatest, catalog));
+      Reject([&] { unproved.source.FetchFor(old, unproved.cancel); }, "INVALID_CATALOG");
+    }
+    for (const bool duplicate : {false, true}) {
+      auto tag = Api(old, {}, true).object();
+      Json::Array assets{Json::Object{{"name", "ServerDeckSetup.exe"}, {"state", "unknown"}}};
+      if (duplicate) assets.push_back(Asset("ServerDeckSetup.exe", old.setupSize, old.setupHash, old.url));
+      tag["assets"] = std::move(assets);
+      auto responses = Responses(api, catalog);
+      responses.push_back({200, {}, sd::mcp::Encode(tag)});
+      Run run(policy, responses);
+      const auto probe = run.source.FetchWithPending(old, run.cancel);
+      Require(!probe.pending.invalidated && probe.pending.unconfirmedCode == "INVALID_CATALOG",
+        "malformed setup asset authorized retirement");
+    }
+    for (const bool incompatible : {false, true}) {
+      auto changed = old;
+      if (incompatible) changed.bootstrapAbi = 2;
+      else changed.setupHash.assign(64, 'c');
+      const auto bytes = signer.Catalog({changed, latest});
+      auto responses = Responses(Api(latest, bytes), bytes);
+      responses.push_back({200, {}, sd::mcp::Encode(Api(changed, {}, true))});
+      Run run(policy, responses);
+      const auto probe = run.source.FetchWithPending(old, run.cancel);
+      Require(probe.bytes == bytes && probe.pending.invalidated ==
+        (incompatible ? RetirementReason::incompatible : RetirementReason::changed) && probe.pending.unconfirmedCode.empty(),
+        "authenticated target change did not have a typed retirement reason");
+    }
     for (const auto status : {403u, 404u, 429u, 500u, 302u}) {
       Run run(policy, {{status, "https://other.test", {}}}); Reject([&] { run.source.Fetch(run.cancel); }, "NETWORK_UNAVAILABLE");
       Require(run.http->requests.size() == 1, "hidden retry");
@@ -154,6 +248,9 @@ int main() {
       Reject([&] { run.source.Fetch(run.cancel); }, "INVALID_CATALOG");
       auto incompatible = latest; incompatible.bootstrapAbi = 2; const auto bytes = signer.Catalog({old, incompatible});
       Run other(policy, Responses(Api(incompatible, bytes), bytes)); Reject([&] { other.source.Fetch(other.cancel); }, "RELEASE_INCOMPATIBLE");
+      Run excluded(policy, Responses(Api(incompatible, bytes), bytes));
+      Require(excluded.source.FetchExcluding(incompatible.version.text, excluded.cancel).bytes == bytes,
+        "known incompatible retirement prevented searching for B");
       auto responses = Responses(Api(incompatible, bytes), bytes); responses.push_back({200, {}, sd::mcp::Encode(Api(old, {}, true))});
       Run retained(policy, responses); Require(retained.source.FetchFor(old, retained.cancel) == bytes, "incompatible new latest revoked old consent");
       const auto noLatest = signer.Catalog({old}); Run missing(policy, Responses(Api(latest, noLatest), noLatest));

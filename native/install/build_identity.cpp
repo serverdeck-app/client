@@ -1,5 +1,6 @@
 #include "build_identity.h"
 #include "github_releases.h"
+#include <algorithm>
 #include <cstring>
 
 namespace sd::install {
@@ -82,7 +83,7 @@ struct MappedFile {
 };
 }
 std::optional<std::string> ParseRawResource(const uint8_t* bytes, size_t size, const std::wstring& name, size_t limit) {
-  if (name.empty() || name.size() > 128 || !limit || limit > kRecordLimit) Invalid();
+  if (name.empty() || name.size() > 128 || !limit || limit > updates::kPqPolicyLimit) Invalid();
   const RawImage image(bytes, size);
   if (image.optional.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_RESOURCE) return {};
   const auto directory = image.optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE];
@@ -119,13 +120,62 @@ updates::Version ReadFileBuildVersion(const std::filesystem::path& image) {
   const MappedFile file(image); const auto text = ParseRawResource(file.view, file.size, L"SERVERDECK_BUILD_V1", 128);
   if (!text) Invalid(); return DecodeBuildVersion(*text);
 }
-std::optional<updates::Policy> ReadEmbeddedPolicy(HMODULE module) {
+std::optional<updates::Policy> ReadEmbeddedLegacyPolicy(HMODULE module) {
   const auto text = Resource(module, L"SERVERDECK_TRUST_V1", kRecordLimit); if (!text) return {};
-  auto policy = updates::ParsePolicy(*text); updates::ValidateGitHubPolicy(policy); return policy;
+  auto policy = updates::ParseLegacyPolicy(*text); updates::ValidateGitHubPolicy(policy); return policy;
 }
-std::optional<updates::Policy> ReadFilePolicy(const std::filesystem::path& image) {
-  const MappedFile file(image); const auto text = ParseRawResource(file.view, file.size, L"SERVERDECK_TRUST_V1", kRecordLimit);
+std::optional<updates::Policy> ReadEmbeddedPolicy(HMODULE module) {
+#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
+  return ReadEmbeddedLegacyPolicy(module);
+#else
+  const auto text = Resource(module, L"SERVERDECK_PQ_TRUST_V1", updates::kPqPolicyLimit); if (!text) return {};
+  auto policy = updates::ParsePolicy(*text); updates::ValidateGitHubPolicy(policy); return policy;
+#endif
+}
+static void VerifyMappedIdentity(const MappedFile& file, const Identity& expected) {
+  if (!expected.size || file.size != expected.size || Sha256(file.view, file.size) != expected.hash)
+    throw updates::Failure("SOURCE_CHANGED");
+}
+std::optional<updates::Policy> ReadFilePolicy(const std::filesystem::path& image, const Identity& expected) {
+  const MappedFile file(image); VerifyMappedIdentity(file, expected);
+  const auto text = ParseRawResource(file.view, file.size, L"SERVERDECK_PQ_TRUST_V1", updates::kPqPolicyLimit);
   if (!text) return {}; auto policy = updates::ParsePolicy(*text); updates::ValidateGitHubPolicy(policy); return policy;
+}
+std::optional<updates::Policy> ReadFileLegacyPolicy(const std::filesystem::path& image, const Identity& expected) {
+  const MappedFile file(image); VerifyMappedIdentity(file, expected);
+  if (ParseRawResource(file.view, file.size, L"SERVERDECK_PQ_TRUST_V1", updates::kPqPolicyLimit))
+    throw updates::Failure("SOURCE_UNTRUSTED");
+  const auto text = ParseRawResource(file.view, file.size, L"SERVERDECK_TRUST_V1", kRecordLimit);
+  if (!text) return {}; auto policy = updates::ParseLegacyPolicy(*text); updates::ValidateGitHubPolicy(policy); return policy;
+}
+updates::Policy ReadInstallerPolicy(HMODULE trustedSetup,
+    const std::filesystem::path& installedImage, const Identity& expected) {
+#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
+  // The same 0.3.6 setup serves both repositories and embeds the new origin.
+  const auto ownLegacy = Resource(trustedSetup, L"SERVERDECK_TRUST_V1", kRecordLimit);
+  if (!ownLegacy) throw updates::Failure("SOURCE_UNTRUSTED");
+  const auto canonical = updates::ParseLegacyPolicy(*ownLegacy);
+  if (canonical.endpoint != updates::kGitHubCanonicalLatest)
+    throw updates::Failure("SOURCE_UNTRUSTED");
+  const auto installed = ReadFileLegacyPolicy(installedImage, expected);
+  if (!installed || installed->publicKeys != canonical.publicKeys ||
+      installed->storeFormat != canonical.storeFormat ||
+      !std::is_permutation(installed->downloadHosts.begin(), installed->downloadHosts.end(),
+        canonical.downloadHosts.begin(), canonical.downloadHosts.end()))
+    throw updates::Failure("SOURCE_UNTRUSTED");
+  return *installed;
+#else
+  const auto ownPq = Resource(trustedSetup, L"SERVERDECK_PQ_TRUST_V1", updates::kPqPolicyLimit);
+  if (!ownPq) throw updates::Failure("SOURCE_UNTRUSTED");
+  updates::ValidateGitHubPolicy(updates::ParsePolicy(*ownPq));
+  const auto original = ReadEmbeddedLegacyPolicy(trustedSetup);
+  if (!original) throw updates::Failure("SOURCE_UNTRUSTED");
+  if (auto current = ReadFilePolicy(installedImage, expected)) return *current;
+  auto legacy = ReadFileLegacyPolicy(installedImage, expected);
+  if (!legacy || original->sourceBytes != legacy->sourceBytes)
+    throw updates::Failure("SOURCE_UNTRUSTED");
+  return *legacy;
+#endif
 }
 bool SameInstallPath(const std::filesystem::path& a, const std::filesystem::path& b) {
   const auto first = ExtendedPath(a).lexically_normal().wstring(), second = ExtendedPath(b).lexically_normal().wstring();

@@ -6,26 +6,67 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <string_view>
 #include <winhttp.h>
 
 namespace sd::updates {
 namespace {
+constexpr uint64_t kCheckIntervalSeconds = 3600;
+constexpr auto kMaxTimestamp = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
 uint64_t Now() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
     std::chrono::system_clock::now().time_since_epoch()).count());
 }
 void Timestamp(const std::optional<uint64_t>& value) {
-  if (value && *value > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - 86400) throw Failure("RECOVERY_REQUIRED");
+  if (value && *value > kMaxTimestamp) throw Failure("RECOVERY_REQUIRED");
+}
+uint64_t NextHour(uint64_t at) {
+  return at + std::min(kCheckIntervalSeconds, kMaxTimestamp - at);
 }
 void Put(mcp::Json::Object& object, const char* key, const std::optional<uint64_t>& value) {
   Timestamp(value); if (value) object.emplace(key, static_cast<int64_t>(*value));
+}
+bool ValidArtifact(const install::Identity& artifact) {
+  return artifact.size > 0 && artifact.size <= kArtifactLimit && artifact.hash.size() == 64 &&
+    artifact.hash.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+mcp::Json EncodeUnsupportedSetup(const UnsupportedSetup& setup) {
+  if (!(ParseVersion(setup.version.text) == setup.version) || !ValidArtifact(setup.app) || !ValidArtifact(setup.setup))
+    throw Failure("RECOVERY_REQUIRED");
+  return mcp::Json::Object{{"version", setup.version.text},
+    {"appSize", static_cast<int64_t>(setup.app.size)}, {"appHash", setup.app.hash},
+    {"setupSize", static_cast<int64_t>(setup.setup.size)}, {"setupHash", setup.setup.hash}};
+}
+UnsupportedSetup DecodeUnsupportedSetup(const mcp::Json& value) {
+  const auto appSize = value.at("appSize").integer(), setupSize = value.at("setupSize").integer();
+  if (appSize <= 0 || setupSize <= 0) throw Failure("RECOVERY_REQUIRED");
+  return {ParseVersion(value.at("version").string()),
+    {static_cast<uint64_t>(appSize), value.at("appHash").string()},
+    {static_cast<uint64_t>(setupSize), value.at("setupHash").string()}};
+}
+UnsupportedSetup SetupIdentity(const Release& release) {
+  return {release.version, {release.appSize, release.appHash}, {release.setupSize, release.setupHash}};
+}
+bool KnownUnsupported(const Preferences& preferences, const Release& release) {
+  const auto& known = preferences.unsupportedAutomaticSetup;
+  const auto target = SetupIdentity(release);
+  return known && known->version == target.version && known->app == target.app && known->setup == target.setup;
+}
+bool HasAuthority(const Preferences& preferences, std::optional<int64_t> automatic) {
+  return !automatic || (preferences.mode == UpdateMode::automatic && preferences.policyGeneration == *automatic);
+}
+void ShowOffer(Snapshot& snapshot, std::optional<Release> offer) {
+  if (!offer) snapshot.offerId.clear();
+  else if (!snapshot.offer || !SameIdentity(*snapshot.offer, *offer)) snapshot.offerId = Utf8(Uuid());
+  snapshot.offer = std::move(offer);
 }
 std::string SafeCode(const std::exception& error, const char* fallback = "NETWORK_UNAVAILABLE") {
   const std::string value(error.what());
   if (value.rfind("STORAGE_IO:", 0) == 0) return "STORAGE_IO";
   for (const auto* code : {"UPDATE_NOT_CONFIGURED", "NETWORK_UNAVAILABLE", "TIMEOUT", "CANCELLED", "SOURCE_UNTRUSTED",
       "SOURCE_EXPIRED", "SOURCE_CHANGED", "RELEASE_REVOKED", "RELEASE_INCOMPATIBLE", "INVALID_CATALOG",
-      "INVALID_ARTIFACT", "DISK_SPACE", "OWNER_RUNNING", "BUSY", "STORAGE_IO", "RECOVERY_REQUIRED", "UNINSTALL_PARTIAL"})
+      "INVALID_ARTIFACT", "DISK_SPACE", "OWNER_RUNNING", "BUSY", "STORAGE_IO", "RECOVERY_REQUIRED", "UNINSTALL_PARTIAL",
+      "MANUAL_PENDING", "AUTO_HELPER_UNSUPPORTED", "LEGACY_HELPER_UNSUPPORTED"})
     if (value == code) return value;
   return fallback;
 }
@@ -40,7 +81,11 @@ class FilePreferenceStore final : public PreferenceStore {
   Preferences Load() override {
     return files_.Exists(L"data/update-preferences.v1") ? DecodePreferences(files_.ReadRecord(L"data/update-preferences.v1")) : Preferences{};
   }
-  void Save(const Preferences& value) override { files_.WriteRecord(L"data/update-preferences.v1", EncodePreferences(value)); }
+  void Save(const Preferences& value) override {
+    bool published = false;
+    try { files_.WriteRecord(L"data/update-preferences.v1", EncodePreferences(value), [&] { published = true; }); }
+    catch (...) { if (!published) throw; }
+  }
  private:
   install::Files files_;
 };
@@ -256,27 +301,77 @@ class WinHttpArtifactTransport final : public ArtifactTransport {
 };
 }
 
+const char* UpdateModeName(UpdateMode mode) {
+  switch (mode) {
+    case UpdateMode::manual: return "manual";
+    case UpdateMode::notify: return "notify";
+    case UpdateMode::automatic: return "automatic";
+  }
+  throw Failure("RECOVERY_REQUIRED");
+}
+UpdateMode ParseUpdateMode(const std::string& mode) {
+  if (mode == "manual") return UpdateMode::manual;
+  if (mode == "notify") return UpdateMode::notify;
+  if (mode == "automatic") return UpdateMode::automatic;
+  throw Failure("RECOVERY_REQUIRED");
+}
+Preferences WithUpdateMode(Preferences value, UpdateMode mode) {
+  if (value.mode == mode) return value;
+  if (mode == UpdateMode::automatic) {
+    if (value.policyGeneration == std::numeric_limits<int64_t>::max()) throw Failure("RECOVERY_REQUIRED");
+    ++value.policyGeneration;
+  }
+  value.mode = mode;
+  value.schedulerCode.clear();
+  return value;
+}
 std::string EncodePreferences(const Preferences& value) {
-  mcp::Json::Object fields{{"enabled", value.enabled}};
+  if (value.policyGeneration < 0 || (value.mode == UpdateMode::automatic && value.policyGeneration == 0) ||
+      (!value.schedulerCode.empty() && (!value.policyGeneration || value.schedulerCode != "SCHEDULER_UNAVAILABLE")) ||
+      (value.clockRecoveryUntil && !value.lastObservedUtc))
+    throw Failure("RECOVERY_REQUIRED");
+  mcp::Json::Object fields{{"mode", UpdateModeName(value.mode)}, {"policyGeneration", value.policyGeneration}};
   Put(fields, "lastAttempt", value.lastAttempt); Put(fields, "lastSuccess", value.lastSuccess); Put(fields, "deferredUntil", value.deferredUntil);
-  return "SDUPREF001\n" + mcp::Encode(mcp::Json(fields)) + '\n';
+  Put(fields, "lastObservedUtc", value.lastObservedUtc);
+  Put(fields, "clockRecoveryUntil", value.clockRecoveryUntil);
+  if (!value.schedulerCode.empty()) fields.emplace("schedulerCode", value.schedulerCode);
+  if (value.unsupportedAutomaticSetup)
+    fields.emplace("unsupportedAutomaticSetup", EncodeUnsupportedSetup(*value.unsupportedAutomaticSetup));
+  return "SDUPREF002\n" + mcp::Encode(mcp::Json(fields)) + '\n';
 }
 Preferences DecodePreferences(const std::string& bytes) {
   try {
     constexpr size_t prefix = 11;
-    if (bytes.size() > 8192 || bytes.size() <= prefix || bytes.compare(0, prefix, "SDUPREF001\n") || bytes.back() != '\n' ||
+    const bool legacy = bytes.compare(0, prefix, "SDUPREF001\n") == 0;
+    if (bytes.size() > install::kRecordLimit || bytes.size() <= prefix ||
+        (!legacy && bytes.compare(0, prefix, "SDUPREF002\n")) || bytes.back() != '\n' ||
         bytes.find('\0') != std::string::npos || bytes.find('\r') != std::string::npos) throw Failure("RECOVERY_REQUIRED");
     const auto parsed = mcp::Decode(bytes.substr(prefix)); const auto& fields = parsed.object();
-    Preferences value; value.enabled = std::get<bool>(fields.at("enabled").value);
+    Preferences value;
+    if (legacy) {
+      value.mode = std::get<bool>(fields.at("enabled").value) ? UpdateMode::notify : UpdateMode::manual;
+    } else {
+      value.mode = ParseUpdateMode(fields.at("mode").string());
+      value.policyGeneration = fields.at("policyGeneration").integer();
+    }
     for (const auto& [key, item] : fields) {
-      if (key == "enabled") continue;
+      if (legacy && key == "enabled") continue;
+      if (!legacy && (key == "mode" || key == "policyGeneration")) continue;
+      if (!legacy && key == "schedulerCode") { value.schedulerCode = item.string(); continue; }
+      if (!legacy && key == "unsupportedAutomaticSetup") {
+        value.unsupportedAutomaticSetup = DecodeUnsupportedSetup(item);
+        continue;
+      }
       const auto count = item.integer(); if (count < 0) throw Failure("RECOVERY_REQUIRED");
       if (key == "lastAttempt") value.lastAttempt = static_cast<uint64_t>(count);
       else if (key == "lastSuccess") value.lastSuccess = static_cast<uint64_t>(count);
       else if (key == "deferredUntil") value.deferredUntil = static_cast<uint64_t>(count);
+      else if (!legacy && key == "lastObservedUtc") value.lastObservedUtc = static_cast<uint64_t>(count);
+      else if (!legacy && key == "clockRecoveryUntil") value.clockRecoveryUntil = static_cast<uint64_t>(count);
       else throw Failure("RECOVERY_REQUIRED");
     }
-    EncodePreferences(value); return value;
+    if (const auto canonical = EncodePreferences(value); !legacy && canonical != bytes) throw Failure("RECOVERY_REQUIRED");
+    return value;
   } catch (...) { throw Failure("RECOVERY_REQUIRED"); }
 }
 std::unique_ptr<CatalogSource> MakeWinHttpCatalogSource(const Policy& policy, const Version& current) {
@@ -291,10 +386,20 @@ std::unique_ptr<ArtifactTransport> MakeWinHttpArtifactTransport(const Policy& po
 std::unique_ptr<PreferenceStore> MakeFilePreferenceStore(const install::Paths& paths) { return std::make_unique<FilePreferenceStore>(paths); }
 UpdateService::UpdateService(std::optional<Policy> policy, Version current, PreferenceStore& store,
     CatalogSource* source, Clock clock, PendingPersistence* pending, ArtifactTransport* artifacts,
-    std::optional<install::Installation> installed) : policy_(std::move(policy)), store_(store), source_(source),
-    clock_(clock ? std::move(clock) : Now), pending_(pending), artifacts_(artifacts), installed_(std::move(installed)) {
+    std::optional<install::Installation> installed, OutcomeStore* outcomes, WorkerLauncher launchWorker, ScheduleReconcile schedule)
+    : policy_(std::move(policy)), store_(store), source_(source),
+    clock_(clock ? std::move(clock) : Now), pending_(pending), artifacts_(artifacts), installed_(std::move(installed)),
+    outcomes_(outcomes), launchWorker_(std::move(launchWorker)), schedule_(std::move(schedule)) {
   if (!(ParseVersion(current.text) == current)) throw Failure("INVALID_ARTIFACT");
   snapshot_.current = std::move(current); snapshot_.preferences = store_.Load(); EncodePreferences(snapshot_.preferences);
+  if (outcomes_) {
+    try { snapshot_.lastCheckOutcome = outcomes_->ReadCheck(); }
+    catch (const std::exception&) {
+      checkOutcomeReadFailed_ = true;
+      snapshot_.code = "STORAGE_IO";
+    }
+    snapshot_.lastOutcome = outcomes_->ReadApply();
+  }
   if (policy_ && !source_) { ownedSource_ = MakeWinHttpCatalogSource(*policy_, snapshot_.current); source_ = ownedSource_.get(); }
   if (installed_) {
     install::EncodeInstallation(*installed_);
@@ -308,199 +413,672 @@ UpdateService::UpdateService(std::optional<Policy> policy, Version current, Pref
   }
 }
 UpdateService::~UpdateService() { StopAdmission(); Cancel(); Drain(); }
-Snapshot UpdateService::Read() const { std::lock_guard<std::mutex> lock(mutex_); return snapshot_; }
-bool UpdateService::Check() {
+Snapshot UpdateService::Read() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto observed = snapshot_;
+  if (!policyKnown_) observed.code = "STORAGE_IO";
+  return observed;
+}
+Snapshot UpdateService::ReadAuthoritative() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!policyKnown_) RefreshPolicy();
+  return snapshot_;
+}
+bool UpdateService::Check(CheckOrigin origin) {
   std::lock_guard<std::mutex> command(command_);
   uint64_t generation;
+  std::string attempt;
+  std::optional<int64_t> automatic;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (stopped_) throw Failure("CANCELLED");
     if (busy_) throw Failure("BUSY");
-    auto preferences = snapshot_.preferences; preferences.lastAttempt = clock_();
-    store_.Save(preferences); snapshot_.preferences = preferences;
-    snapshot_.code.clear(); snapshot_.offer.reset(); snapshot_.bytes = 0; snapshot_.total.reset();
-    if (!policy_) { snapshot_.state = "failed"; snapshot_.code = "UPDATE_NOT_CONFIGURED"; return false; }
+    if (!policyKnown_) RefreshPolicy();
+    auto preferences = snapshot_.preferences;
+    const auto now = clock_();
+    Timestamp(now);
+    if (origin == CheckOrigin::scheduled) {
+      if (preferences.mode == UpdateMode::manual) return false;
+      if (preferences.mode == UpdateMode::automatic) automatic = preferences.policyGeneration;
+      const bool clockMovedBack = (preferences.lastObservedUtc && now < *preferences.lastObservedUtc) ||
+        (!preferences.clockRecoveryUntil && preferences.lastAttempt && now < *preferences.lastAttempt);
+      if (clockMovedBack) {
+        preferences.lastObservedUtc = now;
+        preferences.clockRecoveryUntil = NextHour(now);
+        if (preferences.deferredUntil && *preferences.deferredUntil > *preferences.clockRecoveryUntil)
+          preferences.deferredUntil = preferences.clockRecoveryUntil;
+        store_.Save(preferences);
+        snapshot_.preferences = preferences;
+        return false;
+      }
+      const bool tooSoon = preferences.clockRecoveryUntil
+        ? now < *preferences.clockRecoveryUntil
+        : preferences.lastAttempt &&
+          (now == *preferences.lastAttempt || now < NextHour(*preferences.lastAttempt));
+      if (tooSoon || now < preferences.deferredUntil.value_or(0)) {
+        if (preferences.lastObservedUtc != now) {
+          preferences.lastObservedUtc = now;
+          store_.Save(preferences);
+          snapshot_.preferences = preferences;
+        }
+        return false;
+      }
+    }
+    attempt = Utf8(Uuid());
+    auto activeAttempt = attempt;
+    preferences.lastAttempt = now;
+    preferences.lastObservedUtc = now;
+    preferences.clockRecoveryUntil.reset();
+    preferences.deferredUntil.reset();
+    store_.Save(preferences); snapshot_.preferences = std::move(preferences);
+    snapshot_.code.clear(); ShowOffer(snapshot_, {}); snapshot_.bytes = 0; snapshot_.total.reset();
+    if (!policy_) {
+      snapshot_.state = "failed"; snapshot_.code = "UPDATE_NOT_CONFIGURED";
+      RecordCheck(snapshot_, {attempt, now, CheckStage::check, CheckState::failed, snapshot_.code, {}, {}});
+      return false;
+    }
     snapshot_.state = "checking"; busy_ = true; committed_ = false; cancelled_.store(false); generation = ++generation_;
+    activeAttempt_ = std::move(activeAttempt);
+    activePolicyGeneration_ = automatic;
   }
-  Launch([this, generation] { Run(generation); }); return true;
+  Launch([this, generation, automatic, attempt = std::move(attempt)] { Run(generation, attempt, automatic); }); return true;
 }
-void UpdateService::Launch(std::function<void()> work) {
+void UpdateService::StartWorker(std::function<void()> work) {
   if (worker_.joinable()) worker_.join();
-  try { worker_ = std::thread(std::move(work)); }
-  catch (...) { std::lock_guard<std::mutex> lock(mutex_); busy_ = false; snapshot_.state = "failed"; snapshot_.code = "STORAGE_IO"; throw Failure("STORAGE_IO"); }
+  worker_ = launchWorker_ ? launchWorker_(std::move(work)) : std::thread(std::move(work));
+  if (!worker_.joinable()) throw Failure("STORAGE_IO");
+}
+void UpdateService::RejectWorkerLaunch() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  FailActiveAttempt("STORAGE_IO", false);
+  activePolicyGeneration_.reset();
+  busy_ = false;
+  throw Failure("STORAGE_IO");
 }
 void UpdateService::ProjectPrepared() {
-  snapshot_.preparedVersion = prepared_ ? prepared_->release.version.text : "";
-  if (!prepared_) snapshot_.preparedCode.clear();
+  const bool eligible = prepared_ && Compatible(prepared_->release, *policy_) && (!prepared_->consent.policyGeneration ||
+    (policyKnown_ && HasAuthority(snapshot_.preferences, prepared_->consent.policyGeneration)));
+  snapshot_.preparedVersion = eligible ? prepared_->release.version.text : "";
+  snapshot_.preparedId = eligible ? prepared_->consent.id : "";
+  snapshot_.preparedAutomatic = eligible && prepared_->consent.policyGeneration.has_value();
+  projectedPolicyGeneration_ = eligible ? prepared_->consent.policyGeneration : std::nullopt;
+  if (!eligible) snapshot_.preparedCode.clear();
 }
-void UpdateService::LoadPrepared(uint64_t generation) {
+void UpdateService::LoadPrepared(uint64_t generation, bool verifyManual) {
   if (!pending_ || restored_) return;
   std::optional<PendingUpdate> restored;
   try { restored = pending_->Restore(); }
   catch (const std::exception& error) { throw Failure(SafeCode(error, "STORAGE_IO").c_str()); }
-  if (restored && !Compatible(restored->release, *policy_)) throw Failure("RELEASE_INCOMPATIBLE");
+  if (restored && !Compatible(restored->release, *policy_) &&
+      (!verifyManual || restored->consent.policyGeneration)) throw Failure("RELEASE_INCOMPATIBLE");
+  auto notice = pending_->Notice();
+  if (restored && !restored->consent.policyGeneration) {
+    try {
+      pending_->ValidateSupportedSetup(restored->consent);
+      if (notice.code == "LEGACY_HELPER_UNSUPPORTED" && notice.version == restored->release.version.text)
+        notice = {};
+    }
+    catch (const Failure& error) {
+      if (std::string_view(error.what()) != "LEGACY_HELPER_UNSUPPORTED") throw;
+      notice = {restored->release.version.text, error.what()};
+    }
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   if (stopped_ || cancelled_.load() || generation != generation_) throw Failure("CANCELLED");
   // Bootstrap handles durable consumed/superseded cleanup before host. A stale
   // target must still never become an eligible ready offer in the live service.
   prepared_ = restored && snapshot_.current < restored->release.version ? std::move(restored) : std::nullopt;
   restored_ = true; snapshot_.preparedCode.clear(); ProjectPrepared();
-  startupNotice_ = pending_->Notice();
+  startupNotice_ = std::move(notice);
+  retiredNotice_ = pending_->RetiredNotice();
   if (!startupNotice_.code.empty()) {
-    const Failure notice(startupNotice_.code.c_str()); startupNotice_.code = SafeCode(notice, "STORAGE_IO");
-    if (prepared_ && startupNotice_.version == prepared_->release.version.text) snapshot_.preparedCode = startupNotice_.code;
+    const Failure noticeError(startupNotice_.code.c_str()); startupNotice_.code = SafeCode(noticeError, "STORAGE_IO");
+    if (!snapshot_.preparedVersion.empty() && startupNotice_.version == snapshot_.preparedVersion)
+      snapshot_.preparedCode = startupNotice_.code;
   }
 }
 void UpdateService::RestoreWorker(uint64_t generation) {
   try {
     LoadPrepared(generation);
     Finish(generation, [&](Snapshot& snapshot) {
-      snapshot.state = !startupNotice_.code.empty() ? "failed" : prepared_ ? "ready" : "idle"; snapshot.code = startupNotice_.code;
-      if (prepared_) snapshot.offer = prepared_->release;
+      snapshot.state = !startupNotice_.code.empty() ? "failed" : !snapshot.preparedVersion.empty() ? "ready" : "idle";
+      snapshot.code = startupNotice_.code;
+      if (snapshot.code.empty() && checkOutcomeReadFailed_) snapshot.code = "STORAGE_IO";
+      if (!snapshot.preparedVersion.empty()) ShowOffer(snapshot, prepared_->release);
     });
   } catch (const std::exception& error) {
     const auto code = SafeCode(error, "STORAGE_IO");
     Finish(generation, [&](Snapshot& snapshot) { snapshot.state = "failed"; snapshot.code = code; });
   }
 }
-void UpdateService::Finish(uint64_t generation, const std::function<void(Snapshot&)>& change) {
+void UpdateService::Finish(uint64_t generation, const std::function<void(Snapshot&)>& change,
+    const CheckOutcome* committedOutcome) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (generation != generation_ || stopped_ || cancelled_.load()) { busy_ = false; return; }
-  change(snapshot_); busy_ = false;
+  if (generation == generation_ && !stopped_ && !cancelled_.load()) change(snapshot_);
+  else if (stopped_ && committed_ && committedOutcome && activeAttempt_ == committedOutcome->attempt)
+    RecordCheck(snapshot_, *committedOutcome);
+  if (deferredOutcome_) {
+    auto outcome = std::move(*deferredOutcome_);
+    deferredOutcome_.reset();
+    RecordCheck(snapshot_, std::move(outcome));
+  }
+  activeAttempt_.reset();
+  activePolicyGeneration_.reset();
+  busy_ = false;
 }
-void UpdateService::Run(uint64_t generation) {
+void UpdateService::RecordCheck(Snapshot& snapshot, CheckOutcome value, bool deferWhenBusy) {
   try {
-    LoadPrepared(generation);
-    const auto bytes = source_->Fetch(cancelled_);
+    if (outcomes_) outcomes_->Save(value);
+    snapshot.lastCheckOutcome = std::move(value);
+    checkOutcomeReadFailed_ = false;
+  } catch (const Failure& error) {
+    if (deferWhenBusy && std::string_view(error.what()) == "BUSY") {
+      // The cancelled worker may still be publishing or cleaning its slot.
+      // Finish flushes this outcome before it admits another attempt.
+      deferredOutcome_ = std::move(value);
+      return;
+    }
+    snapshot.code = "STORAGE_IO";
+  } catch (const std::exception&) {
+    snapshot.code = "STORAGE_IO";
+  }
+}
+void UpdateService::Run(uint64_t generation, const std::string& attempt, std::optional<int64_t> automatic) {
+  std::optional<Version> conflictingVersion;
+  bool preparedSetupPublished = false;
+  try {
+    LoadPrepared(generation, automatic.has_value());
+    const bool verifyManual = automatic && prepared_ && !prepared_->consent.policyGeneration;
+    const auto fetched = verifyManual ? source_->FetchWithPending(prepared_->release, cancelled_, retiredNotice_.version)
+      : source_->FetchExcluding(retiredNotice_.version, cancelled_);
+    const auto& bytes = fetched.bytes;
     if (cancelled_.load()) throw Failure("CANCELLED");
+    if (verifyManual && bytes.empty() && !fetched.pending.unconfirmedCode.empty())
+      throw Failure(fetched.pending.unconfirmedCode.c_str());
     const auto now = clock_(); const auto catalog = ParseCatalog(bytes, *policy_, now);
     const auto sameFiles = [](const Release& a, uint64_t appSize, const std::string& appHash, uint64_t setupSize, const std::string& setupHash) {
       return a.appSize == appSize && a.appHash == appHash && a.setupSize == setupSize && a.setupHash == setupHash;
     };
     for (const auto& release : catalog.releases) {
-      if (installed_ && release.version == installed_->version && !sameFiles(release, installed_->app.size, installed_->app.hash, installed_->setup.size, installed_->setup.hash))
+      if (installed_ && release.version == installed_->version &&
+          !sameFiles(release, installed_->app.size, installed_->app.hash, installed_->setup.size, installed_->setup.hash)) {
+        conflictingVersion = release.version;
         throw Failure("SOURCE_CHANGED");
-      if (catalog_) for (const auto& known : catalog_->releases) if (release.version == known.version &&
-          !sameFiles(release, known.appSize, known.appHash, known.setupSize, known.setupHash)) throw Failure("SOURCE_CHANGED");
+      }
+      if (verifyManual && fetched.pending.invalidated && release.version == prepared_->release.version) continue;
+      if (catalog_) for (const auto& known : catalog_->releases) {
+        if (release.version == known.version &&
+            !sameFiles(release, known.appSize, known.appHash, known.setupSize, known.setupHash)) {
+          conflictingVersion = release.version;
+          throw Failure("SOURCE_CHANGED");
+        }
+      }
     }
     std::string preparedCode;
-    if (prepared_) try { FindConsented(catalog, prepared_->release, *policy_); }
+    if (verifyManual && fetched.pending.invalidated) {
+      const auto target = prepared_->consent;
+      const auto reason = *fetched.pending.invalidated;
+      const auto code = RetirementCode(reason);
+      conflictingVersion = target.version;
+      const bool cleaned = pending_->RetireVerified(target, reason, [&](const PendingConsent& exact, const PendingWrite& write) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_ || cancelled_.load() || generation != generation_ || !policyKnown_ ||
+            !HasAuthority(snapshot_.preferences, automatic)) throw Failure("CANCELLED");
+        if (!prepared_ || EncodePending(prepared_->consent) != EncodePending(exact) ||
+            EncodePending(exact) != EncodePending(target)) throw Failure("SOURCE_CHANGED");
+        write([&] {
+          prepared_.reset();
+          restored_ = false;
+          ProjectPrepared();
+          retiredNotice_ = {target.version.text, code};
+        });
+      }, fetched.missingLatestSetup == target.version);
+      if (!cleaned) throw Failure("STORAGE_IO");
+      { std::lock_guard<std::mutex> lock(mutex_); restored_ = true; }
+      conflictingVersion.reset();
+    } else if (verifyManual) {
+      preparedCode = fetched.pending.unconfirmedCode;
+    } else if (prepared_) try { FindConsented(catalog, prepared_->release, *policy_); }
       catch (const Failure& error) { preparedCode = SafeCode(error); }
-    const auto* offered = LatestCompatible(catalog, *policy_, snapshot_.current);
-    const bool incompatible = !offered && std::any_of(catalog.releases.begin(), catalog.releases.end(), [&](const Release& release) {
-      return snapshot_.current < release.version && !Compatible(release, *policy_);
-    });
-    const bool preparedFailure = prepared_ && !preparedCode.empty() && (!offered || offered->version == prepared_->release.version);
+    const auto& retiredVersion = retiredNotice_.version;
+    if (fetched.missingLatestSetup && fetched.missingLatestSetup->text != retiredVersion) {
+      conflictingVersion = fetched.missingLatestSetup;
+      throw Failure("INVALID_CATALOG");
+    }
+    const auto* manual = prepared_ && !prepared_->consent.policyGeneration ? &prepared_->consent : nullptr;
+    if (!retiredVersion.empty()) {
+      pending_->ReconcileRetiredSetup(retiredVersion, fetched.missingLatestSetup.has_value(), manual,
+        [&](const std::string& code, const PendingWrite& write) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (stopped_ || cancelled_.load() || generation != generation_) throw Failure("CANCELLED");
+          if (!code.empty()) preparedCode = code;
+          write([&] {
+            if (manual && snapshot_.preparedId == manual->id) {
+              snapshot_.preparedCode = preparedCode;
+              preparedSetupPublished = true;
+            }
+          });
+        });
+    } else if (manual && preparedCode.empty()) {
+      try { pending_->ValidateSupportedSetup(prepared_->consent); }
+      catch (const Failure& error) {
+        if (std::string_view(error.what()) != "LEGACY_HELPER_UNSUPPORTED") throw;
+        preparedCode = error.what();
+      }
+    }
+    const bool visibleRetirement = !prepared_ && !retiredVersion.empty();
+    const bool incompatibleLatest = fetched.incompatibleLatest && fetched.incompatibleLatest->text != retiredVersion;
+    const auto* offered = incompatibleLatest ? nullptr : LatestCompatible(catalog, *policy_, snapshot_.current, retiredVersion);
+    const Release* incompatible = nullptr;
+    if (!offered) {
+      for (const auto& release : catalog.releases) {
+        if (release.version.text != retiredVersion && snapshot_.current < release.version && !Compatible(release, *policy_) &&
+            (!incompatible || incompatible->version < release.version)) incompatible = &release;
+      }
+    }
+    bool stageAutomatic = false;
+    if (automatic && offered && pending_ && artifacts_) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const bool samePreparedRelease = prepared_ && prepared_->release.version == offered->version;
+      const bool mayReplace = !prepared_ || (prepared_->consent.policyGeneration && !samePreparedRelease);
+      if (!stopped_ && !cancelled_.load() && generation == generation_ && policyKnown_ && HasAuthority(snapshot_.preferences, automatic) &&
+          mayReplace && !KnownUnsupported(snapshot_.preferences, *offered)) {
+        auto preferences = snapshot_.preferences;
+        preferences.lastSuccess = now;
+        store_.Save(preferences);
+        snapshot_.preferences = std::move(preferences);
+        ShowOffer(snapshot_, *offered);
+        snapshot_.state = "downloading";
+        catalog_ = catalog;
+        stageAutomatic = true;
+      }
+    }
+    if (stageAutomatic) {
+      DownloadWorker(generation, *offered, bytes, attempt, automatic);
+      return;
+    }
     Finish(generation, [&](Snapshot& snapshot) {
+      if (!policyKnown_) RefreshPolicy();
+      ProjectPrepared();
+      const auto* prepared = !snapshot.preparedVersion.empty() && prepared_ ? &*prepared_ : nullptr;
+      const bool preparedFailure = prepared && !preparedCode.empty() && (!offered || offered->version == prepared->release.version);
       if (!incompatible && !preparedFailure) {
         auto preferences = snapshot.preferences; preferences.lastSuccess = now; store_.Save(preferences);
         snapshot.preferences = preferences;
       }
       snapshot.state = offered ? "available" : incompatible ? "failed" : "current";
       snapshot.code = incompatible ? "RELEASE_INCOMPATIBLE" : "";
-      if (offered) snapshot.offer = *offered;
-      catalog_ = catalog; snapshot.preparedCode = preparedCode;
-      if (prepared_ && offered && offered->version == prepared_->release.version) {
+      if (!offered && !incompatible && visibleRetirement) {
+        snapshot.state = "failed";
+        snapshot.code = retiredNotice_.code;
+      }
+      if (offered) ShowOffer(snapshot, *offered);
+      catalog_ = catalog; snapshot.preparedCode = prepared ? preparedCode : "";
+      if (prepared && offered && offered->version == prepared->release.version) {
         snapshot.state = preparedCode.empty() ? "ready" : "failed";
-        snapshot.code = preparedCode; snapshot.offer = preparedCode.empty() ? std::optional<Release>{prepared_->release} : std::nullopt;
-      } else if (prepared_ && !offered && !preparedCode.empty()) {
+        snapshot.code = preparedCode;
+        ShowOffer(snapshot, preparedCode.empty() ? std::optional<Release>{prepared->release} : std::nullopt);
+      } else if (prepared && !offered && !preparedCode.empty()) {
         snapshot.state = "failed"; snapshot.code = preparedCode;
       }
+      if (prepared && !preparedCode.empty()) {
+        RecordCheck(snapshot, {attempt, now, CheckStage::check, CheckState::failed, preparedCode,
+          prepared->release.version, prepared->consent.id});
+        return;
+      }
+      if (verifyManual && prepared_ && !preparedCode.empty()) {
+        snapshot.code = preparedCode;
+        if (!offered) snapshot.state = "failed";
+        RecordCheck(snapshot, {attempt, now, CheckStage::check, CheckState::failed, preparedCode,
+          prepared_->release.version, prepared_->consent.id});
+        return;
+      }
+      if (automatic && HasAuthority(snapshot.preferences, automatic) && offered &&
+          (snapshot.state == "available" || snapshot.state == "ready")) {
+        if (prepared && !prepared->consent.policyGeneration) {
+          snapshot.code = "MANUAL_PENDING";
+          RecordCheck(snapshot, {attempt, now, CheckStage::check, CheckState::waiting, snapshot.code,
+            prepared->release.version, prepared->consent.id});
+          return;
+        }
+        if (snapshot.state == "available" && KnownUnsupported(snapshot.preferences, *offered)) {
+          snapshot.code = fetched.missingLatestSetup ? "LEGACY_HELPER_UNSUPPORTED" : "AUTO_HELPER_UNSUPPORTED";
+          RecordCheck(snapshot, {attempt, now, CheckStage::check, CheckState::waiting, snapshot.code, offered->version, {}});
+          return;
+        }
+      }
+      const auto state = snapshot.code.empty() ? CheckState::ok : CheckState::failed;
+      const auto target = offered ? std::optional<Version>{offered->version}
+        : incompatible ? std::optional<Version>{incompatible->version}
+        : prepared ? std::optional<Version>{prepared->release.version}
+        : visibleRetirement ? std::optional<Version>{ParseVersion(retiredVersion)} : std::nullopt;
+      const auto preparedId = prepared && target == prepared->release.version
+        ? std::optional<std::string>{prepared->consent.id} : std::nullopt;
+      RecordCheck(snapshot, {attempt, now, CheckStage::check, state, snapshot.code,
+        target, preparedId});
     });
   } catch (const std::exception& error) {
     const auto code = SafeCode(error);
     Finish(generation, [&](Snapshot& snapshot) {
-      snapshot.state = "failed"; snapshot.code = code; snapshot.offer.reset();
-      if (prepared_) snapshot.preparedCode = code;
+      snapshot.state = "failed"; snapshot.code = code; ShowOffer(snapshot, {});
+      const auto* prepared = !snapshot.preparedVersion.empty() && prepared_ ? &*prepared_ : nullptr;
+      if (prepared && !preparedSetupPublished) snapshot.preparedCode = code;
+      RecordCheck(snapshot, {attempt, clock_(), CheckStage::check, CheckState::failed, code,
+        conflictingVersion ? conflictingVersion
+          : prepared ? std::optional<Version>{prepared->release.version} : std::nullopt,
+        prepared && (!conflictingVersion || *conflictingVersion == prepared->release.version)
+          ? std::optional<std::string>{prepared->consent.id} : std::nullopt});
     });
   }
 }
-bool UpdateService::Download(const std::string& version) {
+bool UpdateService::Download(const std::string& version, const std::string& offerId) {
   const auto requested = ParseVersion(version);
   std::lock_guard<std::mutex> command(command_);
-  Release release; std::string bytes; uint64_t generation;
+  Release release; std::string bytes, attempt; uint64_t generation;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (stopped_) throw Failure("CANCELLED");
     if (busy_) throw Failure("BUSY");
     if (!policy_) throw Failure("UPDATE_NOT_CONFIGURED");
+    if (snapshot_.code == "LEGACY_HELPER_UNSUPPORTED") throw Failure("LEGACY_HELPER_UNSUPPORTED");
     if (!pending_ || !artifacts_) throw Failure("STORAGE_IO");
-    if (!restored_ || !catalog_ || snapshot_.state != "available" || !snapshot_.offer || !(snapshot_.offer->version == requested)) throw Failure("SOURCE_CHANGED");
+    if (!restored_ || !catalog_ || snapshot_.state != "available" || !snapshot_.offer ||
+        !(snapshot_.offer->version == requested) || snapshot_.offerId != offerId || offerId.empty())
+      throw Failure("SOURCE_CHANGED");
+    attempt = Utf8(Uuid());
+    auto activeAttempt = attempt;
     release = *snapshot_.offer; bytes = catalog_->signedBytes;
     snapshot_.state = "downloading"; snapshot_.code.clear(); snapshot_.bytes = 0; snapshot_.total.reset();
     busy_ = true; committed_ = false; cancelled_.store(false); generation = ++generation_;
+    activeAttempt_ = std::move(activeAttempt);
   }
-  Launch([this, generation, release, bytes] { DownloadWorker(generation, release, bytes); }); return true;
+  Launch([this, generation, release = std::move(release), bytes = std::move(bytes), attempt = std::move(attempt)]() mutable {
+    DownloadWorker(generation, std::move(release), bytes, attempt);
+  });
+  return true;
 }
-void UpdateService::DownloadWorker(uint64_t generation, Release release, std::string catalog) {
+void UpdateService::DownloadWorker(uint64_t generation, Release release, const std::string& catalog,
+    const std::string& attempt, std::optional<int64_t> automatic) {
   try {
+    const auto requireAuthority = [&] {
+      if (stopped_ || cancelled_.load() || generation != generation_ ||
+          (automatic && (!policyKnown_ || !HasAuthority(snapshot_.preferences, automatic))))
+        throw Failure("CANCELLED");
+    };
+    { std::lock_guard<std::mutex> lock(mutex_); requireAuthority(); }
     const auto consentAt = clock_();
     const auto verified = ParseCatalog(catalog, *policy_, consentAt);
     FindConsented(verified, release, *policy_);
-    const auto ready = pending_->Download(release, catalog, consentAt, *artifacts_, cancelled_, [&](const PendingWrite& write) {
+    const auto ready = pending_->Download(release, catalog, consentAt, *artifacts_, cancelled_, [&](const PendingConsent& consent, const PendingWrite& write) {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (stopped_ || cancelled_.load() || generation != generation_) throw Failure("CANCELLED");
+      if (automatic && !stopped_ && !cancelled_.load() && generation == generation_) RefreshPolicy();
+      requireAuthority();
       write([&] {
-        committed_ = true; snapshot_.state = "ready"; snapshot_.code.clear(); snapshot_.offer = release;
+        committed_ = true; snapshot_.state = "ready"; snapshot_.code.clear();
         snapshot_.bytes = release.setupSize; snapshot_.preparedVersion = release.version.text; snapshot_.preparedCode.clear();
+        snapshot_.preparedId = consent.id; snapshot_.preparedAutomatic = automatic.has_value();
+        projectedPolicyGeneration_ = automatic;
       });
     }, [&](uint64_t count, std::optional<uint64_t> total) {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (stopped_ || cancelled_.load() || generation != generation_) throw Failure("CANCELLED");
+      requireAuthority();
       if (count > release.setupSize || (total && *total != release.setupSize)) throw Failure("INVALID_ARTIFACT");
       snapshot_.bytes = count; snapshot_.total = total; snapshot_.state = count == release.setupSize ? "verifying" : "downloading";
-    });
-    Finish(generation, [&](Snapshot&) { prepared_ = ready; restored_ = true; ProjectPrepared(); });
+    }, automatic);
+    const CheckOutcome outcome{attempt, clock_(), CheckStage::verify, CheckState::ok, {}, release.version, ready.consent.id};
+    Finish(generation, [&](Snapshot& snapshot) {
+      prepared_ = ready; restored_ = true; ProjectPrepared();
+      RestoreSuspendedPreparation();
+      RecordCheck(snapshot, outcome);
+    }, &outcome);
   } catch (const std::exception& error) {
     const auto code = SafeCode(error, "STORAGE_IO");
+    const CheckOutcome outcome{attempt, clock_(), CheckStage::verify, CheckState::failed, code, release.version, {}};
     Finish(generation, [&](Snapshot& snapshot) {
-      if (committed_) { restored_ = false; prepared_.reset(); snapshot.preparedCode = code; }
+      auto failed = outcome;
+      if (!committed_ && snapshot.state != "verifying") failed.stage = CheckStage::download;
+      if (committed_) {
+        restored_ = false;
+        prepared_.reset();
+        suspendedPreparation_.reset();
+        if (!snapshot.preparedId.empty()) snapshot.preparedCode = code;
+      }
+      if (!committed_ && (code == "LEGACY_HELPER_UNSUPPORTED" || (automatic && code == "AUTO_HELPER_UNSUPPORTED"))) {
+        snapshot.state = "available";
+        snapshot.code = code;
+        try {
+          if (!policyKnown_) RefreshPolicy();
+          auto preferences = snapshot.preferences;
+          preferences.unsupportedAutomaticSetup = SetupIdentity(release);
+          store_.Save(preferences); snapshot.preferences = std::move(preferences);
+        }
+        catch (const std::exception&) { failed.code = "STORAGE_IO"; snapshot.code = failed.code; }
+        RecordCheck(snapshot, std::move(failed));
+        return;
+      }
       snapshot.state = "failed"; snapshot.code = code;
+      RecordCheck(snapshot, std::move(failed));
       // Keep a trusted offer available for presentation, never as a ready state.
-    });
+    }, &outcome);
   }
 }
 void UpdateService::Cancel() {
   std::lock_guard<std::mutex> command(command_);
   std::lock_guard<std::mutex> lock(mutex_);
-  if (busy_ && !committed_) { cancelled_.store(true); ++generation_; snapshot_.state = "failed"; snapshot_.code = "CANCELLED"; snapshot_.offer.reset(); }
+  if (!busy_ || committed_ || cancelled_.load()) return;
+  cancelled_.store(true); ++generation_;
+  FailActiveAttempt("CANCELLED", true);
 }
-void UpdateService::SetEnabled(bool enabled) {
+void UpdateService::FailActiveAttempt(const char* code, bool deferWhenBusy) {
+  const bool checking = snapshot_.state == "checking";
+  const auto stage = checking ? CheckStage::check
+    : snapshot_.state == "verifying" ? CheckStage::verify : CheckStage::download;
+  const auto target = snapshot_.offer ? std::optional<Version>{snapshot_.offer->version}
+    : checking && prepared_ && !snapshot_.preparedVersion.empty() ? std::optional<Version>{prepared_->release.version} : std::nullopt;
+  const auto pendingId = prepared_ && !snapshot_.preparedVersion.empty() && target == prepared_->release.version
+    ? std::optional<std::string>{prepared_->consent.id} : std::nullopt;
+  snapshot_.state = "failed"; snapshot_.code = code; ShowOffer(snapshot_, {});
+  if (activeAttempt_) {
+    RecordCheck(snapshot_, {*activeAttempt_, clock_(), stage, CheckState::failed, code, target, pendingId}, deferWhenBusy);
+    activeAttempt_.reset();
+  }
+}
+void UpdateService::SetMode(UpdateMode mode) {
   std::lock_guard<std::mutex> command(command_);
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::mutex> lock(mutex_);
   if (stopped_) throw Failure("CANCELLED");
-  auto preferences = snapshot_.preferences; preferences.enabled = enabled;
-  store_.Save(preferences); snapshot_.preferences = preferences;
+  if (mode == UpdateMode::automatic && !policy_) throw Failure("UPDATE_NOT_CONFIGURED");
+  if (!policyKnown_) RefreshPolicy();
+  const bool enabling = mode == UpdateMode::automatic && snapshot_.preferences.mode != mode;
+  const bool reconcile = mode == UpdateMode::automatic || snapshot_.preferences.policyGeneration > 0;
+  auto preferences = WithUpdateMode(snapshot_.preferences, mode);
+  if (schedule_ && reconcile && (enabling || mode != UpdateMode::automatic))
+    preferences.schedulerCode = "SCHEDULER_UNAVAILABLE";
+  try { store_.Save(preferences); }
+  catch (...) { RefreshPolicy(); throw; }
+  ProjectPolicy(std::move(preferences));
+  lock.unlock();
+  if (schedule_ && reconcile) ReconcileSchedule(mode, enabling);
+}
+void UpdateService::RetrySchedule() {
+  std::lock_guard<std::mutex> command(command_);
+  UpdateMode mode;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopped_) throw Failure("CANCELLED");
+    if (!policyKnown_) RefreshPolicy();
+    mode = snapshot_.preferences.mode;
+    if (mode != UpdateMode::automatic && snapshot_.preferences.schedulerCode.empty()) throw Failure("SOURCE_CHANGED");
+  }
+  if (!schedule_) throw Failure("SCHEDULER_UNAVAILABLE");
+  ReconcileSchedule(mode, true);
+}
+void UpdateService::ReconcileSchedule(UpdateMode mode, bool confirmExisting) {
+  const bool enabled = mode == UpdateMode::automatic;
+  const auto setCode = [&](const char* code) {
+    auto preferences = snapshot_.preferences;
+    if (preferences.schedulerCode == code) return;
+    preferences.schedulerCode = code;
+    try { store_.Save(preferences); }
+    catch (...) { RefreshPolicy(); throw; }
+    snapshot_.preferences = std::move(preferences);
+  };
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!policyKnown_) RefreshPolicy();
+    if (snapshot_.preferences.mode != mode) return;
+    confirmExisting = confirmExisting || !snapshot_.preferences.schedulerCode.empty();
+    // The request can leave a matching XML definition without a successful
+    // registration. Keep that uncertainty durable across shutdown or a failed write.
+    setCode("SCHEDULER_UNAVAILABLE");
+  }
+  try { schedule_(enabled, enabled && confirmExisting); }
+  catch (const std::exception&) { return; }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!policyKnown_) RefreshPolicy();
+  if (snapshot_.preferences.mode == mode) setCode("");
+}
+void UpdateService::RefreshPolicy() {
+  std::optional<Preferences> preferences;
+  try { preferences = store_.Load(); EncodePreferences(*preferences); }
+  catch (...) {
+    ProjectPolicy({});
+    throw Failure("STORAGE_IO");
+  }
+  ProjectPolicy(std::move(preferences));
+}
+void UpdateService::ProjectPolicy(std::optional<Preferences> preferences) {
+  policyKnown_ = preferences.has_value();
+  if (preferences) snapshot_.preferences = std::move(*preferences);
+  const auto authorized = [&](std::optional<int64_t> generation) {
+    return !generation || (policyKnown_ && HasAuthority(snapshot_.preferences, generation));
+  };
+  if (busy_ && !committed_ && !cancelled_.load() && !authorized(activePolicyGeneration_)) {
+    cancelled_.store(true); ++generation_;
+    FailActiveAttempt(policyKnown_ ? "CANCELLED" : "STORAGE_IO", true);
+  }
+  if (!authorized(projectedPolicyGeneration_)) {
+    if (!policyKnown_)
+      suspendedPreparation_ = SuspendedPreparation{snapshot_.preparedId, snapshot_.preparedCode, snapshot_.code,
+        *projectedPolicyGeneration_, snapshot_.state == "ready"};
+    projectedPolicyGeneration_.reset();
+    snapshot_.preparedVersion.clear(); snapshot_.preparedCode.clear(); snapshot_.preparedId.clear();
+    snapshot_.preparedAutomatic = false;
+    if (snapshot_.state == "ready") {
+      snapshot_.state = "idle"; snapshot_.code.clear(); ShowOffer(snapshot_, {});
+    }
+  }
+  RestoreSuspendedPreparation();
+}
+void UpdateService::RestoreSuspendedPreparation() {
+  if (!policyKnown_ || !suspendedPreparation_) return;
+  const auto& suspended = *suspendedPreparation_;
+  if (!HasAuthority(snapshot_.preferences, suspended.policyGeneration)) {
+    suspendedPreparation_.reset();
+    return;
+  }
+  if (!prepared_ || prepared_->consent.id != suspended.id) {
+    // The durable publication can precede the worker returning its package.
+    if (!busy_ || !committed_) suspendedPreparation_.reset();
+    return;
+  }
+  ProjectPrepared();
+  if (snapshot_.preparedId == suspended.id) {
+    snapshot_.preparedCode = suspended.preparedCode;
+    if (suspended.wasReady && snapshot_.state == "idle") {
+      snapshot_.state = "ready";
+      snapshot_.code = suspended.readyCode;
+      ShowOffer(snapshot_, prepared_->release);
+    }
+  }
+  suspendedPreparation_.reset();
 }
 void UpdateService::Defer() {
   std::lock_guard<std::mutex> command(command_);
   std::lock_guard<std::mutex> lock(mutex_);
   if (stopped_) throw Failure("CANCELLED");
   if (busy_) throw Failure("BUSY");
+  if (!policyKnown_) RefreshPolicy();
   const auto now = clock_(); Timestamp(now);
   auto preferences = snapshot_.preferences;
-  const auto scheduled = preferences.lastAttempt ? *preferences.lastAttempt + 86400 : 0;
-  preferences.deferredUntil = scheduled > now ? scheduled : now + 86400;
+  const auto scheduled = preferences.clockRecoveryUntil.value_or(
+    preferences.lastAttempt ? NextHour(*preferences.lastAttempt) : 0);
+  preferences.deferredUntil = scheduled > now ? scheduled : NextHour(now);
   store_.Save(preferences); snapshot_.preferences = preferences;
-  snapshot_.state = "idle"; snapshot_.code.clear(); snapshot_.offer.reset();
+  snapshot_.state = "idle"; snapshot_.code.clear(); ShowOffer(snapshot_, {});
 }
-bool UpdateService::AcceptRestart(const std::string& version) {
+bool UpdateService::AcceptRestart(const std::string& version, const std::string& preparedId, std::string* automaticConsent) {
+  return ValidateRestart(version, preparedId, automaticConsent, {}, nullptr);
+}
+std::optional<PendingConsent> UpdateService::ReserveAutomaticRestart(
+    const std::string& version, const std::string& preparedId, int64_t policyGeneration) {
+  PendingConsent consent{};
+  if (!ValidateRestart(version, preparedId, nullptr, policyGeneration, &consent)) return std::nullopt;
+  return consent;
+}
+bool UpdateService::ValidateRestart(const std::string& version, const std::string& preparedId,
+    std::string* automaticConsent, std::optional<int64_t> policyGeneration, PendingConsent* selected) {
   const auto target = ParseVersion(version);
   std::lock_guard<std::mutex> command(command_);
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::unique_lock<std::mutex> lock(mutex_);
   if (stopped_ || busy_ || !restored_ || !prepared_ || !snapshot_.preparedCode.empty() ||
-      !(prepared_->release.version == target) || !(snapshot_.current < target)) return false;
+      !(snapshot_.current < prepared_->release.version)) return false;
+  if (policyGeneration && prepared_->consent.policyGeneration != policyGeneration) return false;
+  if (prepared_->consent.policyGeneration) {
+    if (!automaticConsent && !selected) return false;
+    RefreshPolicy();
+    if (!HasAuthority(snapshot_.preferences, prepared_->consent.policyGeneration) || !snapshot_.preparedCode.empty()) return false;
+  }
+  if (!(prepared_->release.version == target) ||
+      prepared_->consent.id != preparedId || preparedId.empty())
+    throw Failure("SOURCE_CHANGED");
+  const auto consent = prepared_->consent;
+  lock.unlock();
+  try { pending_->ValidateSupportedSetup(consent); }
+  catch (const std::exception& error) {
+    const auto code = SafeCode(error, "STORAGE_IO");
+    lock.lock();
+    if (code == "LEGACY_HELPER_UNSUPPORTED" && !consent.policyGeneration) {
+      snapshot_.preparedCode = code;
+    } else if (consent.policyGeneration && code != "BUSY") {
+      prepared_.reset();
+      restored_ = false;
+      suspendedPreparation_.reset();
+      ProjectPrepared();
+      snapshot_.code = code;
+      if (snapshot_.state == "ready") {
+        snapshot_.state = "failed";
+        ShowOffer(snapshot_, {});
+      }
+    }
+    throw;
+  }
+  lock.lock();
+  if (stopped_) return false;
+  if (selected) { *selected = consent; return true; }
+  if (automaticConsent) *automaticConsent = consent.policyGeneration ? EncodePending(consent) : std::string{};
   stopped_ = true; ++generation_; return true;
 }
-void UpdateService::StopAdmission() { std::lock_guard<std::mutex> lock(mutex_); stopped_ = true; ++generation_; }
+void UpdateService::StopAdmission() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopped_) return;
+  stopped_ = true; ++generation_;
+  if (busy_ && !committed_ && !cancelled_.load()) {
+    cancelled_.store(true);
+    FailActiveAttempt("CANCELLED", true);
+  }
+}
 void UpdateService::Drain() { std::lock_guard<std::mutex> command(command_); if (worker_.joinable()) worker_.join(); }
 bool UpdateService::TryDrain() {
   std::unique_lock<std::mutex> command(command_, std::try_to_lock); if (!command.owns_lock()) return false;
   if (worker_.joinable() && WaitForSingleObject(worker_.native_handle(), 0) != WAIT_OBJECT_0) return false;
   if (worker_.joinable()) worker_.join(); return true;
 }
-Release Revalidate(CatalogSource& source, const Policy& policy, const Release& consent, const std::atomic<bool>& cancelled, UpdateService::Clock clock) {
-  const auto bytes = source.FetchFor(consent, cancelled); if (cancelled.load()) throw Failure("CANCELLED");
+Release Revalidate(CatalogSource& source, const Policy& policy, const Release& consent, const std::atomic<bool>& cancelled,
+    UpdateService::Clock clock, const std::string& retiredVersion) {
+  const auto bytes = retiredVersion.empty() ? source.FetchFor(consent, cancelled)
+    : source.FetchForExcluding(consent, retiredVersion, cancelled);
+  if (cancelled.load()) throw Failure("CANCELLED");
   const auto catalog = ParseCatalog(bytes, policy, clock ? clock() : Now());
   return *FindConsented(catalog, consent, policy);
 }

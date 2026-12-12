@@ -41,6 +41,17 @@ abstract interface class PlatformCapabilityPort {
   PlatformCapabilities get capabilities;
 }
 
+abstract interface class AutomaticUpdatePlatform {
+  Future<bool> reserveAutomaticUpdate(
+    String version,
+    String preparedId,
+    int policyGeneration,
+  );
+  Future<bool> beginAutomaticShutdown();
+  Future<void> cancelAutomaticUpdate({bool resumeOwner = false});
+  Future<bool> recoverAutomaticShutdown();
+}
+
 /// Root-owned local protection; never exposed through public projections or MCP.
 /// Inputs remain caller-owned; returned byte buffers are owned by the caller.
 abstract interface class PlatformSecretPort {

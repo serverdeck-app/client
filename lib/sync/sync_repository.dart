@@ -17,6 +17,12 @@ const syncRefreshInFlight = 'AUTH_REFRESH_IN_FLIGHT';
 const syncLoginRequired = 'AUTH_LOGIN_REQUIRED';
 const syncDeviceRevoked = 'AUTH_DEVICE_REVOKED';
 const syncVaultReset = 'AUTH_VAULT_RESET';
+const syncErasurePending = 'AUTH_ERASURE_PENDING';
+const syncErasureConfirmed = 'AUTH_ERASURE_CONFIRMED';
+bool syncIsDisconnectMarker(String? marker) =>
+    marker == syncDisconnectPending ||
+    marker == syncErasurePending ||
+    marker == syncErasureConfirmed;
 const syncDisconnectPending = 'AUTH_DISCONNECT_PENDING';
 
 /// Native reachability progress; contains no object identities or values.
@@ -756,6 +762,7 @@ final class SyncRepository {
       syncDeviceRevoked,
       syncVaultReset,
       syncDisconnectPending,
+      syncErasurePending,
     }.contains(reason))
       throw _invalid;
     final state = records.syncState, current = records.syncSecrets;
@@ -769,6 +776,14 @@ final class SyncRepository {
     records.putSyncSecrets(current);
     records.putSyncState(state);
     return SyncFence(fence.identity, state.identityGeneration);
+  });
+
+  Future<void> recordErasureConfirmed(SyncFence fence) => _write((records) {
+    _guard(records, fence);
+    final state = records.syncState;
+    if (state.errorCode != syncErasurePending) throw _conflict;
+    state.errorCode = syncErasureConfirmed;
+    records.putSyncState(state);
   });
 
   Future<SyncFence> reauthorize(

@@ -97,6 +97,7 @@ def prepare(setup, audit, policy_bytes, notes_bytes, issued, previous=None, read
     manifest = f"SDSETUP001\n{version}\n{app['size']}\n{app['sha256']}\n".encode('ascii')
     if read(setup, 'SERVERDECK_SETUP_V1') != manifest:
         raise ValueError('Installer version differs from audit')
+    packaging.audit_setup_capability(setup, version, read)
     packaging._as_invoker(read(setup, 1, 24))
     if not 0 < len(notes_bytes) <= 16384 or b'\0' in notes_bytes:
         raise ValueError('Release notes must be nonempty UTF8, at most16KiB')
@@ -121,9 +122,10 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--previous-payload', type=Path)
     parser.add_argument('--legacy-channel', action='store_true')
+    parser.add_argument('--issued', type=int)
     args = parser.parse_args()
     payload = prepare(args.installer, json.loads(args.audit.read_bytes()), args.policy.read_bytes(), args.notes.read_bytes(),
-                      int(time.time()), args.previous_payload.read_bytes() if args.previous_payload else None,
+                      args.issued if args.issued is not None else int(time.time()), args.previous_payload.read_bytes() if args.previous_payload else None,
                       legacy_channel=args.legacy_channel)
     args.output.write_bytes(payload)
 

@@ -1,5 +1,5 @@
 {
-  "contractVersion": 4,
+  "contractVersion": 5,
   "mcpProtocolVersion": "2025-11-25",
   "tools": [
     {
@@ -499,6 +499,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -511,7 +514,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -644,6 +648,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -1319,6 +1336,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -1331,7 +1351,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -1464,6 +1485,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -2138,6 +2172,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -2150,7 +2187,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -2283,6 +2321,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -2948,6 +2999,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -2960,7 +3014,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -3093,6 +3148,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -3750,6 +3818,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -3762,7 +3833,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -3895,6 +3967,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -4548,6 +4633,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -4560,7 +4648,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -4693,6 +4782,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -5359,6 +5461,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -5371,7 +5476,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -5504,6 +5610,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -6161,6 +6280,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -6173,7 +6295,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -6306,6 +6429,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -6963,6 +7099,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -6975,7 +7114,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -7108,6 +7248,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -7761,6 +7914,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -7773,7 +7929,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -7906,6 +8063,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -8591,6 +8761,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -8603,7 +8776,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -8736,6 +8910,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -9425,6 +9612,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -9437,7 +9627,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -9570,6 +9761,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -10255,6 +10459,9 @@
               "endpointId": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "allowClassicalSsh": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -10267,7 +10474,8 @@
               "username",
               "authKind",
               "hasCredential",
-              "endpointId"
+              "endpointId",
+              "allowClassicalSsh"
             ],
             "additionalProperties": false
           },
@@ -10400,6 +10608,19 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 9007199254740991
+              },
+              "negotiatedKex": {
+                "type": "string",
+                "enum": [
+                  "mlkem768x25519-sha256",
+                  "curve25519-sha256",
+                  "curve25519-sha256@libssh.org",
+                  "ecdh-sha2-nistp521",
+                  "ecdh-sha2-nistp384",
+                  "ecdh-sha2-nistp256",
+                  "diffie-hellman-group-exchange-sha256",
+                  "diffie-hellman-group14-sha256"
+                ]
               }
             },
             "required": [
@@ -11135,8 +11356,7 @@
                     "type": "array",
                     "items": {
                       "$ref": "#/$defs/Session"
-                    },
-                    "maxItems": 8
+                    }
                   },
                   "nextOperationSequence": {
                     "type": "integer",
@@ -11366,6 +11586,9 @@
                   "cancelledBeforeSend",
                   "outcomeUnknown"
                 ]
+              },
+              "capacityWarning": {
+                "type": "string"
               },
               "acceptedBytes": {
                 "type": "integer",
