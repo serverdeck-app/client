@@ -164,28 +164,106 @@ class _UpdateViewState extends State<UpdateView> {
       final owner = widget.owner,
           snapshot = owner.snapshot,
           offer = snapshot.offer;
+      final installed =
+          snapshot.lastOutcome?.state == 'installed' &&
+          snapshot.lastOutcome?.targetVersion == snapshot.currentVersion &&
+          snapshot.lastOutcome?.code == null;
       return SingleChildScrollView(
         child: DeckFormSection(
           title: 'Обновления',
           children: [
-            DeckKeyValue(
-              label: 'Текущая версия',
-              value: snapshot.currentVersion,
+            DeckSurface(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 24,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      DeckKeyValue(
+                        label: 'Текущая версия',
+                        value: snapshot.currentVersion,
+                        valueStyle: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      if (installed)
+                        const DeckStatus(
+                          label: 'Обновление установлено',
+                          tone: DeckTone.success,
+                        ),
+                      if (!installed || snapshot.state != UpdateState.idle)
+                        DeckStatus(
+                          label: switch (snapshot.state) {
+                            UpdateState.idle => 'Ожидание проверки',
+                            UpdateState.checking => 'Проверяем обновления',
+                            UpdateState.current =>
+                              'Установлена актуальная версия',
+                            UpdateState.available => 'Доступно обновление',
+                            UpdateState.downloading => 'Скачиваем установщик',
+                            UpdateState.verifying => 'Проверяем установщик',
+                            UpdateState.ready => 'Обновление готово',
+                            UpdateState.failed =>
+                              'Не удалось завершить проверку или скачивание',
+                          },
+                          tone: snapshot.active
+                              ? DeckTone.running
+                              : snapshot.state == UpdateState.failed
+                              ? DeckTone.warning
+                              : DeckTone.neutral,
+                        ),
+                      DeckButton(
+                        kind:
+                            snapshot.state == UpdateState.available ||
+                                owner.canRestart
+                            ? DeckButtonKind.secondary
+                            : DeckButtonKind.primary,
+                        onPressed: _pending || snapshot.active
+                            ? null
+                            : () => unawaited(owner.check()),
+                        child: const Text('Проверить сейчас'),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 24),
+                  Wrap(
+                    spacing: 32,
+                    runSpacing: 8,
+                    children: [
+                      DeckKeyValue(
+                        label: 'Последняя попытка',
+                        value: _checkTime(snapshot.lastAttempt),
+                      ),
+                      DeckKeyValue(
+                        label: 'Последняя успешная проверка',
+                        value: _checkTime(snapshot.lastSuccess),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-            const Text('Режим обновлений'),
-            DropdownButton<UpdateMode>(
-              isExpanded: true,
-              value: snapshot.mode,
-              items: [
-                for (final mode in UpdateMode.values)
-                  DropdownMenuItem(value: mode, child: Text(_modeLabel(mode))),
-              ],
-              onChanged: _pending
-                  ? null
-                  : (value) {
-                      if (value != null)
-                        unawaited(_run(() => owner.setMode(value)));
-                    },
+            InputDecorator(
+              decoration: const InputDecoration(labelText: 'Режим обновлений'),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<UpdateMode>(
+                  isDense: true,
+                  isExpanded: true,
+                  value: snapshot.mode,
+                  items: [
+                    for (final mode in UpdateMode.values)
+                      DropdownMenuItem(
+                        value: mode,
+                        child: Text(_modeLabel(mode)),
+                      ),
+                  ],
+                  onChanged: _pending
+                      ? null
+                      : (value) {
+                          if (value != null)
+                            unawaited(_run(() => owner.setMode(value)));
+                        },
+                ),
+              ),
             ),
             Text(switch (snapshot.mode) {
               UpdateMode.automatic => 'ServerDeck проверяет, скачивает и устанавливает обновления, когда приложение свободно.',
@@ -213,33 +291,7 @@ class _UpdateViewState extends State<UpdateView> {
                 ),
               ),
             ],
-            DeckTimestamp(
-              label: 'Последняя попытка',
-              value: _date(snapshot.lastAttempt),
-            ),
-            DeckTimestamp(
-              label: 'Последняя успешная проверка',
-              value: _date(snapshot.lastSuccess),
-            ),
-            DeckStatus(
-              label: switch (snapshot.state) {
-                UpdateState.idle => 'Ожидание проверки',
-                UpdateState.checking => 'Проверяем обновления',
-                UpdateState.current => 'Установлена актуальная версия',
-                UpdateState.available => 'Доступно обновление',
-                UpdateState.downloading => 'Скачиваем установщик',
-                UpdateState.verifying => 'Проверяем установщик',
-                UpdateState.ready => 'Обновление готово',
-                UpdateState.failed =>
-                  'Не удалось завершить проверку или скачивание',
-              },
-              tone: snapshot.active
-                  ? DeckTone.running
-                  : snapshot.state == UpdateState.failed
-                  ? DeckTone.warning
-                  : DeckTone.neutral,
-            ),
-            if (snapshot.lastOutcome case final outcome?)
+            if (snapshot.lastOutcome case final outcome? when !installed)
               DeckNotice(
                 title: switch (outcome.state) {
                   'installed' => 'Обновление установлено',
@@ -364,12 +416,6 @@ class _UpdateViewState extends State<UpdateView> {
                     onPressed: _pending ? null : _restart,
                     child: const Text('Обновить и перезапустить'),
                   ),
-                DeckButton(
-                  onPressed: _pending || snapshot.active
-                      ? null
-                      : () => unawaited(owner.check()),
-                  child: const Text('Проверить сейчас'),
-                ),
                 if (snapshot.state == UpdateState.available) ...[
                   DeckButton(
                     kind: DeckButtonKind.primary,
@@ -408,6 +454,14 @@ class _UpdateViewState extends State<UpdateView> {
       );
     },
   );
+  String _checkTime(int? seconds) {
+    final date = _date(seconds);
+    if (date == null) return 'Нет данных';
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(date.day)}.${two(date.month)}.${date.year}  '
+        '${two(date.hour)}:${two(date.minute)}:${two(date.second)} UTC';
+  }
+
   DateTime? _date(int? seconds) {
     if (seconds == null || seconds > 8640000000000) return null;
     return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);

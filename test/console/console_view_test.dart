@@ -22,12 +22,14 @@ void main() {
   late DomainCommandGate gate;
   late FakeConsolePort port;
   late ConsoleOwner owner;
+  late Duration Function() readClock;
   setUp(() {
     final actors = ActorAuthority(epoch), state = FakeState();
     gate = DomainCommandGate(actors: actors, state: state);
     final repository = MemoryDomainRepository();
     repository.state.profiles[profile] = Profile()..profileId = profile;
     final clock = FeatureClock();
+    readClock = clock.monotonic;
     var sequence = 100;
     port = FakeConsolePort(state.versions);
     owner = ConsoleOwner(
@@ -38,7 +40,7 @@ void main() {
       connections: port,
       configuration: () => const ConsoleConfiguration(),
       newId: () => featureId(++sequence),
-      monotonicNow: clock.monotonic,
+      monotonicNow: () => readClock(),
       schedule: clock.schedule,
     );
   });
@@ -48,6 +50,52 @@ void main() {
     gate.stopAdmission();
     await gate.drain();
   });
+  testWidgets(
+    'input lease expires between session snapshot and toolbar build',
+    (tester) async {
+      await tester.runAsync(() async {
+        final result = await owner.openConsole(
+          ConsoleCaller.ui(owner.actors.ui),
+          profile,
+        );
+        owner.selectSession(
+          profile,
+          (result.value!.console as ConsoleActionValue).sessionId,
+        );
+      });
+      var firstRead = true;
+      readClock = () {
+        if (firstRead) {
+          firstRead = false;
+          return const Duration(seconds: 59);
+        }
+        return const Duration(seconds: 60);
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: ConsoleView(
+              owner: owner,
+              profileId: profile,
+              connectionRevision: 1,
+              serverLabel: 'Server',
+              username: 'root',
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Ввод свободен'), findsOneWidget);
+      expect(find.text('Передать управление MCP'), findsNothing);
+      final take = tester.widget<DeckButton>(
+        find.widgetWithText(DeckButton, 'Взять управление'),
+      );
+      await tester.runAsync(() async => await take.onPressed!());
+      await tester.pump();
+      expect(find.text('Ввод у вас'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'capacity notice follows live consoles including pending shells',
     (tester) async {
@@ -62,7 +110,7 @@ void main() {
         MaterialApp(
           theme: BrandTheme.dark,
           home: Scaffold(
-            body: SingleChildScrollView(
+            body: SizedBox.expand(
               child: ConsoleView(
                 owner: owner,
                 profileId: profile,
@@ -122,7 +170,7 @@ void main() {
       Widget host(String id) => MaterialApp(
         theme: BrandTheme.dark,
         home: Scaffold(
-          body: SingleChildScrollView(
+          body: SizedBox.expand(
             child: ConsoleView(
               owner: owner,
               profileId: id,
@@ -168,7 +216,7 @@ void main() {
         MaterialApp(
           theme: BrandTheme.dark,
           home: Scaffold(
-            body: SingleChildScrollView(
+            body: SizedBox.expand(
               child: ConsoleView(
                 owner: owner,
                 profileId: profile,
@@ -261,7 +309,7 @@ void main() {
         MaterialApp(
           theme: BrandTheme.dark,
           home: Scaffold(
-            body: SingleChildScrollView(
+            body: SizedBox.expand(
               child: ConsoleView(
                 owner: owner,
                 profileId: profile,
@@ -286,6 +334,28 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       expect(owner.sessionsFor(profile).length, 1);
       expect(find.text('Активна'), findsOneWidget);
+      expect(find.text('Ввод у вас'), findsOneWidget);
+      expect(find.text('Взять управление'), findsNothing);
+      expect(find.text('Оболочка новой консоли'), findsOneWidget);
+      final terminal = tester
+          .widget<DeckTerminal>(find.byType(DeckTerminal))
+          .terminal;
+      await tester.runAsync(() async {
+        await button('Передать управление MCP').onPressed!();
+      });
+      await tester.pump();
+      expect(find.text('Ввод свободен'), findsOneWidget);
+      expect(find.text('Передать управление MCP'), findsNothing);
+      await tester.runAsync(() async {
+        await button('Взять управление').onPressed!();
+      });
+      await tester.pump();
+      expect(find.text('Ввод у вас'), findsOneWidget);
+      expect(
+        tester.widget<DeckTerminal>(find.byType(DeckTerminal)).terminal,
+        same(terminal),
+      );
+      expect(port.openings, hasLength(1));
       Future<void>? closing;
       await tester.runAsync(() async {
         closing = Future<void>.sync(button('Закрыть консоль').onPressed!);
@@ -331,7 +401,7 @@ void main() {
     Widget host() => MaterialApp(
       theme: BrandTheme.dark,
       home: Scaffold(
-        body: SingleChildScrollView(
+        body: SizedBox.expand(
           child: ConsoleView(
             owner: owner,
             profileId: profile,
@@ -399,7 +469,7 @@ void main() {
     Widget host(String id) => MaterialApp(
       theme: BrandTheme.dark,
       home: Scaffold(
-        body: SingleChildScrollView(
+        body: SizedBox.expand(
           child: ConsoleView(
             owner: owner,
             profileId: id,

@@ -780,102 +780,124 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     final section = visibleSections.contains(_section)
         ? _section
         : _ServerSection.software;
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.runtimeNotice != null) widget.runtimeNotice!,
+        if (widget.monitoring != null)
+          MonitoringControls(owner: widget.monitoring!),
+        if (c.error != null)
+          DeckNotice(
+            title: 'Операция не выполнена',
+            message: OperationPresentation.of(c.error!).message,
+            nextStep: OperationPresentation.of(c.error!).nextStep,
+            tone: DeckTone.error,
+            actions: [
+              DeckButton(onPressed: c.refresh, child: const Text('Обновить')),
+            ],
+          ),
+        if (c.selected == null)
+          const DeckNotice(
+            title: 'Выберите сервер',
+            message: 'Выберите сервер слева или добавьте новый.',
+          ),
+        if (c.selected != null && d == null)
+          const DeckStatus(label: 'Загружаем сервер', pending: true),
+        if (d != null && d.profile.profileId == c.selected) ...[
+          Semantics(
+            container: true,
+            explicitChildNodes: true,
+            label: 'Подключение сервера',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DeckSectionHeader(
+                  title: d.profile.displayName,
+                  description:
+                      '${d.profile.username}@${d.profile.host}:${d.profile.port}',
+                  trailing: Wrap(
+                    children: [
+                      PopupMenuButton<_ProfileAction>(
+                        tooltip: 'Действия профиля',
+                        enabled: !c.pending,
+                        onSelected: (action) {
+                          final current = c.details?.profile;
+                          if (c != widget.controller ||
+                              c.selected != d.profile.profileId ||
+                              current?.revision != d.profile.revision) {
+                            return;
+                          }
+                          switch (action) {
+                            case _ProfileAction.edit:
+                              unawaited(_edit(d.profile));
+                            case _ProfileAction.delete:
+                              unawaited(_delete(d.profile));
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: _ProfileAction.edit,
+                            child: Text('Изменить профиль'),
+                          ),
+                          PopupMenuItem(
+                            value: _ProfileAction.delete,
+                            child: Text('Удалить профиль'),
+                          ),
+                        ],
+                      ),
+                      IconButton(
+                        tooltip: 'Снять выбор сервера',
+                        icon: const Icon(Icons.close),
+                        onPressed: _clearSelection,
+                      ),
+                    ],
+                  ),
+                ),
+                _connectionActions(d),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (widget.monitoring != null)
+            MonitoringReadings(
+              compact: true,
+              snapshot: widget.monitoring!.snapshot(d.profile.profileId),
+              now: widget.monitoring!.now,
+            ),
+          const SizedBox(height: 16),
+          DeckTabs(
+            labels: [for (final entry in visibleSections) entry.label],
+            icons: [for (final entry in visibleSections) entry.icon],
+            selected: visibleSections.indexOf(section),
+            onSelected: (v) => setState(() {
+              _journalIntent = null;
+              _section = visibleSections[v];
+            }),
+          ),
+          const SizedBox(height: 16),
+        ],
+      ],
+    );
+    final hasProfile = d != null && d.profile.profileId == c.selected;
+    if (hasProfile &&
+        section == _ServerSection.console &&
+        widget.consoles != null) {
+      return ConsoleView(
+        workspaceHeader: header,
+        key: ValueKey('console-${d.profile.profileId}'),
+        owner: widget.consoles!,
+        profileId: d.profile.profileId,
+        connectionRevision: d.profile.connectionRevision,
+        serverLabel: d.profile.displayName,
+        username: d.profile.username,
+      );
+    }
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.runtimeNotice != null) widget.runtimeNotice!,
-          if (widget.monitoring != null)
-            MonitoringControls(owner: widget.monitoring!),
-          if (c.error != null)
-            DeckNotice(
-              title: 'Операция не выполнена',
-              message: OperationPresentation.of(c.error!).message,
-              nextStep: OperationPresentation.of(c.error!).nextStep,
-              tone: DeckTone.error,
-              actions: [
-                DeckButton(onPressed: c.refresh, child: const Text('Обновить')),
-              ],
-            ),
-          if (c.selected == null)
-            const DeckNotice(
-              title: 'Выберите сервер',
-              message: 'Выберите сервер слева или добавьте новый.',
-            ),
-          if (c.selected != null && d == null)
-            const DeckStatus(label: 'Загружаем сервер', pending: true),
-          if (d != null && d.profile.profileId == c.selected) ...[
-            Semantics(
-              container: true,
-              explicitChildNodes: true,
-              label: 'Подключение сервера',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  DeckSectionHeader(
-                    title: d.profile.displayName,
-                    description:
-                        '${d.profile.username}@${d.profile.host}:${d.profile.port}',
-                    trailing: Wrap(
-                      children: [
-                        PopupMenuButton<_ProfileAction>(
-                          tooltip: 'Действия профиля',
-                          enabled: !c.pending,
-                          onSelected: (action) {
-                            final current = c.details?.profile;
-                            if (c != widget.controller ||
-                                c.selected != d.profile.profileId ||
-                                current?.revision != d.profile.revision) {
-                              return;
-                            }
-                            switch (action) {
-                              case _ProfileAction.edit:
-                                unawaited(_edit(d.profile));
-                              case _ProfileAction.delete:
-                                unawaited(_delete(d.profile));
-                            }
-                          },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: _ProfileAction.edit,
-                              child: Text('Изменить профиль'),
-                            ),
-                            PopupMenuItem(
-                              value: _ProfileAction.delete,
-                              child: Text('Удалить профиль'),
-                            ),
-                          ],
-                        ),
-                        IconButton(
-                          tooltip: 'Снять выбор сервера',
-                          icon: const Icon(Icons.close),
-                          onPressed: _clearSelection,
-                        ),
-                      ],
-                    ),
-                  ),
-                  _connectionActions(d),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            if (widget.monitoring != null)
-              MonitoringReadings(
-                compact: true,
-                snapshot: widget.monitoring!.snapshot(d.profile.profileId),
-                now: widget.monitoring!.now,
-              ),
-            const SizedBox(height: 16),
-            DeckTabs(
-              labels: [for (final entry in visibleSections) entry.label],
-              icons: [for (final entry in visibleSections) entry.icon],
-              selected: visibleSections.indexOf(section),
-              onSelected: (v) => setState(() {
-                _journalIntent = null;
-                _section = visibleSections[v];
-              }),
-            ),
-            const SizedBox(height: 16),
+          header,
+          if (hasProfile) ...[
             if (section == _ServerSection.software && widget.software != null)
               SoftwareView(
                 key: ValueKey('software-${d.profile.profileId}'),
@@ -923,16 +945,6 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
                         _journalIntent?.$2 == d.profile.connectionRevision
                     ? _journalIntent?.$3
                     : null,
-              )
-            else if (section == _ServerSection.console &&
-                widget.consoles != null)
-              ConsoleView(
-                key: ValueKey('console-${d.profile.profileId}'),
-                owner: widget.consoles!,
-                profileId: d.profile.profileId,
-                connectionRevision: d.profile.connectionRevision,
-                serverLabel: d.profile.displayName,
-                username: d.profile.username,
               )
             else if (section == _ServerSection.monitoring &&
                 widget.monitoring != null)

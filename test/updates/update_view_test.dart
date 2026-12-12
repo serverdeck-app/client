@@ -442,12 +442,18 @@ void main() {
         mode: UpdateMode.automatic,
         policyGeneration: 1,
         schedulerCode: 'SCHEDULER_UNAVAILABLE',
+        lastAttempt: 1700000000,
+        lastSuccess: 1699999900,
         lastOutcome: UpdateOutcome('installed', '0.1.0', null, 100000),
       );
       await owner.refresh();
       await tester.pump();
       expect(find.text('Фоновое расписание недоступно'), findsOneWidget);
       expect(find.text('Обновление установлено'), findsOneWidget);
+      expect(find.text('Версия 0.1.0.'), findsNothing);
+      expect(find.text('14.11.2023  22:13:20 UTC'), findsOneWidget);
+      expect(find.text('14.11.2023  22:11:40 UTC'), findsOneWidget);
+      expect(find.text('Проверить сейчас'), findsOneWidget);
       await _tap(tester, 'Повторить настройку расписания');
       expect(port.scheduleRetries, 1);
       port.value = const UpdateSnapshot(

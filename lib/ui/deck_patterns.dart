@@ -232,11 +232,13 @@ class DeckExpander extends StatelessWidget {
 class DeckTabs extends StatelessWidget {
   const DeckTabs({
     super.key,
+    this.vertical = false,
     required this.labels,
     required this.icons,
     required this.selected,
     required this.onSelected,
   });
+  final bool vertical;
   final List<String> labels;
   final List<IconData> icons;
   final int selected;
@@ -244,32 +246,38 @@ class DeckTabs extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     assert(icons.length == labels.length);
-    return DeckActions(
-      children: [
-        for (var i = 0; i < labels.length; i++)
-          Semantics(
-            selected: i == selected,
-            child: Tooltip(
-              message: labels[i],
-              excludeFromSemantics: true,
-              child: DeckButton(
-                kind: i == selected
-                    ? DeckButtonKind.primary
-                    : DeckButtonKind.text,
-                onPressed: onSelected == null ? null : () => onSelected!(i),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ExcludeSemantics(child: Icon(icons[i])),
-                    const SizedBox(width: 8),
-                    Flexible(child: Text(labels[i])),
-                  ],
-                ),
+    final tabs = <Widget>[
+      for (var i = 0; i < labels.length; i++)
+        Semantics(
+          selected: i == selected,
+          child: Tooltip(
+            message: labels[i],
+            excludeFromSemantics: true,
+            child: DeckButton(
+              kind: i == selected
+                  ? DeckButtonKind.primary
+                  : DeckButtonKind.text,
+              onPressed: onSelected == null ? null : () => onSelected!(i),
+              child: Row(
+                mainAxisSize: vertical ? MainAxisSize.max : MainAxisSize.min,
+                children: [
+                  ExcludeSemantics(child: Icon(icons[i])),
+                  const SizedBox(width: 8),
+                  Flexible(child: Text(labels[i])),
+                ],
               ),
             ),
           ),
-      ],
-    );
+        ),
+    ];
+    return vertical
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: tabs,
+          )
+        : DeckActions(children: tabs);
   }
 }
 

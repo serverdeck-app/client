@@ -26,8 +26,12 @@ class OwnedSettingsRoute {
       context: context,
       builder: (dialogContext) => DeckDialogLayout(
         title: title,
+        maxWidth: 960,
         child: SizedBox(
-          height: MediaQuery.sizeOf(dialogContext).height * .6,
+          height: (MediaQuery.sizeOf(dialogContext).height - 224).clamp(
+            240.0,
+            590.0,
+          ),
           child: Navigator(
             observers: [dialogs],
             onGenerateRoute: (_) =>

@@ -4,6 +4,51 @@ import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/ui/deck_components.dart';
 
 void main() {
+  testWidgets('C16 vertical navigation preserves actions with long labels', (
+    tester,
+  ) async {
+    int? requested;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: BrandTheme.dark,
+        home: Scaffold(
+          body: SizedBox(
+            width: 248,
+            child: DeckTabs(
+              vertical: true,
+              labels: const [
+                'Обновления',
+                'MCP',
+                'Терминал',
+                'Аккаунт и синхронизация',
+              ],
+              icons: const [
+                Icons.system_update_alt,
+                Icons.hub_outlined,
+                Icons.terminal,
+                Icons.sync,
+              ],
+              selected: 1,
+              onSelected: (index) => requested = index,
+            ),
+          ),
+        ),
+      ),
+    );
+    final tabs = find.byType(DeckButton);
+    expect(tabs, findsNWidgets(4));
+    for (var i = 1; i < 4; i++) {
+      expect(
+        tester.getTopLeft(tabs.at(i)).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(tabs.at(i - 1)).dy),
+      );
+    }
+    expect(find.widgetWithText(FilledButton, 'MCP'), findsOneWidget);
+    await tester.tap(find.text('Аккаунт и синхронизация'));
+    await tester.pumpAndSettle();
+    expect(requested, 3);
+  });
+
   testWidgets('C16 icons retain labels, tooltips and selected action', (
     tester,
   ) async {

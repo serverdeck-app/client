@@ -84,17 +84,40 @@ class _ApplicationSettingsViewState extends State<ApplicationSettingsView> {
     final icons = [for (final section in sections) section.$2];
     final selected = _selected < labels.length ? _selected : 0;
     final content = sections[selected].$3;
-    return Column(
-      children: [
-        if (labels.length > 1)
-          DeckTabs(
-            labels: labels,
-            icons: icons,
-            selected: selected,
-            onSelected: (value) => setState(() => _selected = value),
-          ),
-        Expanded(child: content),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final sidebar =
+            constraints.maxWidth >= 800 * scale.clamp(1.0, double.infinity);
+        return Flex(
+          direction: sidebar ? Axis.horizontal : Axis.vertical,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (labels.length > 1) ...[
+              ConstrainedBox(
+                constraints: sidebar
+                    ? const BoxConstraints.tightFor(width: 248)
+                    : BoxConstraints(maxHeight: constraints.maxHeight * .42),
+                child: SingleChildScrollView(
+                  primary: false,
+                  child: DeckTabs(
+                    vertical: sidebar,
+                    labels: labels,
+                    icons: icons,
+                    selected: selected,
+                    onSelected: (value) => setState(() => _selected = value),
+                  ),
+                ),
+              ),
+              if (sidebar)
+                const VerticalDivider(width: 40)
+              else
+                const Divider(height: 24),
+            ],
+            Expanded(child: content),
+          ],
+        );
+      },
     );
   }
 }

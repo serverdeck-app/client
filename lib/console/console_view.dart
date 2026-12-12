@@ -14,7 +14,9 @@ class ConsoleView extends StatefulWidget {
     required this.connectionRevision,
     required this.serverLabel,
     required this.username,
+    this.workspaceHeader,
   });
+  final Widget? workspaceHeader;
   final ConsoleOwner owner;
   final String profileId, serverLabel, username;
   final int connectionRevision;
@@ -259,6 +261,12 @@ class _ConsoleViewState extends State<ConsoleView> {
     );
   }
 
+  Widget _pickerLabel(String label) => Tooltip(
+    message: label,
+    excludeFromSemantics: true,
+    child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+  );
+
   Widget _sessionPicker(
     List<ConsoleSessionView> sessions, {
     required String label,
@@ -270,12 +278,13 @@ class _ConsoleViewState extends State<ConsoleView> {
     return DropdownButtonFormField<String>(
       key: ValueKey('$keyPrefix-$selection'),
       initialValue: selection,
+      isExpanded: true,
       decoration: InputDecoration(labelText: label),
       items: [
         for (var i = 0; i < sessions.length; i++)
           DropdownMenuItem(
             value: sessions[i].sessionId,
-            child: Text('Консоль ${i + 1} · ${sessions[i].shellName}'),
+            child: _pickerLabel('Консоль ${i + 1} · ${sessions[i].shellName}'),
           ),
       ],
       onChanged: (value) => setState(() {
@@ -314,14 +323,25 @@ class _ConsoleViewState extends State<ConsoleView> {
         ConnectionState.connected;
     final shellId =
         config?.profile(_shellId ?? config.defaultId)?.id ?? config?.defaultId;
-    return Column(
+
+    final uiToken = selected?.inputOwner.kind == 'ui'
+        ? widget.owner.uiLeaseToken(selected!.sessionId)
+        : null;
+    final controls = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          widget.serverLabel,
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        Text('Пользователь: ${widget.username}'),
+        if (widget.workspaceHeader case final header?)
+          header
+        else
+          DeckActions(
+            children: [
+              Text(
+                widget.serverLabel,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              Text('Пользователь: ${widget.username}'),
+            ],
+          ),
         if (widget.owner.capacityWarning(widget.profileId) case final warning?)
           DeckNotice(message: warning, tone: DeckTone.warning),
         if (_error != null) DeckNotice(message: _error!, tone: DeckTone.error),
@@ -329,22 +349,51 @@ class _ConsoleViewState extends State<ConsoleView> {
           const DeckNotice(
             message: 'Подключитесь к серверу и подтвердите доверие в настройках сервера.',
           ),
-        if (config != null)
-          DropdownButtonFormField<String>(
-            key: ValueKey('console-shell-$shellId'),
-            initialValue: shellId,
-            decoration: const InputDecoration(labelText: 'Профиль оболочки'),
-            items: [
-              for (final shell in config.all)
-                DropdownMenuItem(value: shell.id, child: Text(shell.name)),
-            ],
-            onChanged: _busy
-                ? null
-                : (value) => setState(() => _shellId = value),
-          ),
+
         DeckActions(
           children: [
+            if (live.isNotEmpty)
+              SizedBox(
+                width: 336,
+                child: _sessionPicker(
+                  live,
+                  label: 'Сессия консоли',
+                  keyPrefix: 'console-session',
+                ),
+              ),
+            if (history.isNotEmpty)
+              SizedBox(
+                width: 304,
+                child: _sessionPicker(
+                  history,
+                  label: 'История консолей',
+                  keyPrefix: 'console-history',
+                ),
+              ),
+            if (config != null)
+              SizedBox(
+                width: 288,
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey('console-shell-$shellId'),
+                  initialValue: shellId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Оболочка новой консоли',
+                  ),
+                  items: [
+                    for (final shell in config.all)
+                      DropdownMenuItem(
+                        value: shell.id,
+                        child: _pickerLabel(shell.name),
+                      ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _shellId = value),
+                ),
+              ),
             DeckButton(
+              kind: DeckButtonKind.primary,
               onPressed: _busy || !ready || config == null
                   ? null
                   : () => _run(
@@ -359,18 +408,7 @@ class _ConsoleViewState extends State<ConsoleView> {
             ),
           ],
         ),
-        if (live.isNotEmpty)
-          _sessionPicker(
-            live,
-            label: 'Сессия консоли',
-            keyPrefix: 'console-session',
-          ),
-        if (history.isNotEmpty)
-          _sessionPicker(
-            history,
-            label: 'История консолей',
-            keyPrefix: 'console-history',
-          ),
+        const SizedBox(height: 8),
         if (selected != null) ...[
           if (widget.owner.inputFailure(selected.sessionId) case final failure?)
             DeckNotice(
@@ -382,10 +420,6 @@ class _ConsoleViewState extends State<ConsoleView> {
               message: 'Результат отправки неизвестен. Проверьте вывод перед новым действием.',
               tone: DeckTone.warning,
             ),
-          DeckStatus(
-            label: _status(selected.state),
-            pending: selected.state == 'opening',
-          ),
           if (selected.reason != null)
             DeckNotice(
               message: _reason(selected.reason!),
@@ -398,72 +432,106 @@ class _ConsoleViewState extends State<ConsoleView> {
             ),
           if (selected.exitCode != null)
             Text('Код выхода оболочки: ${selected.exitCode}'),
-          DeckButton(
-            onPressed: _busy ? null : () => _close(selected!),
-            child: Text(archived ? 'Удалить запись' : 'Закрыть консоль'),
+
+          DeckActions(
+            children: [
+              DeckStatus(
+                label: _status(selected.state),
+                tone: selected.state == 'active'
+                    ? DeckTone.available
+                    : DeckTone.neutral,
+                pending: selected.state == 'opening',
+              ),
+
+              if (!archived) ...[
+                if (selected.inputOwner.kind == 'mcp')
+                  Text(
+                    'Ввод: MCP · ${selected.inputOwner.name ?? selected.inputOwner.clientId}',
+                  )
+                else if (selected.state == 'active')
+                  Text(uiToken != null ? 'Ввод у вас' : 'Ввод свободен'),
+                if (uiToken == null)
+                  DeckButton(
+                    onPressed:
+                        _busy || !['active', 'opening'].contains(selected.state)
+                        ? null
+                        : () => _run(
+                            () => widget.owner.acquireConsole(
+                              _caller,
+                              widget.profileId,
+                              selected!.sessionId,
+                              generation: selected.generation,
+                            ),
+                          ),
+                    child: const Text('Взять управление'),
+                  ),
+                if (uiToken != null)
+                  DeckButton(
+                    kind: DeckButtonKind.text,
+                    onPressed: _busy
+                        ? null
+                        : () => _run(
+                            () => widget.owner.releaseConsole(
+                              _caller,
+                              widget.profileId,
+                              selected!.sessionId,
+                              generation: selected.generation,
+                              leaseToken: uiToken,
+                            ),
+                          ),
+                    child: const Text('Передать управление MCP'),
+                  ),
+              ],
+              DeckButton(
+                kind: DeckButtonKind.danger,
+                onPressed: _busy ? null : () => _close(selected!),
+                child: Text(archived ? 'Удалить запись' : 'Закрыть консоль'),
+              ),
+            ],
           ),
+          const SizedBox(height: 8),
           if (archived)
             _ConsoleHistoryOutput(
               key: ValueKey((widget.owner, selected.sessionId)),
               owner: widget.owner,
               profileId: widget.profileId,
               sessionId: selected.sessionId,
-            )
-          else ...[
-            if (selected.inputOwner.kind == 'mcp')
-              Text(
-                'Ввод: MCP · ${selected.inputOwner.name ?? selected.inputOwner.clientId}',
-              ),
-            DeckButton(
-              onPressed:
-                  _busy || !['active', 'opening'].contains(selected.state)
-                  ? null
-                  : () => _run(
-                      () => widget.owner.acquireConsole(
-                        _caller,
-                        widget.profileId,
-                        selected!.sessionId,
-                        generation: selected.generation,
-                      ),
-                    ),
-              child: const Text('Взять управление'),
             ),
-            if (selected.inputOwner.kind == 'ui')
-              DeckButton(
-                onPressed: _busy
-                    ? null
-                    : () => _run(
-                        () => widget.owner.releaseConsole(
-                          _caller,
-                          widget.profileId,
-                          selected!.sessionId,
-                          generation: selected.generation,
-                          leaseToken: widget.owner.uiLeaseToken(
-                            selected.sessionId,
-                          )!,
-                        ),
-                      ),
-                child: const Text('Передать управление MCP'),
-              ),
-            SizedBox(
-              height: 360,
-              child: DeckTerminal(
-                key: ValueKey('terminal-${selected.sessionId}'),
-                terminal: widget.owner.engine(selected.sessionId)!.terminal,
-                readOnly:
-                    selected.state != 'active' ||
-                    selected.inputOwner.kind == 'mcp',
-                onPaste: (text) => _paste(selected!, text),
-                onResize: (columns, rows) => widget.owner.resizeConsole(
-                  selected!.sessionId,
-                  columns,
-                  rows,
+        ] else if (ready && config != null)
+          const Text('Выберите оболочку и откройте консоль для начала работы.'),
+      ],
+    );
+
+    final terminal = selected == null || archived
+        ? null
+        : DeckTerminal(
+            key: ValueKey('terminal-${selected.sessionId}'),
+            terminal: widget.owner.engine(selected.sessionId)!.terminal,
+            readOnly:
+                selected.state != 'active' || selected.inputOwner.kind == 'mcp',
+            onPaste: (text) => _paste(selected!, text),
+            onResize: (columns, rows) =>
+                widget.owner.resizeConsole(selected!.sessionId, columns, rows),
+          );
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(child: controls),
+        if (terminal != null)
+          SliverLayoutBuilder(
+            builder: (context, constraints) {
+              // Keep a usable terminal on short windows and scroll the workspace
+              // only when the header and controls leave too little room.
+              final remaining =
+                  constraints.viewportMainAxisExtent -
+                  constraints.precedingScrollExtent;
+              return SliverToBoxAdapter(
+                child: SizedBox(
+                  height: remaining < 240 ? 240 : remaining,
+                  child: terminal,
                 ),
-              ),
-            ),
-          ],
-        ] else
-          const DeckNotice(message: 'Консоль ещё не открыта.'),
+              );
+            },
+          ),
       ],
     );
   }
