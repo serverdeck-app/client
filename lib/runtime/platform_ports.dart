@@ -59,6 +59,10 @@ abstract interface class PlatformSecretPort {
   Future<Uint8List> unprotect(Uint8List bytes, String purpose);
 }
 
+abstract interface class CodedPlatformFailure implements Exception {
+  String get code;
+}
+
 abstract interface class PlatformKeyPickerPort {
   /// Cancel is null. Original bytes <=1MiB; no persistent external URI/path.
   Future<Uint8List?> pickPrivateKey();

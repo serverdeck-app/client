@@ -27,7 +27,7 @@ final class AndroidRuntimePlatform implements RuntimePlatform {
   final _events = StreamController<PlatformEvent>.broadcast();
   late final StreamSubscription<PlatformLifecyclePhase> _subscription;
   int _seq = 0;
-  bool _finished = false;
+  bool _finished = false, _requestedVersion = false;
   @override
   ValueListenable<String?> get release => _release;
   @override
@@ -35,6 +35,14 @@ final class AndroidRuntimePlatform implements RuntimePlatform {
   @override
   Future<PlatformSnapshot> snapshot({String? runtimeState}) async {
     final context = await platform.initialize();
+    if (!_requestedVersion && !_finished) {
+      _requestedVersion = true;
+      unawaited(
+        platform.appVersion().then((value) {
+          if (!_finished) _release.value = value;
+        }),
+      );
+    }
     return PlatformSnapshot(
       epoch: context.epoch,
       seq: _seq,

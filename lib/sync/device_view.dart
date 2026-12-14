@@ -28,7 +28,8 @@ String _seen(int seconds) {
 /// C02/C03/C07/C10/C11/C12/C13/C14/C17/C18/C24/C25 lifecycle actions.
 /// Owns only presentation/unchecked consent; native capabilities own authority.
 class SyncDeviceView extends StatefulWidget {
-  const SyncDeviceView({super.key, required this.owner});
+  const SyncDeviceView({super.key, required this.owner, this.mobile = false});
+  final bool mobile;
   final SyncOwner owner;
   @override
   State<SyncDeviceView> createState() => _SyncDeviceViewState();
@@ -276,8 +277,10 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
     return DeckFormSection(
       title: 'Устройства и управление аккаунтом',
       children: [
-        const Text(
-          'Отзыв запрещает будущую синхронизацию, но не гарантирует удаление уже скачанных данных. При компрометации замените SSH-пароли и ключи на серверах.',
+        Text(
+          widget.mobile
+              ? 'Отзыв остановит синхронизацию. Скачанные данные могут остаться. При утечке замените пароли и ключи SSH на серверах.'
+              : 'Отзыв запрещает будущую синхронизацию, но не гарантирует удаление уже скачанных данных. При компрометации замените SSH-пароли и ключи на серверах.',
         ),
         if (_error != null) DeckNotice(message: _error!, tone: DeckTone.error),
         if (_notice != null) DeckNotice(message: _notice!),
@@ -327,7 +330,15 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
               title: device.name,
               children: [
                 if (device.id == currentDevice) const Text('Это устройство'),
-                DeckKeyValue(label: 'ID устройства', value: device.id),
+                if (widget.mobile)
+                  ExpansionTile(
+                    key: ValueKey((owner, device.id)),
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('ID устройства'),
+                    children: [SelectableText(device.id)],
+                  )
+                else
+                  DeckKeyValue(label: 'ID устройства', value: device.id),
                 DeckKeyValue(
                   label: 'Платформа',
                   value: device.platform == 'windows' ? 'Windows' : 'Android',
@@ -441,7 +452,7 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
                       })
                     : null,
                 title: const Text(
-                  'Удалить локальные SSH-серверы, credentials, карточки ПО и связанные локальные данные',
+                  'Удалить с устройства профили SSH, пароли, приватные ключи, карточки ПО и связанные данные',
                 ),
               ),
               if (_clear)
@@ -588,8 +599,10 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
             onPressed: ready ? _reclaim : null,
             child: const Text('Повторить очистку кэша'),
           ),
-        const Text(
-          'Отзыв других устройств и сброс облачного хранилища выполняются в браузере с повторным входом через VK ID. Веб-страница не получает ваши SSH-секреты или код восстановления.',
+        Text(
+          widget.mobile
+              ? 'Отзыв других устройств и сброс требуют входа через VK ID в браузере. Сайт не получает ключи SSH, пароли и код восстановления.'
+              : 'Отзыв других устройств и сброс облачного хранилища выполняются в браузере с повторным входом через VK ID. Веб-страница не получает ваши SSH-секреты или код восстановления.',
         ),
       ],
     );

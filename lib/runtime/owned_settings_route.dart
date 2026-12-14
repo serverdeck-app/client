@@ -39,7 +39,16 @@ class OwnedSettingsRoute {
           ? Dialog.fullscreen(
               child: Scaffold(
                 appBar: AppBar(
-                  leading: BackButton(onPressed: close),
+                  leading: BackButton(
+                    onPressed: () {
+                      final inner = nested.currentState;
+                      if (inner != null && inner.canPop()) {
+                        inner.maybePop();
+                      } else {
+                        close();
+                      }
+                    },
+                  ),
                   title: Text(title),
                 ),
                 body: SafeArea(

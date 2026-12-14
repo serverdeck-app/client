@@ -122,6 +122,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Nested confirmation'), findsNothing);
     expect(session.isOpen, isTrue);
+    await tester.tap(find.text('Nested action'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Nested confirmation'), findsNothing);
+    expect(session.isOpen, isTrue);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(session.isOpen, isFalse);

@@ -161,13 +161,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(ConsoleView), findsNothing);
         expect(find.byType(SoftwareView), findsOneWidget);
-        await openCard();
-        expect(
-          tester
-              .widget<DeckButton>(find.byKey(ValueKey('software-console-$id')))
-              .onPressed,
-          isNull,
-        );
+        expect(find.text('Логи'), findsNothing);
+        expect(find.text('redis.service'), findsOneWidget);
+        await tester.tap(find.byKey(ValueKey('deck-row-$id')));
+        await tester.pumpAndSettle();
+        expect(find.text('Открыть консоль'), findsNothing);
         Future<void> press(String label) async {
           final button = find.widgetWithText(DeckButton, label);
           tester.widget<DeckButton>(button).onPressed!();
@@ -182,6 +180,16 @@ void main() {
 
         expect(find.text('Добавить ПО'), findsNothing);
         await press('История карточки');
+        expect(find.text('created'), findsNothing);
+        expect(find.text('Карточка создана · Redis'), findsOneWidget);
+        final event = find.widgetWithText(
+          DeckListItem,
+          'Карточка создана · Redis',
+        );
+        tester.widget<DeckListItem>(event).onTap!();
+        await tester.pumpAndSettle();
+        expect(find.text('Время события UTC'), findsOneWidget);
+        expect(find.text('Источник'), findsOneWidget);
         expect(find.text('История: Redis'), findsOneWidget);
         await press('Написать сообщение');
         expect(find.text('Сообщение о работе'), findsOneWidget);
@@ -213,6 +221,18 @@ void main() {
         expect(find.text('Добавить ПО'), findsOneWidget);
         await press('Добавить ПО');
         expect(find.text('Новая карточка ПО'), findsOneWidget);
+        await press('Сохранить карточку');
+        expect(find.text('Введите название до 100 символов'), findsOneWidget);
+        await back();
+        expect(find.text('Выйти без сохранения'), findsNothing);
+        await press('Добавить ПО');
+        await tester.enterText(
+          find.byKey(const ValueKey('software-name')),
+          'Draft',
+        );
+        await press('Отмена');
+        await press('Продолжить ввод');
+        expect(find.text('Draft'), findsOneWidget);
         await back();
         await press('Выйти без сохранения');
         await press('История');

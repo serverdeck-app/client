@@ -86,6 +86,35 @@ final class SoftwareCardInput {
          'updateInstructions': updateInstructions,
        });
 
+  /// Use the same parsers as the constructor for field-level feedback.
+  static String? fieldError(String field, String text) {
+    try {
+      switch (field) {
+        case 'name':
+          _string(text, max: 100, required: true);
+        case 'version':
+        case 'service':
+          _string(text, max: 256);
+        case 'dataPaths':
+        case 'configPaths':
+          _paths(parsePaths(text));
+        case 'updateInstructions':
+          _instructions(text);
+      }
+      return null;
+    } on OperationFailure {
+      return switch (field) {
+        'name' => 'Введите название до 100 символов',
+        'version' || 'service' => 'Введите до 256 символов',
+        'updateInstructions' => 'Допустимо до 8192 байт без нулевых символов',
+        _ => 'До 16 уникальных абсолютных путей с /, каждый до 1024 байт',
+      };
+    }
+  }
+
+  static List<String> parsePaths(String text) =>
+      text.split(RegExp(r'\r?\n')).where((path) => path.isNotEmpty).toList();
+
   /// Exact typed spelling for the existing receipt HMAC; never a public view.
   final Map<String, Object?> receiptPayload;
   final String name;

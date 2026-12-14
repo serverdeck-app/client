@@ -140,7 +140,10 @@ void main() {
         home: Scaffold(
           body: SingleChildScrollView(
             child: SoftwareView(
-              mobilePage: mobile ? (body, page, back) => body : null,
+              mobilePage: mobile
+                  ? (body, page, back, footer) =>
+                        Column(children: [body, ?footer])
+                  : null,
               owner: owner,
               actor: h.actors.ui,
               profile: projection,
@@ -208,6 +211,12 @@ void main() {
       find.descendant(of: card(id), matching: find.text('Подробности'));
 
   Future<void> toggle(WidgetTester tester, String id) async {
+    if (find.byType(DeckCollection<SoftwareCardView>).evaluate().isEmpty) {
+      await tester.ensureVisible(card(id));
+      await tester.tap(card(id));
+      await tester.pumpAndSettle();
+      return;
+    }
     final table = tester.widget<DeckCollection<SoftwareCardView>>(
       find.byType(DeckCollection<SoftwareCardView>),
     );
@@ -905,6 +914,10 @@ void main() {
     final id = await seed(tester);
     await show(tester, mobile: true);
     await toggle(tester, id);
+    final menu = find.byTooltip('Действия карточки');
+    await tester.ensureVisible(menu);
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
     await click(tester, 'Удалить карточку');
     final blocked = Completer<void>();
     h.authorizationWait = blocked.future;

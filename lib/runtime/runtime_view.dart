@@ -206,6 +206,7 @@ class _RuntimeViewState extends State<RuntimeView> {
           ? runtime.updateActivity
           : null,
       child: ApplicationSettingsView(
+        release: runtime.platform.release,
         updates: _updates,
         sync: widget.features?.sync,
         platform: widget.capabilities == PlatformCapabilities.android
@@ -308,15 +309,16 @@ class _RuntimeViewState extends State<RuntimeView> {
                     );
             },
           ),
-        ValueListenableBuilder<String?>(
-          valueListenable: runtime.platform.release,
-          builder: (context, release, _) => DeckKeyValue(
-            label: 'Версия ServerDeck',
-            value: release == null || release.isEmpty
-                ? 'Не определена'
-                : release,
+        if (widget.capabilities != PlatformCapabilities.android)
+          ValueListenableBuilder<String?>(
+            valueListenable: runtime.platform.release,
+            builder: (context, release, _) => DeckKeyValue(
+              label: 'Версия ServerDeck',
+              value: release == null || release.isEmpty
+                  ? 'Не определена'
+                  : release,
+            ),
           ),
-        ),
         if (runtime.acceptsOperations &&
             widget.capabilities.supportsUpdates &&
             _updates != null)
@@ -329,7 +331,14 @@ class _RuntimeViewState extends State<RuntimeView> {
               RuntimeState.storageBlocked => 'Данные недоступны',
               _ => 'Завершение работы',
             },
-            tone: runtime.acceptsOperations
+            tone:
+                widget.capabilities == PlatformCapabilities.android &&
+                    {
+                      RuntimeState.starting,
+                      RuntimeState.shuttingDown,
+                    }.contains(runtime.state)
+                ? DeckTone.running
+                : runtime.acceptsOperations
                 ? DeckTone.available
                 : DeckTone.unavailable,
           ),

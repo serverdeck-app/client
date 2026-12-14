@@ -18,6 +18,10 @@ void main() {
       final calls = <String>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call.method);
+        if (call.method == 'platform.appVersion') {
+          expect(call.arguments, {'version': 1, 'ownerEpoch': _epoch});
+          return '0.3.28';
+        }
         return call.method == 'initialize'
             ? {
                 'version': 1,
@@ -46,7 +50,40 @@ void main() {
         () => runtime.requestUpdateRestart('0.3.5', 'prepared'),
         throwsUnsupportedError,
       );
-      expect(calls, ['initialize']);
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.release.value, '0.3.28');
+      await runtime.snapshot();
+      expect(calls, ['initialize', 'platform.appVersion']);
+    },
+  );
+  test(
+    'optional version is hidden on invalid or unsupported replies',
+    () async {
+      var unsupported = false;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'initialize')
+          return {
+            'version': 1,
+            'platform': 'android',
+            'ownerEpoch': _epoch,
+            'dataRoot': '/data/user/0/com.unng.serverdeck/files/serverdeck',
+          };
+        if (call.method == 'platform.appVersion') {
+          if (unsupported)
+            throw PlatformException(code: 'UNSUPPORTED_PLATFORM');
+          return 'private/path';
+        }
+        return null;
+      });
+      final platform = AndroidPlatform(channel: channel);
+      addTearDown(() async {
+        await platform.dispose();
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      expect(await platform.appVersion(), isNull);
+      unsupported = true;
+      expect(await platform.appVersion(), isNull);
+      expect((await platform.initialize()).epoch, _epoch);
     },
   );
   testWidgets(

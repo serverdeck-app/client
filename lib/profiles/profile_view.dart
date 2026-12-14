@@ -97,17 +97,41 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     unawaited(widget.controller.refresh());
   }
 
+  ProfileView? _editingProfile;
   Future<void> _edit([ProfileView? profile]) async {
+    if (_mobile) _editingProfile = profile;
     final controller = widget.controller;
     final navigation = _navigationGeneration;
-    final saved = await _showOwnedDialog<ProfileSaveOutcome>(
-      barrierDismissible: false,
-      builder: (_) => ProfileForm(
-        controller: controller,
-        pickKey: widget.pickKey,
-        profile: profile,
-      ),
-    );
+    late final ProfileSaveOutcome? saved;
+    try {
+      saved = await _showOwnedDialog<ProfileSaveOutcome>(
+        barrierDismissible: false,
+        builder: (_) => ProfileForm(
+          controller: controller,
+          pickKey: widget.pickKey,
+          profile: profile,
+          onSavingChanged: _mobile && profile != null
+              ? (saving) {
+                  if (!mounted || navigation != _navigationGeneration) return;
+                  // The refreshed list can expose our own revision before update
+                  // returns the save outcome. Always recheck a retained editor.
+                  _editingProfile = saving ? null : profile;
+                  if (!saving) _changed();
+                }
+              : null,
+          confirmDiscard: _mobile
+              ? () => _confirm(
+                  'Выйти без сохранения?',
+                  const Text('Изменения профиля будут потеряны.'),
+                  'Выйти без сохранения',
+                  cancelLabel: 'Продолжить ввод',
+                )
+              : null,
+        ),
+      );
+    } finally {
+      if (identical(_editingProfile, profile)) _editingProfile = null;
+    }
     if (!mounted ||
         saved == null ||
         controller != widget.controller ||
@@ -165,6 +189,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
           entry.value.removeRoute(entry.key);
       }
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _retireWorkspace() {
@@ -193,6 +218,19 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         _retireWorkspace();
         _workspaceProfileId = c.selected;
         _workspaceOpen = c.selected != null;
+      }
+      final editing = _editingProfile;
+      if (editing != null &&
+          (c.items.any(
+                (p) =>
+                    p.profileId == editing.profileId &&
+                    p.connectionRevision != editing.connectionRevision,
+              ) ||
+              (c.details?.profile.profileId == editing.profileId &&
+                  c.details!.profile.connectionRevision !=
+                      editing.connectionRevision))) {
+        _editingProfile = null;
+        _removeOwnedDialogs();
       }
       _offerPrompt();
     });
@@ -283,6 +321,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     Widget child,
     String action, {
     bool prompt = false,
+    String cancelLabel = 'Отмена',
   }) async =>
       await _showOwnedDialog<bool>(
         barrierDismissible: !prompt,
@@ -293,7 +332,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
             actions: [
               DeckButton(
                 onPressed: () => Navigator.pop(context, false),
-                child: const Text('Отмена'),
+                child: Text(cancelLabel),
               ),
               DeckButton(
                 kind: DeckButtonKind.danger,
@@ -434,7 +473,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       phrase = await _showOwnedDialog<String>(
         barrierDismissible: false,
         builder: (context) {
-          return const _PassphraseDialog();
+          return _PassphraseDialog(mobile: _mobile);
         },
       );
       final current = controller.details;
@@ -463,9 +502,11 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     ConnectionState.disconnected => 'Не подключён',
     ConnectionState.connecting => 'Подключаемся',
     ConnectionState.needTrust => 'Ожидает подтверждения ключа',
-    ConnectionState.needPassphrase => 'Ожидает passphrase',
+    ConnectionState.needPassphrase =>
+      _mobile ? 'Нужна парольная фраза' : 'Ожидает passphrase',
     ConnectionState.authenticating => 'Проверяем учётные данные',
-    ConnectionState.cancelled => 'Подключение отменено',
+    ConnectionState.cancelled =>
+      _mobile ? 'Не подключён' : 'Подключение отменено',
     ConnectionState.connected => 'Подключён',
     ConnectionState.failed => 'Ошибка подключения',
   };
@@ -475,8 +516,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         t = d.trust,
         challenge = t.challenge ?? c.challenge;
     return DeckFormSection(
-      title: p.displayName,
-      description: '${p.username}@${p.host}:${p.port}',
+      title: _mobile ? 'Параметры SSH' : p.displayName,
+      description: _mobile ? null : '${p.username}@${p.host}:${p.port}',
       children: [
         if (widget.monitoring != null)
           ListenableBuilder(
@@ -667,7 +708,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       );
     if (connection.state == ConnectionState.needPassphrase)
       return (
-        label: 'Ожидает passphrase',
+        label: _mobile ? 'Нужна парольная фраза' : 'Ожидает passphrase',
         icon: Icons.password_outlined,
         tone: DeckTone.warning,
         text: false,
@@ -785,6 +826,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               else if (!c.loading && c.error == null && c.items.isEmpty)
                 const DeckNotice(
                   title: 'Серверов пока нет',
+                  tone: DeckTone.neutral,
                   message: 'Добавьте SSH-профиль. Список программ можно вести без подключения.',
                 )
               else if (!c.loading && rows.isEmpty && c.items.isNotEmpty)
@@ -873,11 +915,43 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     actions: [DeckButton(onPressed: c.refresh, child: const Text('Обновить'))],
   );
 
+  Widget _profileMenu(ProfileController c, ProfileDetails d) =>
+      PopupMenuButton<_ProfileAction>(
+        tooltip: 'Действия профиля',
+        enabled: !c.pending,
+        onSelected: (action) {
+          final current = c.details?.profile;
+          if (c != widget.controller ||
+              c.selected != d.profile.profileId ||
+              current?.revision != d.profile.revision) {
+            return;
+          }
+          switch (action) {
+            case _ProfileAction.edit:
+              unawaited(_edit(d.profile));
+            case _ProfileAction.delete:
+              unawaited(_delete(d.profile));
+          }
+        },
+        itemBuilder: (_) => const [
+          PopupMenuItem(
+            value: _ProfileAction.edit,
+            child: Text('Изменить профиль'),
+          ),
+          PopupMenuItem(
+            value: _ProfileAction.delete,
+            child: Text('Удалить профиль'),
+          ),
+        ],
+      );
+
   Widget _mobilePage(
     Widget body, {
     VoidCallback? back,
     required String title,
     required Object page,
+    Widget? footer,
+    Widget? menu,
   }) {
     void goBack() {
       FocusManager.instance.primaryFocus?.unfocus();
@@ -906,6 +980,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              ?menu,
             ],
           ),
           Expanded(
@@ -916,6 +991,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               child: body,
             ),
           ),
+          ?footer,
         ],
       ),
     );
@@ -949,49 +1025,26 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                DeckSectionHeader(
-                  title: d.profile.displayName,
-                  description:
-                      '${d.profile.username}@${d.profile.host}:${d.profile.port}',
-                  trailing: Wrap(
-                    children: [
-                      PopupMenuButton<_ProfileAction>(
-                        tooltip: 'Действия профиля',
-                        enabled: !c.pending,
-                        onSelected: (action) {
-                          final current = c.details?.profile;
-                          if (c != widget.controller ||
-                              c.selected != d.profile.profileId ||
-                              current?.revision != d.profile.revision) {
-                            return;
-                          }
-                          switch (action) {
-                            case _ProfileAction.edit:
-                              unawaited(_edit(d.profile));
-                            case _ProfileAction.delete:
-                              unawaited(_delete(d.profile));
-                          }
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: _ProfileAction.edit,
-                            child: Text('Изменить профиль'),
-                          ),
-                          PopupMenuItem(
-                            value: _ProfileAction.delete,
-                            child: Text('Удалить профиль'),
-                          ),
-                        ],
-                      ),
-                      if (!_mobile)
+                if (_mobile)
+                  Text(
+                    '${d.profile.username}@${d.profile.host}:${d.profile.port}',
+                  )
+                else
+                  DeckSectionHeader(
+                    title: d.profile.displayName,
+                    description:
+                        '${d.profile.username}@${d.profile.host}:${d.profile.port}',
+                    trailing: Wrap(
+                      children: [
+                        _profileMenu(c, d),
                         IconButton(
                           tooltip: 'Снять выбор сервера',
                           icon: const Icon(Icons.close),
                           onPressed: _clearSelection,
                         ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
                 _connectionActions(d),
               ],
             ),
@@ -1041,7 +1094,9 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         actor: c.actor,
         profile: d.profile,
         newId: c.newId,
-        mobilePage: (body, page, back) => _mobilePage(
+        mobilePage: (body, page, back, footer) => _mobilePage(
+          footer: footer,
+          menu: back == null ? _profileMenu(c, d) : null,
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1054,7 +1109,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               body,
             ],
           ),
-          title: back == null ? 'Серверы' : d.profile.displayName,
+          title: d.profile.displayName,
           page: page,
           back: back,
         ),
@@ -1147,7 +1202,13 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         ],
       ],
     );
-    if (_mobile) return _mobilePage(content, title: 'Серверы', page: section);
+    if (_mobile)
+      return _mobilePage(
+        content,
+        title: hasProfile ? d.profile.displayName : 'Серверы',
+        menu: hasProfile ? _profileMenu(c, d) : null,
+        page: section,
+      );
     return SingleChildScrollView(child: content);
   }
 
@@ -1220,7 +1281,8 @@ final class _VerificationLease {
 
 /// The route owns its secret controller until its actual unmount, including exit animation.
 class _PassphraseDialog extends StatefulWidget {
-  const _PassphraseDialog();
+  const _PassphraseDialog({required this.mobile});
+  final bool mobile;
   @override
   State<_PassphraseDialog> createState() => _PassphraseDialogState();
 }
@@ -1238,8 +1300,14 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
 
   @override
   Widget build(BuildContext context) => DeckDialogLayout(
-    title: 'Passphrase приватного ключа',
-    child: DeckTextField(label: 'Passphrase', controller: _value, secret: true),
+    title: widget.mobile
+        ? 'Парольная фраза приватного ключа'
+        : 'Passphrase приватного ключа',
+    child: DeckTextField(
+      label: widget.mobile ? 'Парольная фраза' : 'Passphrase',
+      controller: _value,
+      secret: true,
+    ),
     actions: [
       DeckButton(
         onPressed: () => _close(submit: false),

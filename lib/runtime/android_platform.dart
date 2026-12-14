@@ -14,8 +14,9 @@ const _secretLimit = 1024 * 1024;
 const _protectedLimit = 2 * 1024 * 1024;
 const _metadataLimit = 8192;
 
-final class AndroidPlatformFailure implements Exception {
+final class AndroidPlatformFailure implements CodedPlatformFailure {
   const AndroidPlatformFailure(this.code);
+  @override
   final String code;
   @override
   String toString() => code;
@@ -204,6 +205,18 @@ final class AndroidPlatform
       throw _failure(error);
     }
   });
+  Future<String?> appVersion() async {
+    try {
+      final version = await _invoke('platform.appVersion');
+      return version is String &&
+              RegExp(r'^[0-9A-Za-z.+_-]{1,64}$').hasMatch(version)
+          ? version
+          : null;
+    } on AndroidPlatformFailure {
+      return null;
+    }
+  }
+
   void _purpose(String purpose) {
     if (purpose.isEmpty ||
         purpose.length > 128 ||

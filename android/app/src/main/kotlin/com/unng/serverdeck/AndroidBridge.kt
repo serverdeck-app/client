@@ -56,6 +56,13 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
             val control = call.method in setOf("platform.stopAdmission", "credential.cancelPick", "platform.drain", "platform.dispose")
             if (stopped.get() && !control) throw NativeFailure("SHUTTING_DOWN")
             when (call.method) {
+                "platform.appVersion" -> {
+                    exact(args, setOf("version", "ownerEpoch"))
+                    queue(reply, false) {
+                        @Suppress("DEPRECATION")
+                        activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
+                    }
+                }
                 "secret.protect", "secret.unprotect" -> {
                     exact(args, setOf("version", "ownerEpoch", "purpose", "bytes"))
                     val purpose = args["purpose"] as? String ?: throw NativeFailure("INVALID_ARGUMENT")

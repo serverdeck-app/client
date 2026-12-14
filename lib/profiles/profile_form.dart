@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../domain/models.dart';
+import '../runtime/mobile_editor_actions.dart';
 import '../domain/error_presentation.dart';
+import '../runtime/platform_ports.dart';
 import '../ui/deck_components.dart';
 import 'profile_controller.dart';
 
@@ -12,7 +14,11 @@ class ProfileForm extends StatefulWidget {
     required this.controller,
     required this.pickKey,
     this.profile,
+    this.confirmDiscard,
+    this.onSavingChanged,
   });
+  final Future<bool> Function()? confirmDiscard;
+  final ValueChanged<bool>? onSavingChanged;
   final ProfileController controller;
   final ProfileView? profile;
   final Future<Uint8List?> Function() pickKey;
@@ -37,7 +43,93 @@ class _ProfileFormState extends State<ProfileForm> {
   late String _mutationId = widget.controller.newId();
   Uint8List? _key;
   OperationFailure? _error;
+  OperationFailure? _pickerError;
   bool _pending = false, _replace = false, _encryptedPhrase = false;
+  bool get _mobile => widget.confirmDiscard != null;
+  bool _confirming = false;
+  final _focus = <OperationField, FocusNode>{};
+  final _keyButton = GlobalKey();
+  final _notice = GlobalKey();
+  FocusNode? _node(OperationField field) =>
+      _mobile ? (_focus[field] ??= FocusNode()) : null;
+  bool get _dirty {
+    final p = widget.profile;
+    return _name.text != (p?.displayName ?? '') ||
+        _host.text != (p?.host ?? '') ||
+        _port.text != '${p?.port ?? 22}' ||
+        _user.text != (p?.username ?? '') ||
+        _replace ||
+        p == null &&
+            (_kind != AuthKind.password ||
+                _password.text.isNotEmpty ||
+                _key != null);
+  }
+
+  Future<void> _cancel() async {
+    if (_pending || _confirming || ModalRoute.of(context)?.isCurrent != true)
+      return;
+    if (_mobile && _dirty) {
+      _confirming = true;
+      final discard = await widget.confirmDiscard!();
+      _confirming = false;
+      if (!discard || !mounted || ModalRoute.of(context)?.isCurrent != true)
+        return;
+    }
+    Navigator.pop(context);
+  }
+
+  OperationField? get _target {
+    final failure = _error;
+    if (!_mobile || failure == null) return null;
+    if (failure.code == FailureCode.passphraseRequired ||
+        failure.code == FailureCode.passphraseInvalid)
+      return OperationField.passphrase;
+    return failure.field;
+  }
+
+  String? _message(OperationField field) {
+    if (_target != field) return null;
+    if (identical(_error, _pickerError)) {
+      return _error!.code == FailureCode.invalidArgument
+          ? 'Выберите файл ключа размером до 1 МиБ включительно'
+          : 'Не удалось прочитать файл ключа';
+    }
+    if (field == OperationField.authentication &&
+        _kind == AuthKind.privateKey &&
+        _key == null &&
+        _error!.code == FailureCode.invalidArgument)
+      return 'Выберите файл ключа';
+    if (field == OperationField.passphrase) {
+      return _error!.code == FailureCode.passphraseRequired
+          ? 'Введите парольную фразу ключа'
+          : 'Проверьте парольную фразу ключа';
+    }
+    return OperationPresentation.of(_error!).message;
+  }
+
+  void _revealError() {
+    if (!_mobile || _error == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _error == null ||
+          ModalRoute.of(context)?.isCurrent != true)
+        return;
+      final node =
+          _target == OperationField.authentication &&
+              _kind == AuthKind.privateKey
+          ? null
+          : _focus[_target];
+      if (node?.context != null) node!.requestFocus();
+      final target =
+          node?.context ??
+          (_target == OperationField.authentication
+              ? _keyButton.currentContext
+              : null) ??
+          _notice.currentContext;
+      if (target != null) Scrollable.ensureVisible(target, alignment: .45);
+    });
+  }
+
   void _changed(String _) {
     _mutationId = widget.controller.newId();
     if (_error != null) setState(() => _error = null);
@@ -62,25 +154,24 @@ class _ProfileFormState extends State<ProfileForm> {
           _changed('');
         });
       }
-    } on PlatformException catch (error) {
-      if (mounted)
-        setState(
-          () => _error = OperationFailure(
-            error.code == 'INVALID_ARGUMENT'
+    } catch (error) {
+      final code = switch (error) {
+        PlatformException() => error.code,
+        CodedPlatformFailure() => error.code,
+        _ => null,
+      };
+      if (mounted) {
+        setState(() {
+          _error = _pickerError = OperationFailure(
+            code == 'INVALID_ARGUMENT'
                 ? FailureCode.invalidArgument
                 : FailureCode.storageUnavailable,
             field: OperationField.authentication,
-          ),
-        );
-    } catch (_) {
-      if (mounted)
-        setState(
-          () => _error = const OperationFailure(
-            FailureCode.storageUnavailable,
-            field: OperationField.authentication,
-          ),
-        );
+          );
+        });
+      }
     }
+    if (mounted) _revealError();
   }
 
   Future<void> _save() async {
@@ -89,6 +180,7 @@ class _ProfileFormState extends State<ProfileForm> {
       _pending = true;
       _error = null;
     });
+    widget.onSavingChanged?.call(true);
     AuthenticationInput? auth;
     try {
       final port = int.tryParse(_port.text);
@@ -161,147 +253,220 @@ class _ProfileFormState extends State<ProfileForm> {
     } finally {
       auth?.dispose();
       _passphrase.clear();
-      if (mounted) setState(() => _pending = false);
+      if (mounted) {
+        widget.onSavingChanged?.call(false);
+        setState(() => _pending = false);
+        _revealError();
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_pending,
-    child: DeckDialogLayout(
-      title: widget.profile == null ? 'Добавить сервер' : 'Изменить сервер',
-      child: DeckFormSection(
-        title: 'Профиль SSH',
-        children: [
-          DeckTextField(
-            label: 'Название',
-            controller: _name,
-            enabled: !_pending,
-            onChanged: _changed,
+  Widget build(BuildContext context) {
+    final title = widget.profile == null
+        ? 'Добавить сервер'
+        : 'Изменить сервер';
+    final form = DeckFormSection(
+      title: 'Профиль SSH',
+      children: [
+        DeckTextField(
+          label: 'Название',
+          controller: _name,
+          focusNode: _node(OperationField.displayName),
+          error: _message(OperationField.displayName),
+          enabled: !_pending,
+          onChanged: _changed,
+        ),
+        DeckTextField(
+          label: 'Хост',
+          controller: _host,
+          focusNode: _node(OperationField.host),
+          error: _message(OperationField.host),
+          enabled: !_pending,
+          onChanged: _changed,
+        ),
+        DeckTextField(
+          label: 'Порт',
+          controller: _port,
+          focusNode: _node(OperationField.port),
+          error: _message(OperationField.port),
+          enabled: !_pending,
+          onChanged: _changed,
+          keyboardType: TextInputType.number,
+        ),
+        DeckTextField(
+          label: 'Пользователь',
+          controller: _user,
+          focusNode: _node(OperationField.username),
+          error: _message(OperationField.username),
+          enabled: !_pending,
+          onChanged: _changed,
+        ),
+        if (widget.profile != null)
+          CheckboxListTile(
+            title: const Text('Заменить учётные данные'),
+            value: _replace,
+            onChanged: _pending
+                ? null
+                : (v) => setState(() {
+                    _replace = v!;
+                    _password.clear();
+                    _passphrase.clear();
+                    _clearKey();
+                    _changed('');
+                  }),
           ),
-          DeckTextField(
-            label: 'Хост',
-            controller: _host,
-            enabled: !_pending,
-            onChanged: _changed,
-          ),
-          DeckTextField(
-            label: 'Порт',
-            controller: _port,
-            enabled: !_pending,
-            onChanged: _changed,
-            keyboardType: TextInputType.number,
-          ),
-          DeckTextField(
-            label: 'Пользователь',
-            controller: _user,
-            enabled: !_pending,
-            onChanged: _changed,
-          ),
-          if (widget.profile != null)
-            CheckboxListTile(
-              title: const Text('Заменить учётные данные'),
-              value: _replace,
-              onChanged: _pending
-                  ? null
-                  : (v) => setState(() {
-                      _replace = v!;
-                      _password.clear();
-                      _passphrase.clear();
-                      _clearKey();
-                      _changed('');
-                    }),
-            ),
-          if (widget.profile == null || _replace) ...[
-            DropdownButtonFormField<AuthKind>(
-              initialValue: _kind,
-              decoration: const InputDecoration(labelText: 'Способ входа'),
-              items: const [
-                DropdownMenuItem(
-                  value: AuthKind.password,
-                  child: Text('Пароль'),
-                ),
-                DropdownMenuItem(
-                  value: AuthKind.privateKey,
-                  child: Text('Приватный ключ SSH'),
-                ),
-              ],
-              onChanged: _pending
-                  ? null
-                  : (v) => setState(() {
-                      _kind = v!;
-                      _password.clear();
-                      _passphrase.clear();
-                      _clearKey();
-                      _changed('');
-                    }),
-            ),
-            if (_kind == AuthKind.password)
-              DeckTextField(
-                label: 'Пароль',
-                secret: true,
-                controller: _password,
-                enabled: !_pending,
-                onChanged: _changed,
-              )
-            else ...[
-              DeckButton(
-                onPressed: _pending ? null : _pick,
-                child: Text(
-                  _key == null
-                      ? 'Выбрать файл ключа'
-                      : 'Ключ выбран — заменить',
-                ),
-              ),
-              CheckboxListTile(
-                title: const Text('Указать passphrase для проверки ключа'),
-                value: _encryptedPhrase,
-                onChanged: _pending
-                    ? null
-                    : (v) => setState(() {
-                        _encryptedPhrase = v!;
-                        _passphrase.clear();
-                        _changed('');
-                      }),
-              ),
-              if (_encryptedPhrase)
-                DeckTextField(
-                  label: 'Passphrase',
-                  secret: true,
-                  controller: _passphrase,
-                  enabled: !_pending,
-                  onChanged: _changed,
-                ),
-              const Text(
-                'Passphrase используется только для проверки. При подключении она будет запрошена снова.',
+        if (widget.profile == null || _replace) ...[
+          DropdownButtonFormField<AuthKind>(
+            initialValue: _kind,
+            decoration: const InputDecoration(labelText: 'Способ входа'),
+            items: const [
+              DropdownMenuItem(value: AuthKind.password, child: Text('Пароль')),
+              DropdownMenuItem(
+                value: AuthKind.privateKey,
+                child: Text('Приватный ключ SSH'),
               ),
             ],
-          ],
-          if (_error != null)
-            DeckNotice(
-              title: 'Не удалось сохранить',
-              message: OperationPresentation.of(_error!).message,
-              nextStep: OperationPresentation.of(_error!).nextStep,
-              tone: DeckTone.error,
+            onChanged: _pending
+                ? null
+                : (v) => setState(() {
+                    _kind = v!;
+                    _password.clear();
+                    _passphrase.clear();
+                    _clearKey();
+                    _changed('');
+                  }),
+          ),
+          if (_kind == AuthKind.password)
+            DeckTextField(
+              label: 'Пароль',
+              secret: true,
+              controller: _password,
+              focusNode: _node(OperationField.authentication),
+              error: _message(OperationField.authentication),
+              enabled: !_pending,
+              onChanged: _changed,
+            )
+          else ...[
+            DeckButton(
+              key: _keyButton,
+              onPressed: _pending ? null : _pick,
+              child: Text(
+                _key == null ? 'Выбрать файл ключа' : 'Ключ выбран — заменить',
+              ),
             ),
+            if (_message(OperationField.authentication) case final message?)
+              DeckNotice(message: message, tone: DeckTone.error),
+            CheckboxListTile(
+              title: Text(
+                _mobile
+                    ? 'Указать парольную фразу для проверки ключа'
+                    : 'Указать passphrase для проверки ключа',
+              ),
+              value: _encryptedPhrase,
+              onChanged: _pending
+                  ? null
+                  : (v) => setState(() {
+                      _encryptedPhrase = v!;
+                      _passphrase.clear();
+                      _changed('');
+                    }),
+            ),
+            if (_encryptedPhrase)
+              DeckTextField(
+                label: _mobile ? 'Парольная фраза' : 'Passphrase',
+                secret: true,
+                controller: _passphrase,
+                focusNode: _node(OperationField.passphrase),
+                error: _message(OperationField.passphrase),
+                enabled: !_pending,
+                onChanged: _changed,
+              ),
+            Text(
+              _mobile
+                  ? 'Парольная фраза нужна для проверки ключа. При подключении введите её снова.'
+                  : 'Passphrase используется только для проверки. При подключении она будет запрошена снова.',
+            ),
+          ],
         ],
-      ),
-      actions: [
-        DeckButton(
-          onPressed: _pending ? null : () => Navigator.pop(context),
-          child: const Text('Отмена'),
-        ),
-        DeckButton(
-          onPressed: _pending ? null : _save,
-          pending: _pending,
-          kind: DeckButtonKind.primary,
-          child: const Text('Сохранить'),
-        ),
+        if (_error != null &&
+            !(_mobile &&
+                (_target == OperationField.authentication &&
+                        (_replace || widget.profile == null) ||
+                    _target == OperationField.passphrase && _encryptedPhrase ||
+                    const {
+                      OperationField.host,
+                      OperationField.username,
+                      OperationField.displayName,
+                      OperationField.port,
+                    }.contains(_target))))
+          DeckNotice(
+            key: _notice,
+            title: 'Не удалось сохранить',
+            message: OperationPresentation.of(_error!).message,
+            nextStep: OperationPresentation.of(_error!).nextStep,
+            tone: DeckTone.error,
+          ),
       ],
-    ),
-  );
+    );
+    final actions = <Widget>[
+      DeckButton(
+        onPressed: _pending ? null : _cancel,
+        child: const Text('Отмена'),
+      ),
+      DeckButton(
+        onPressed: _pending ? null : _save,
+        pending: _pending,
+        kind: DeckButtonKind.primary,
+        child: const Text('Сохранить'),
+      ),
+    ];
+    return PopScope<ProfileSaveOutcome>(
+      canPop: !_mobile && !_pending,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && _mobile) _cancel();
+      },
+      child: _mobile
+          ? Dialog.fullscreen(
+              child: Scaffold(
+                appBar: AppBar(
+                  automaticallyImplyLeading: false,
+                  title: Text(title),
+                ),
+                body: SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            keyboardDismissBehavior:
+                                ScrollViewKeyboardDismissBehavior.onDrag,
+                            child: form,
+                          ),
+                        ),
+                        MobileEditorActions(
+                          onCancel: _cancel,
+                          onSave: _save,
+                          saveLabel: 'Сохранить',
+                          pending: _pending,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : DeckDialogLayout(title: title, child: form, actions: actions),
+    );
+  }
+
   @override
   void dispose() {
+    for (final node in _focus.values) {
+      node.dispose();
+    }
     _clearKey();
     for (final c in [_name, _host, _port, _user, _password, _passphrase]) {
       c.clear();

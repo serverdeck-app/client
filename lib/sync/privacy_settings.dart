@@ -20,7 +20,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
   late final _address = TextEditingController(text: 'https://serverdeck.ru');
   final _code = TextEditingController();
   SyncCancellation? _active;
-  bool _busy = false;
+  bool _busy = false, _showRemoval = false;
   String? _message;
   String? _proofOrigin;
   String? _retryAccount;
@@ -244,48 +244,62 @@ class _PrivacySettingsState extends State<PrivacySettings> {
               owner: widget.owner,
               origin: 'https://serverdeck.ru',
             ),
-            const Text('Удалить аккаунт ServerDeck'),
-            if (binding.enabled)
-              DeckKeyValue(label: 'Сервис', value: binding.serviceOrigin!)
-            else
-              DeckTextField(
-                label: 'Адрес сервиса',
-                controller: _address,
-                onChanged: (_) => setState(() {
-                  _resetProof();
-                  _message = null;
-                }),
-                enabled: !_busy,
-                keyboardType: TextInputType.url,
-              ),
-            if (widget.owner.lifecycle?.cloudDeletionConfirmed == true)
+            if (binding.enabled && binding.serviceOrigin == null)
               const DeckNotice(
-                message:
-                    'Облачный аккаунт удалён. Завершите локальную отвязку.',
+                message: 'Адрес сервиса недоступен. Удаление аккаунта заблокировано.',
+                tone: DeckTone.error,
+              )
+            else if (!_showRemoval &&
+                binding.errorCode != syncErasurePending &&
+                widget.owner.lifecycle?.cloudDeletionConfirmed != true)
+              DeckButton(
+                onPressed: () => setState(() => _showRemoval = true),
+                child: const Text('Перейти к удалению аккаунта'),
               )
             else ...[
-              if (binding.errorCode == syncErasurePending)
+              const Text('Удалить аккаунт ServerDeck'),
+              if (binding.enabled)
+                DeckKeyValue(label: 'Сервис', value: binding.serviceOrigin!)
+              else
+                DeckTextField(
+                  label: 'Адрес сервиса',
+                  controller: _address,
+                  onChanged: (_) => setState(() {
+                    _resetProof();
+                    _message = null;
+                  }),
+                  enabled: !_busy,
+                  keyboardType: TextInputType.url,
+                ),
+              if (widget.owner.lifecycle?.cloudDeletionConfirmed == true)
                 const DeckNotice(
-                  message: 'Результат удаления неизвестен. Повторите запрос с исходным кодом или отвяжите только это устройство.',
+                  message:
+                      'Облачный аккаунт удалён. Завершите локальную отвязку.',
+                )
+              else ...[
+                if (binding.errorCode == syncErasurePending)
+                  const DeckNotice(
+                    message: 'Результат удаления неизвестен. Повторите запрос с исходным кодом или отвяжите только это устройство.',
+                  ),
+                DeckButton(
+                  onPressed: _busy ? null : () => _run(false),
+                  child: const Text('Получить код удаления'),
                 ),
-              DeckButton(
-                onPressed: _busy ? null : () => _run(false),
-                child: const Text('Получить код удаления'),
-              ),
-              TextField(
-                controller: _code,
-                enabled: !_busy,
-                obscureText: true,
-                enableSuggestions: false,
-                autocorrect: false,
-                decoration: const InputDecoration(
-                  labelText: 'Одноразовый код удаления',
+                TextField(
+                  controller: _code,
+                  enabled: !_busy,
+                  obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Одноразовый код удаления',
+                  ),
                 ),
-              ),
-              DeckButton(
-                onPressed: _busy ? null : () => _run(true),
-                child: const Text('Удалить аккаунт ServerDeck'),
-              ),
+                DeckButton(
+                  onPressed: _busy ? null : () => _run(true),
+                  child: const Text('Удалить аккаунт ServerDeck'),
+                ),
+              ],
             ],
             if (binding.enabled && syncIsDisconnectMarker(binding.errorCode))
               DeckButton(

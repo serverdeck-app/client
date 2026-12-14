@@ -68,7 +68,14 @@ class _ServerDeckAppState extends State<ServerDeckApp> {
               activity: widget.runtime.updateActivity,
               child: child!,
             )
-          : child!,
+          : MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: _AndroidTextScaler(
+                  MediaQuery.textScalerOf(context),
+                ),
+              ),
+              child: child!,
+            ),
       home: RuntimeView(
         runtime: widget.runtime,
         features: widget.features?.call(),
@@ -76,4 +83,29 @@ class _ServerDeckAppState extends State<ServerDeckApp> {
       ),
     ),
   );
+}
+
+/// Raise 12–13 sp captions to body size before Android applies its own scale.
+final class _AndroidTextScaler extends TextScaler {
+  const _AndroidTextScaler(this.system);
+  final TextScaler system;
+
+  @override
+  double scale(double fontSize) => system.scale(
+    fontSize < 12
+        ? fontSize * 14 / 12
+        : fontSize < 14
+        ? 14
+        : fontSize,
+  );
+
+  @override
+  double get textScaleFactor => scale(14) / 14;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _AndroidTextScaler && other.system == system;
+
+  @override
+  int get hashCode => system.hashCode;
 }

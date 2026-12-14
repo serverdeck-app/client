@@ -50,6 +50,7 @@ final class WorkflowOperations extends Fake implements AppOperations {
     challenge: challenge,
   );
   ProfileView make({
+    int connectionRevision = 1,
     String name = 'Synthetic server',
     int revision = 1,
     String host = 'server.invalid',
@@ -60,7 +61,7 @@ final class WorkflowOperations extends Fake implements AppOperations {
   }) => ProfileView(
     profileId: profileId,
     revision: revision,
-    connectionRevision: 1,
+    connectionRevision: connectionRevision,
     displayName: name,
     host: host,
     port: port,
@@ -154,6 +155,9 @@ final class WorkflowOperations extends Fake implements AppOperations {
       port: patch.port ?? previous.port,
       user: patch.username ?? previous.username,
       revision: previous.revision + 1,
+      connectionRevision:
+          previous.connectionRevision +
+          (patch.host != null && patch.host != previous.host ? 1 : 0),
       allowClassicalSsh: patch.allowClassicalSsh ?? previous.allowClassicalSsh,
     );
     return ok(MutationValue(entityId: id, revision: profile!.revision));
@@ -491,6 +495,97 @@ Future<void> finish(WidgetTester tester) async {
 }
 
 void main() {
+  for (final external in [true, false]) {
+    testWidgets(
+      'Android profile connection revision changes external=$external',
+      (tester) async {
+        final ops = WorkflowOperations();
+        ops.profile = ops.make();
+        final c = await mount(
+          tester,
+          ops,
+          capabilities: PlatformCapabilities.android,
+        );
+        await tester.tap(find.text('Synthetic server'));
+        await tester.pumpAndSettle();
+        await chooseProfileAction(tester, 'Изменить профиль');
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find
+              .descendant(
+                of: find.byType(ProfileForm),
+                matching: find.byType(TextField),
+              )
+              .at(1),
+          'edited.invalid',
+        );
+        if (external) {
+          await tester.tap(find.text('Отмена'));
+          await tester.pumpAndSettle();
+          expect(find.text('Продолжить ввод'), findsOneWidget);
+          ops.profile = ops.make(
+            host: 'remote.invalid',
+            revision: 2,
+            connectionRevision: 2,
+          );
+          await c.refresh();
+        } else {
+          ops.detailReply = Completer<void>();
+          await tester.tap(find.text('Сохранить'));
+          await tester.pumpAndSettle();
+          expect(c.items.single.connectionRevision, 2);
+          expect(ops.connects, 0);
+          expect(find.byType(ProfileForm), findsOneWidget);
+          ops.detailReply!.complete();
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('Продолжить ввод'), findsNothing);
+        expect(find.byType(ProfileForm), findsNothing);
+        expect(ops.connects, external ? 0 : 1);
+        expect(
+          c.details!.profile.host,
+          external ? 'remote.invalid' : 'edited.invalid',
+        );
+        await finish(tester);
+      },
+    );
+  }
+
+  testWidgets('Android profile Back and cancel protect only changed fields', (
+    tester,
+  ) async {
+    final ops = WorkflowOperations();
+    await mount(tester, ops, capabilities: PlatformCapabilities.android);
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Добавить сервер');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileForm), findsNothing);
+    await tap('Добавить сервер');
+    final fields = find.descendant(
+      of: find.byType(ProfileForm),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(fields.at(0), 'Draft');
+    await tester.enterText(fields.at(2), '0');
+    await tap('Сохранить');
+    expect(find.textContaining('Некорректное значение'), findsOneWidget);
+    await tap('Отмена');
+    expect(find.text('Выйти без сохранения'), findsOneWidget);
+    await tap('Продолжить ввод');
+    expect(find.text('Draft'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tap('Выйти без сохранения');
+    expect(find.byType(ProfileForm), findsNothing);
+    expect(ops.connects, 0);
+    await finish(tester);
+  });
+
   for (final capabilities in PlatformCapabilities.values) {
     testWidgets(
       'SSH actions are available from the default workspace on ${capabilities.name}',
@@ -509,7 +604,12 @@ void main() {
         );
         Finder inHeader(String label) =>
             find.descendant(of: header, matching: find.text(label));
-        expect(inHeader('Synthetic server'), findsOneWidget);
+        expect(
+          capabilities == PlatformCapabilities.android
+              ? find.text('Synthetic server')
+              : inHeader('Synthetic server'),
+          findsOneWidget,
+        );
         expect(inHeader('Не подключён'), findsOneWidget);
         await tester.tap(inHeader('Подключиться'));
         await tester.pumpAndSettle();

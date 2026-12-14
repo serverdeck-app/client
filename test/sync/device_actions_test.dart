@@ -21,12 +21,18 @@ Future<LifecycleHarness> harness(WidgetTester t) async =>
       await h.setup();
       return h;
     }))!;
-Future<void> show(WidgetTester t, LifecycleHarness h) async {
+Future<void> show(
+  WidgetTester t,
+  LifecycleHarness h, {
+  bool mobile = false,
+}) async {
   await t.pumpWidget(
     MaterialApp(
       theme: BrandTheme.dark,
       home: Scaffold(
-        body: SingleChildScrollView(child: SyncDeviceView(owner: h.owner)),
+        body: SingleChildScrollView(
+          child: SyncDeviceView(owner: h.owner, mobile: mobile),
+        ),
       ),
     ),
   );
@@ -60,6 +66,32 @@ bool enabled(WidgetTester t, String id) =>
     t.widget<DeckButton>(key(id)).onPressed != null;
 
 void main() {
+  testWidgets('Android discloses only the selected device ID locally', (
+    t,
+  ) async {
+    final h = await harness(t);
+    for (final n in [9001, 9002]) {
+      h.devices.add({
+        'id': featureId(n),
+        'name': 'Phone $n',
+        'platform': 'android',
+        'last_seen_at': 1794500000,
+      });
+    }
+    await show(t, h, mobile: true);
+    await tap(t, 'sync-devices-refresh');
+    final count = h.http.requests.length;
+    final id = find.text('ID устройства').first;
+    expect(find.text(featureId(9001)), findsNothing);
+    await t.ensureVisible(id);
+    await t.tap(id);
+    await t.pumpAndSettle();
+    expect(find.text(featureId(9001)), findsOneWidget);
+    expect(find.text(featureId(9002)), findsNothing);
+    expect(h.http.requests.length, count);
+    await finish(t, h);
+  });
+
   testWidgets(
     'device list is explicit, own marker and web revoke expose no secrets',
     (t) async {

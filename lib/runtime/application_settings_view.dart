@@ -12,6 +12,7 @@ import '../sync/sync_runtime.dart';
 import '../sync/account_view.dart';
 import '../sync/privacy_settings.dart';
 import '../sync/sync_owner.dart';
+import '../sync/device_view.dart';
 import 'update_activity.dart';
 
 /// Content inside the runtime-owned settings route and its nested Navigator.
@@ -21,6 +22,7 @@ class ApplicationSettingsView extends StatefulWidget {
     this.updates,
     this.sync,
     this.platform = 'windows',
+    this.release,
     this.mcp,
     this.onUpdateRestart,
     this.automaticUpdateWait,
@@ -29,6 +31,7 @@ class ApplicationSettingsView extends StatefulWidget {
   }) : assert((terminalSettings == null) == (newTerminalProfileId == null));
   final UpdateOwner? updates;
   final SyncRuntime? sync;
+  final ValueListenable<String?>? release;
   final String platform;
   final Future<bool> Function(String version, String preparedId)?
   onUpdateRestart;
@@ -45,6 +48,14 @@ class _ApplicationSettingsViewState extends State<ApplicationSettingsView> {
   int _selected = 0;
   @override
   Widget build(BuildContext context) {
+    if (widget.platform == 'android' && widget.sync != null) {
+      return _SyncSettings(
+        key: ObjectKey(widget.sync),
+        runtime: widget.sync!,
+        platform: widget.platform,
+        release: widget.release,
+      );
+    }
     final sections = <(String, IconData, Widget)>[
       if (widget.updates != null)
         (
@@ -74,15 +85,6 @@ class _ApplicationSettingsViewState extends State<ApplicationSettingsView> {
           'Аккаунт и синхронизация',
           Icons.sync,
           _SyncSettings(runtime: widget.sync!, platform: widget.platform),
-        ),
-      if (widget.platform == 'android' && widget.sync != null)
-        (
-          'Конфиденциальность',
-          Icons.privacy_tip_outlined,
-          PrivacySettings(
-            key: ObjectKey(widget.sync!.owner),
-            owner: widget.sync!.owner,
-          ),
         ),
     ];
     if (sections.isEmpty)
@@ -134,7 +136,13 @@ class _ApplicationSettingsViewState extends State<ApplicationSettingsView> {
 
 /// Keep account ownership mounted while the browser pauses and sync recalibrates.
 final class _SyncSettings extends StatefulWidget {
-  const _SyncSettings({required this.runtime, required this.platform});
+  const _SyncSettings({
+    super.key,
+    required this.runtime,
+    required this.platform,
+    this.release,
+  });
+  final ValueListenable<String?>? release;
   final SyncRuntime runtime;
   final String platform;
   @override
@@ -143,6 +151,80 @@ final class _SyncSettings extends StatefulWidget {
 
 final class _SyncSettingsState extends State<_SyncSettings> {
   bool _admitted = false;
+
+  Widget _link(String title, IconData icon, WidgetBuilder page) => DeckListItem(
+    title: title,
+    compact: true,
+    leading: Icon(icon),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () {
+      FocusScope.of(context).unfocus();
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: page));
+    },
+  );
+
+  Widget _mobileSettings(Widget account, Widget? notice) {
+    final owner = widget.runtime.owner;
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ?notice,
+          if (_admitted) account,
+          if (_admitted && owner.lifecycle != null)
+            _link(
+              'Устройства',
+              Icons.devices_outlined,
+              (_) => SingleChildScrollView(
+                child: SyncDeviceView(owner: owner, mobile: true),
+              ),
+            ),
+          _link(
+            'Безопасность',
+            Icons.lock_outline,
+            (_) => SingleChildScrollView(
+              child: DeckFormSection(
+                title: 'Безопасность',
+                children: [
+                  const Text(
+                    'Пароли, приватные ключи и карточки ПО синхронизируются в зашифрованном виде.',
+                  ),
+                  const Text(
+                    'Проверяйте ключ SSH на каждом устройстве отдельно.',
+                  ),
+                  StreamBuilder<SyncAuthView>(
+                    stream: owner.changes,
+                    builder: (context, _) =>
+                        owner.view.phase == SyncAuthPhase.signedIn
+                        ? SyncRecoveryView(
+                            owner: owner.vault,
+                            platform: 'android',
+                          )
+                        : const DeckStatus(
+                            label: 'Для доступа к хранилищу войдите в аккаунт',
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          _link(
+            'Конфиденциальность',
+            Icons.privacy_tip_outlined,
+            (_) => PrivacySettings(key: ObjectKey(owner), owner: owner),
+          ),
+          if (widget.release != null)
+            ValueListenableBuilder<String?>(
+              valueListenable: widget.release!,
+              builder: (_, release, _) => release == null
+                  ? const SizedBox.shrink()
+                  : DeckKeyValue(label: 'Версия ServerDeck', value: release),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   void didUpdateWidget(_SyncSettings old) {
     super.didUpdateWidget(old);
@@ -170,6 +252,19 @@ final class _SyncSettingsState extends State<_SyncSettings> {
           ),
         ],
       );
+      final mobile = widget.platform == 'android';
+      final account = SyncAccountView(
+        key: ValueKey(runtime.owner),
+        owner: runtime.owner,
+        platform: widget.platform,
+        defaultDeviceName: mobile ? 'Android' : 'Windows',
+        separateDevices: mobile,
+      );
+      if (mobile)
+        return _mobileSettings(
+          account,
+          !_admitted || runtime.foregroundError != null ? notice : null,
+        );
       if (!_admitted) return notice;
       return Column(
         children: [
@@ -177,18 +272,7 @@ final class _SyncSettingsState extends State<_SyncSettings> {
             notice
           else
             const SizedBox.shrink(),
-          Expanded(
-            child: SingleChildScrollView(
-              child: SyncAccountView(
-                key: ValueKey(runtime.owner),
-                owner: runtime.owner,
-                platform: widget.platform,
-                defaultDeviceName: widget.platform == 'android'
-                    ? 'Android'
-                    : 'Windows',
-              ),
-            ),
-          ),
+          Expanded(child: SingleChildScrollView(child: account)),
         ],
       );
     },

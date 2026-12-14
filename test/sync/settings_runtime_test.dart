@@ -94,6 +94,33 @@ Future<void> finish(WidgetTester t, _Harness h) async {
 }
 
 void main() {
+  testWidgets('Android subpages return to account without requesting login', (
+    t,
+  ) async {
+    final h = (await t.runAsync(() async {
+      final value = _Harness();
+      await value.runtime.initialize();
+      return value;
+    }))!;
+    await show(t, h);
+    for (final entry in {
+      'Устройства': 'Устройства и управление аккаунтом',
+      'Безопасность': 'Для доступа к хранилищу войдите в аккаунт',
+      'Конфиденциальность': 'Перейти к удалению аккаунта',
+    }.entries) {
+      final target = find.text(entry.key);
+      await t.ensureVisible(target);
+      await t.tap(target);
+      await t.pumpAndSettle();
+      expect(find.text(entry.value), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('sync-login')), findsOneWidget);
+    }
+    expect(h.http.requests, isEmpty);
+    await finish(t, h);
+  });
+
   testWidgets(
     'mobile account settings survive browser pause and clock failure without cancelling own flow',
     (t) async {
@@ -130,6 +157,24 @@ void main() {
       });
       await t.pumpAndSettle();
       expect(h.runtime.owner.view.phase, SyncAuthPhase.signedIn);
+      expect(find.text('Шифрование и восстановление'), findsOneWidget);
+      expect(find.text('Устройства и управление аккаунтом'), findsNothing);
+      expect(find.text('Устройства'), findsOneWidget);
+      final ids = find.text('Идентификаторы');
+      final account = find.text(h.runtime.owner.view.accountId!);
+      final device = find.text(h.runtime.owner.view.deviceId!);
+      expect(account, findsNothing);
+      expect(device, findsNothing);
+      await t.ensureVisible(ids);
+      await t.tap(ids);
+      await t.pumpAndSettle();
+      expect(account, findsOneWidget);
+      expect(device, findsOneWidget);
+      await t.ensureVisible(ids);
+      await t.tap(ids);
+      await t.pumpAndSettle();
+      expect(account, findsNothing);
+      expect(device, findsNothing);
       expect(
         h.http.requests.where((r) => r.uri.path == '/v1/device-token').length,
         1,

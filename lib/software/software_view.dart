@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../domain/actor.dart';
 import '../domain/models.dart';
+import '../runtime/mobile_editor_actions.dart';
 import '../domain/error_presentation.dart';
 import '../ui/deck_components.dart';
 import '../journals/journal_models.dart';
@@ -31,7 +32,12 @@ class SoftwareView extends StatefulWidget {
   });
 
   /// The server owner supplies navigation and the root SSH header.
-  final Widget Function(Widget body, Object page, VoidCallback? back)?
+  final Widget Function(
+    Widget body,
+    Object page,
+    VoidCallback? back,
+    Widget? footer,
+  )?
   mobilePage;
   final SoftwareOwner owner;
   final UiActor actor;
@@ -60,6 +66,32 @@ class _SoftwareViewState extends State<SoftwareView> {
       key: TextEditingController(),
   };
   bool get _mobile => widget.mobilePage != null;
+  Map<String, String> _initial = {};
+  final _focus = <String, FocusNode>{};
+  String? _invalidField, _fieldError;
+  bool get _dirty => _form
+      ? _fields.entries.any((e) => e.value.text != _initial[e.key])
+      : _note
+      ? _action != 'other' || _outcome != 'unknown' || _summary.text.isNotEmpty
+      : _analysis && _request.text.isNotEmpty;
+  void _invalid(String key, String message) {
+    setState(() {
+      _invalidField = key;
+      _fieldError = message;
+      _actionError = null;
+    });
+    _focus[key]?.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _invalidField != key) return;
+      final target = _focus[key]?.context;
+      if (target != null) Scrollable.ensureVisible(target, alignment: .4);
+    });
+  }
+
+  void _edited(String key) {
+    if (_invalidField == key) setState(() => _invalidField = null);
+  }
+
   SoftwarePage? _cards, _history;
   OperationFailure? _loadError, _actionError;
   final _cardCursors = <String?>[null], _historyCursors = <String?>[null];
@@ -142,6 +174,7 @@ class _SoftwareViewState extends State<SoftwareView> {
       _syncDraft();
       _pending = false;
       _editing = null;
+      _initial = {};
       _historySoftwareId = null;
       _historyName = null;
       _cardMutationId = null;
@@ -166,6 +199,9 @@ class _SoftwareViewState extends State<SoftwareView> {
     _epoch++;
     _closePrompt();
     widget.owner.removeListener(_changed);
+    for (final node in _focus.values) {
+      node.dispose();
+    }
     _search.dispose();
     _request.dispose();
     _summary.dispose();
@@ -240,16 +276,16 @@ class _SoftwareViewState extends State<SoftwareView> {
       _fields['dataPaths']!.text = input?.dataPaths.join('\n') ?? '';
       _fields['configPaths']!.text = input?.configPaths.join('\n') ?? '';
       _fields['updateInstructions']!.text = input?.updateInstructions ?? '';
+      _initial = _fields.map((k, c) => MapEntry(k, c.text));
+      _invalidField = null;
     });
   }
 
   SoftwareCardInput _input() {
     String? optional(String field) =>
         _fields[field]!.text.trim().isEmpty ? null : _fields[field]!.text;
-    List<String> paths(String field) => _fields[field]!.text
-        .split(RegExp(r'\r?\n'))
-        .where((p) => p.isNotEmpty)
-        .toList();
+    List<String> paths(String field) =>
+        SoftwareCardInput.parsePaths(_fields[field]!.text);
     return SoftwareCardInput(
       name: _fields['name']!.text,
       version: optional('version'),
@@ -316,6 +352,18 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   Future<void> _save() async {
+    if (_mobile) {
+      for (final entry in _fields.entries) {
+        final message = SoftwareCardInput.fieldError(
+          entry.key,
+          entry.value.text,
+        );
+        if (message != null) {
+          _invalid(entry.key, message);
+          return;
+        }
+      }
+    }
     final epoch = _epoch;
     try {
       final input = _input();
@@ -394,7 +442,7 @@ class _SoftwareViewState extends State<SoftwareView> {
 
   Future<void> _back() async {
     if (_pending || _prompt != null) return;
-    if (_form || _note || (_analysis && _request.text.isNotEmpty)) {
+    if (_dirty) {
       final epoch = _epoch;
       final navigator = Navigator.of(context);
       final discard = await _confirm(
@@ -426,6 +474,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         _clearNote();
       } else if (_form) {
         _form = false;
+        _invalidField = null;
       } else if (_analysis) {
         _analysis = false;
         _request.clear();
@@ -504,6 +553,7 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   void _clearNote() {
+    _invalidField = null;
     _note = false;
     _action = 'other';
     _outcome = 'unknown';
@@ -539,11 +589,15 @@ class _SoftwareViewState extends State<SoftwareView> {
         }
       });
     } on OperationFailure catch (error) {
-      if (_current(epoch))
-        setState(() {
-          _pending = false;
-          _actionError = error;
-        });
+      if (!_current(epoch)) return;
+      if (_mobile && error.code == FailureCode.invalidArgument && !_pending) {
+        _invalid('summary', 'Введите сообщение до 2048 байт');
+        return;
+      }
+      setState(() {
+        _pending = false;
+        _actionError = error;
+      });
     }
   }
 
@@ -618,64 +672,86 @@ class _SoftwareViewState extends State<SoftwareView> {
     _selectedSoftwareId = _selectedSoftwareId == id ? null : id;
   });
 
-  Widget _softwareTable(List<SoftwareCardView> cards) =>
-      DeckCollection<SoftwareCardView>(
-        key: PageStorageKey((
-          'software',
-          widget.profile.profileId,
-          widget.profile.connectionRevision,
-          _cardPage,
-        )),
-        layout: _mobile
-            ? DeckCollectionLayout.embeddedList
-            : DeckCollectionLayout.adaptive,
-        rows: cards,
-        idOf: (card) => card.softwareId,
-        selectedIds: {if (_selectedSoftwareId != null) _selectedSoftwareId!},
-        columns: [
-          DeckColumn(
-            id: 'name',
-            minimumWidth: 180,
-            label: 'Название',
-            value: (card) => card.card.name,
-            builder: (context, card) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(card.card.name),
-                if (!card.currentTarget)
-                  const DeckStatus(label: 'Другой хост профиля'),
-              ],
+  Widget _softwareTable(List<SoftwareCardView> cards) => _mobile
+      ? Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final row in cards)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: DeckListItem(
+                  key: ValueKey('deck-row-${row.softwareId}'),
+                  compact: true,
+                  title: [
+                    row.card.name,
+                    if (row.card.version?.isNotEmpty == true) row.card.version!,
+                  ].join(' · '),
+                  description: row.card.service,
+                  statusLabel: row.currentTarget ? null : 'Другой хост профиля',
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    semanticLabel: 'Подробности',
+                  ),
+                  onTap: () => _selectSoftware(row.softwareId),
+                ),
+              ),
+          ],
+        )
+      : DeckCollection<SoftwareCardView>(
+          key: PageStorageKey((
+            'software',
+            widget.profile.profileId,
+            widget.profile.connectionRevision,
+            _cardPage,
+          )),
+          layout: DeckCollectionLayout.adaptive,
+          rows: cards,
+          idOf: (card) => card.softwareId,
+          selectedIds: {if (_selectedSoftwareId != null) _selectedSoftwareId!},
+          columns: [
+            DeckColumn(
+              id: 'name',
+              minimumWidth: 180,
+              label: 'Название',
+              value: (card) => card.card.name,
+              builder: (context, card) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(card.card.name),
+                  if (!card.currentTarget)
+                    const DeckStatus(label: 'Другой хост профиля'),
+                ],
+              ),
             ),
-          ),
-          DeckColumn(
-            id: 'version',
-            label: 'Версия',
-            value: (card) => card.card.version ?? 'Не указана',
-          ),
-          DeckColumn(
-            id: 'service',
-            minimumWidth: 160,
-            label: 'Служба',
-            value: (card) => card.card.service ?? 'Не указана',
-          ),
-        ],
-        actions: (card) => [
-          DeckButton(
-            kind: DeckButtonKind.text,
-            onPressed: () => _selectSoftware(card.softwareId),
-            child: const Text('Подробности'),
-          ),
-          DeckButton(
-            key: ValueKey('software-logs-${card.softwareId}'),
-            kind: DeckButtonKind.text,
-            onPressed: _logsReason(card) == null
-                ? () => widget.onLogs!(card.card.service!)
-                : null,
-            disabledReason: _logsReason(card),
-            child: const Text('Логи'),
-          ),
-        ],
-      );
+            DeckColumn(
+              id: 'version',
+              label: 'Версия',
+              value: (card) => card.card.version ?? 'Не указана',
+            ),
+            DeckColumn(
+              id: 'service',
+              minimumWidth: 160,
+              label: 'Служба',
+              value: (card) => card.card.service ?? 'Не указана',
+            ),
+          ],
+          actions: (card) => [
+            DeckButton(
+              kind: DeckButtonKind.text,
+              onPressed: () => _selectSoftware(card.softwareId),
+              child: const Text('Подробности'),
+            ),
+            DeckButton(
+              key: ValueKey('software-logs-${card.softwareId}'),
+              kind: DeckButtonKind.text,
+              onPressed: _logsReason(card) == null
+                  ? () => widget.onLogs!(card.card.service!)
+                  : null,
+              disabledReason: _logsReason(card),
+              child: const Text('Логи'),
+            ),
+          ],
+        );
 
   String? _logsReason(SoftwareCardView card) {
     if (!card.currentTarget) return 'Карточка относится к другому хосту';
@@ -751,10 +827,28 @@ class _SoftwareViewState extends State<SoftwareView> {
                   : null,
               child: const Text('Изменить карточку'),
             ),
-            DeckButton(
-              onPressed: _pending ? null : () => _delete(card),
-              child: const Text('Удалить карточку'),
-            ),
+            if (_mobile)
+              PopupMenuButton<String>(
+                tooltip: 'Действия карточки',
+                enabled: !_pending,
+                onSelected: (_) {
+                  if (mounted &&
+                      !_pending &&
+                      _selectedSoftwareId == card.softwareId)
+                    _delete(card);
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Text('Удалить карточку'),
+                  ),
+                ],
+              )
+            else
+              DeckButton(
+                onPressed: _pending ? null : () => _delete(card),
+                child: const Text('Удалить карточку'),
+              ),
             DeckButton(
               onPressed: _pending || _note ? null : () => _historyFor(card),
               disabledReason: _note ? 'Завершите сообщение в истории' : null,
@@ -773,14 +867,15 @@ class _SoftwareViewState extends State<SoftwareView> {
                   : null,
               child: const Text('Скопировать задание проверки обновления'),
             ),
-            DeckButton(
-              key: ValueKey('software-console-${card.softwareId}'),
-              onPressed: card.currentTarget ? widget.onConsole : null,
-              disabledReason: card.currentTarget
-                  ? null
-                  : 'Карточка относится к другому хосту',
-              child: const Text('Открыть консоль'),
-            ),
+            if (!_mobile)
+              DeckButton(
+                key: ValueKey('software-console-${card.softwareId}'),
+                onPressed: card.currentTarget ? widget.onConsole : null,
+                disabledReason: card.currentTarget
+                    ? null
+                    : 'Карточка относится к другому хосту',
+                child: const Text('Открыть консоль'),
+              ),
           ],
         ),
         DeckButton(
@@ -792,6 +887,20 @@ class _SoftwareViewState extends State<SoftwareView> {
       ],
     ),
   );
+  String _localTime(int millis) {
+    try {
+      final time = DateTime.fromMillisecondsSinceEpoch(millis);
+      final locale = MaterialLocalizations.of(context);
+      return '${locale.formatCompactDate(time)} · ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(time), alwaysUse24HourFormat: true)}';
+    } on ArgumentError {
+      return _time(millis);
+    }
+  }
+
+  String _summaryText(SoftwareEventView event) =>
+      _mobile && event.kind != 'note' && event.summary == event.kind
+      ? _term(event.kind)
+      : event.summary;
   String _eventPreview(String summary) {
     final normalized = summary.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (normalized.isEmpty) return 'Без текста';
@@ -843,9 +952,14 @@ class _SoftwareViewState extends State<SoftwareView> {
       DeckListItem(
         compact: true,
         title: _eventTitle(event),
-        description: _eventPreview(event.summary),
-        statusLabel:
-            '${_eventSource(event)} · ${_time(event.createdAt)}${event.outcome == null ? '' : ' · Сообщённый исход: ${_term(event.outcome!)}'}',
+        description: _eventPreview(_summaryText(event)),
+        statusLabel: _mobile
+            ? [
+                if (event.action != null) _term(event.action!),
+                if (event.outcome != null) _term(event.outcome!),
+                _localTime(event.createdAt),
+              ].join(' · ')
+            : '${_eventSource(event)} · ${_time(event.createdAt)}${event.outcome == null ? '' : ' · Сообщённый исход: ${_term(event.outcome!)}'}',
         selected: _expandedEvents.contains(event.eventId),
         onTap: () => _toggleEvent(event.eventId),
         trailing: MergeSemantics(
@@ -897,7 +1011,7 @@ class _SoftwareViewState extends State<SoftwareView> {
             ),
             DeckKeyValue(
               label: 'Сообщение',
-              value: event.summary,
+              value: _summaryText(event),
               selectable: true,
             ),
           ],
@@ -905,6 +1019,27 @@ class _SoftwareViewState extends State<SoftwareView> {
     ],
   );
 
+  Widget _formActions() => DeckActions(
+    children: [
+      DeckButton(
+        onPressed: _pending || _editConflict ? null : _save,
+        child: const Text('Сохранить карточку'),
+      ),
+      if (_editConflict)
+        DeckButton(
+          onPressed: _pending ? null : _reread,
+          child: const Text('Перечитать карточку'),
+        ),
+      DeckButton(
+        onPressed: _pending
+            ? null
+            : _mobile
+            ? _back
+            : () => _setDraftState(() => _form = false),
+        child: const Text('Отмена'),
+      ),
+    ],
+  );
   Widget _formWidget() => DeckFormSection(
     title: _editing == null ? 'Новая карточка ПО' : 'Изменение карточки ПО',
     description:
@@ -922,12 +1057,15 @@ class _SoftwareViewState extends State<SoftwareView> {
             'updateInstructions': 'Инструкция проверки обновлений для ИИ',
           }[entry.key]!,
           controller: entry.value,
+          error: _invalidField == entry.key ? _fieldError : null,
+          focusNode: _mobile ? (_focus[entry.key] ??= FocusNode()) : null,
           enabled: !_pending,
           maxLines:
               entry.key.endsWith('Paths') || entry.key == 'updateInstructions'
               ? 3
               : 1,
           onChanged: (_) {
+            _edited(entry.key);
             _editorGeneration++;
             _cardMutationId = null;
           },
@@ -937,24 +1075,29 @@ class _SoftwareViewState extends State<SoftwareView> {
           title: 'Карточка изменилась',
           message: 'Ввод сохранён. Перечитайте актуальную карточку перед новым сохранением.',
         ),
-      DeckActions(
-        children: [
-          DeckButton(
-            onPressed: _pending || _editConflict ? null : _save,
-            child: const Text('Сохранить карточку'),
-          ),
-          if (_editConflict)
-            DeckButton(
-              onPressed: _pending ? null : _reread,
-              child: const Text('Перечитать карточку'),
-            ),
-          DeckButton(
-            onPressed: _pending
-                ? null
-                : () => _setDraftState(() => _form = false),
-            child: const Text('Отмена'),
-          ),
-        ],
+      if (_mobile && _editConflict)
+        DeckButton(
+          onPressed: _pending ? null : _reread,
+          child: const Text('Перечитать карточку'),
+        ),
+      if (!_mobile) _formActions(),
+    ],
+  );
+  Widget _noteActions() => DeckActions(
+    children: [
+      DeckButton(
+        onPressed: _pending ? null : _addNote,
+        child: const Text('Добавить сообщение'),
+      ),
+      DeckButton(
+        onPressed: _pending
+            ? null
+            : _mobile
+            ? _back
+            : () => _setDraftState(() {
+                _clearNote();
+              }),
+        child: const Text('Отменить сообщение'),
       ),
     ],
   );
@@ -1004,26 +1147,16 @@ class _SoftwareViewState extends State<SoftwareView> {
         key: const ValueKey('software-note-summary'),
         label: 'Краткое сообщение',
         controller: _summary,
+        error: _invalidField == 'summary' ? _fieldError : null,
+        focusNode: _mobile ? (_focus['summary'] ??= FocusNode()) : null,
         maxLines: 3,
         enabled: !_pending,
-        onChanged: (_) => _noteMutationId = null,
+        onChanged: (_) {
+          _edited('summary');
+          _noteMutationId = null;
+        },
       ),
-      DeckActions(
-        children: [
-          DeckButton(
-            onPressed: _pending ? null : _addNote,
-            child: const Text('Добавить сообщение'),
-          ),
-          DeckButton(
-            onPressed: _pending
-                ? null
-                : () => _setDraftState(() {
-                    _clearNote();
-                  }),
-            child: const Text('Отменить сообщение'),
-          ),
-        ],
-      ),
+      if (!_mobile) _noteActions(),
     ],
   );
   @override
@@ -1339,10 +1472,20 @@ class _SoftwareViewState extends State<SoftwareView> {
       return ('catalog', _cardPage);
     }
 
-    return widget.mobilePage!(content, (
-      widget.profile.connectionRevision,
-      page(),
-    ), nested ? _back : null);
+    return widget.mobilePage!(
+      content,
+      (widget.profile.connectionRevision, page()),
+      nested ? _back : null,
+      _form || _note
+          ? MobileEditorActions(
+              pending: _pending,
+              onCancel: _back,
+              onSave: _form ? (_editConflict ? null : _save) : _addNote,
+              saveLabel: _form ? 'Сохранить карточку' : 'Добавить сообщение',
+              cancelLabel: _form ? 'Отмена' : 'Отменить сообщение',
+            )
+          : null,
+    );
   }
 }
 

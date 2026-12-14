@@ -262,8 +262,10 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
               ? DeckTone.success
               : DeckTone.neutral,
         ),
-        const Text(
-          'Разблокировка не заменяет согласие на синхронизацию. Код восстановления не передаётся сервису.',
+        Text(
+          widget.platform == 'android'
+              ? 'Код остаётся на устройстве. Синхронизацию нужно подтвердить отдельно.'
+              : 'Разблокировка не заменяет согласие на синхронизацию. Код восстановления не передаётся сервису.',
         ),
         if (_qrError)
           const DeckNotice(
@@ -475,9 +477,11 @@ class SyncAccountView extends StatefulWidget {
     required this.owner,
     required this.platform,
     required this.defaultDeviceName,
+    this.separateDevices = false,
   });
   final SyncOwner owner;
   final String platform, defaultDeviceName;
+  final bool separateDevices;
   @override
   State<SyncAccountView> createState() => _SyncAccountViewState();
 }
@@ -681,10 +685,38 @@ class _SyncAccountViewState extends State<SyncAccountView> {
               : DeckTone.neutral,
         ),
         if (_error != null) DeckNotice(message: _error!, tone: DeckTone.error),
-        if (view.accountId != null)
-          DeckKeyValue(label: 'Аккаунт', value: view.accountId!),
-        if (view.deviceId != null)
-          DeckKeyValue(label: 'Это устройство', value: view.deviceId!),
+        if (widget.separateDevices && view.phase == SyncAuthPhase.signedIn)
+          SyncRecoveryView(
+            owner: widget.owner.vault,
+            platform: widget.platform,
+          ),
+        if (widget.platform == 'android' &&
+            (view.accountId != null || view.deviceId != null))
+          ExpansionTile(
+            key: ValueKey((widget.owner, view.accountId, view.deviceId)),
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Идентификаторы'),
+            children: [
+              if (view.accountId != null)
+                DeckKeyValue(
+                  label: 'Аккаунт',
+                  value: view.accountId!,
+                  selectable: true,
+                ),
+              if (view.deviceId != null)
+                DeckKeyValue(
+                  label: 'Это устройство',
+                  value: view.deviceId!,
+                  selectable: true,
+                ),
+            ],
+          )
+        else ...[
+          if (view.accountId != null)
+            DeckKeyValue(label: 'Аккаунт', value: view.accountId!),
+          if (view.deviceId != null)
+            DeckKeyValue(label: 'Это устройство', value: view.deviceId!),
+        ],
         if (canLogin || inProgress) ...[
           DeckTextField(
             key: const ValueKey('sync-device-name'),
@@ -697,8 +729,10 @@ class _SyncAccountViewState extends State<SyncAccountView> {
             onChanged: (_) => setState(() => _error = null),
           ),
           DeckKeyValue(label: 'Сервис для входа', value: origin.value),
-          const Text(
-            'Будут синхронизироваться SSH-профили, пароли, приватные ключи и карточки ПО в зашифрованном виде. Код восстановления, passphrase и доверие к SSH-ключам не передаются.',
+          Text(
+            widget.platform == 'android'
+                ? 'Профили SSH, пароли, приватные ключи и карточки ПО шифруются. Код восстановления, парольная фраза и доверие к ключам остаются на устройстве.'
+                : 'Будут синхронизироваться SSH-профили, пароли, приватные ключи и карточки ПО в зашифрованном виде. Код восстановления, passphrase и доверие к SSH-ключам не передаются.',
           ),
           if (widget.platform == 'android')
             PrivacyPolicyLink(
@@ -713,8 +747,10 @@ class _SyncAccountViewState extends State<SyncAccountView> {
               selectable: true,
             ),
           if (view.userCode != null)
-            const Text(
-              'Сверьте код, имя и платформу устройства в браузере. Вход сам по себе не разрешает заменять ваши данные.',
+            Text(
+              widget.platform == 'android'
+                  ? 'Сверьте код, имя и платформу в браузере. Вход не заменит данные.'
+                  : 'Сверьте код, имя и платформу устройства в браузере. Вход сам по себе не разрешает заменять ваши данные.',
             ),
           DeckActions(
             children: [
@@ -740,12 +776,14 @@ class _SyncAccountViewState extends State<SyncAccountView> {
             ],
           ),
         ],
-        if (widget.owner.lifecycle != null) SyncDeviceView(owner: widget.owner),
+        if (!widget.separateDevices && widget.owner.lifecycle != null)
+          SyncDeviceView(owner: widget.owner),
         if (view.phase == SyncAuthPhase.signedIn) ...[
-          SyncRecoveryView(
-            owner: widget.owner.vault,
-            platform: widget.platform,
-          ),
+          if (!widget.separateDevices)
+            SyncRecoveryView(
+              owner: widget.owner.vault,
+              platform: widget.platform,
+            ),
           if (widget.owner.cycle != null)
             SyncStatusView(owner: widget.owner.cycle!),
         ],

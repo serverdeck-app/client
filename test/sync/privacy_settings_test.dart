@@ -49,6 +49,8 @@ void main() {
       }
 
       await tap('Settings');
+      expect(find.text('Получить код удаления'), findsNothing);
+      await tap('Перейти к удалению аккаунта');
       await tap('Получить код удаления');
       await tap('Открыть сервис');
       final account = wire.id(1);
@@ -112,6 +114,8 @@ void main() {
         home: Scaffold(body: PrivacySettings(owner: h.owner)),
       ),
     );
+    await tester.tap(find.text('Перейти к удалению аккаунта'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Получить код удаления'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Открыть сервис'));
@@ -164,6 +168,7 @@ void main() {
         );
       }
 
+      await tap('Перейти к удалению аккаунта');
       final a = wire.id(1);
       await confirmIdentity(a);
       h.handler = (_) async =>
