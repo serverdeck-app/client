@@ -23,6 +23,7 @@ passing units/builds do not establish full real-device integration.
 
 New releases and update metadata live at
 [serverdeck-app/client](https://github.com/serverdeck-app/client/releases).
+Starting with 0.3.28, Windows checks release metadata via https://serverdeck.ru/v1/updates/latest and verifies the signed catalog and installer downloaded directly from GitHub. No account is required.
 Existing installations receive a separately signed transition release through the
 previous public update channel before switching to this repository.
 

@@ -100,15 +100,21 @@ int main() {
     {
       Run run(policy, Responses(api, catalog)); Require(run.source.Fetch(run.cancel) == catalog, "latest catalog");
       const auto& requests = run.http->requests;
-      Require(requests.size() == 2 && requests[0].url == kGitHubLatest && requests[0].limit == 512 * 1024 &&
+      Require(requests.size() == 2 && requests[0].url == kMetadataLatest && requests[0].limit == 512 * 1024 &&
+#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
         requests[0].headers == "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2026-03-10\r\n" &&
+#else
+        requests[0].url == "https://serverdeck.ru/v1/updates/latest" &&
+        std::string(kMetadataTagPrefix) == "https://serverdeck.ru/v1/updates/tags/" &&
+        requests[0].headers == "Accept: application/json\r\n" &&
+#endif
         requests[0].deadline == requests[1].deadline && requests[1].limit == kCatalogLimit &&
         requests[1].url == Url(latest.version, "serverdeck-update-catalog-pq.txt"), "API contract");
     }
     {
       auto responses = Responses(api, catalog); responses.push_back({200, {}, sd::mcp::Encode(Api(old, {}, true))});
       Run run(policy, responses); Require(run.source.FetchFor(old, run.cancel) == catalog && run.http->requests.size() == 3 &&
-        run.http->requests.back().url == std::string(kGitHubTagPrefix) + "v0.1.1", "old consent retargeted");
+        run.http->requests.back().url == std::string(kMetadataTagPrefix) + "v0.1.1", "old consent retargeted");
     }
     for (const auto status : {403u, 404u, 429u, 500u, 302u}) {
       Run run(policy, {{status, "https://other.test", {}}}); Reject([&] { run.source.Fetch(run.cancel); }, "NETWORK_UNAVAILABLE");
@@ -172,9 +178,9 @@ int main() {
       const auto noLatest = signer.Catalog({old}); Run missing(policy, Responses(Api(latest, noLatest), noLatest));
       Reject([&] { missing.source.Fetch(missing.cancel); }, "INVALID_CATALOG");
     }
-    for (const auto status : {404u, 403u}) {
+    for (const auto status : {404u, 410u, 403u, 503u}) {
       auto responses = Responses(api, catalog); responses.push_back({status, {}, {}}); Run run(policy, responses);
-      Reject([&] { run.source.FetchFor(old, run.cancel); }, status == 404 ? "RELEASE_REVOKED" : "NETWORK_UNAVAILABLE");
+      Reject([&] { run.source.FetchFor(old, run.cancel); }, status == kRevokedStatus ? "RELEASE_REVOKED" : "NETWORK_UNAVAILABLE");
     }
     {
       auto responses = Responses(api, catalog); auto revoked = Api(old, {}, true).object(); revoked["draft"] = true;

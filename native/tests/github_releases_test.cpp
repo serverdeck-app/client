@@ -87,31 +87,37 @@ int main() {
     {
       Run run(policy, Responses(api, catalog)); Require(run.source.Fetch(run.cancel) == catalog, "latest catalog");
       const auto& requests = run.http->requests;
-      Require(requests.size() == 2 && requests[0].url == kGitHubLatest && requests[0].limit == 512 * 1024 &&
+      Require(requests.size() == 2 && requests[0].url == kMetadataLatest && requests[0].limit == 512 * 1024 &&
+#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
         requests[0].headers == "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2026-03-10\r\n" &&
+#else
+        requests[0].url == "https://serverdeck.ru/v1/updates/latest" &&
+        std::string(kMetadataTagPrefix) == "https://serverdeck.ru/v1/updates/tags/" &&
+        requests[0].headers == "Accept: application/json\r\n" &&
+#endif
         requests[0].deadline == requests[1].deadline && requests[1].limit == kCatalogLimit &&
         requests[1].url == Url(latest.version, "serverdeck-update-catalog.txt"), "API contract");
     }
     {
       auto responses = Responses(api, catalog); responses.push_back({200, {}, sd::mcp::Encode(Api(old, {}, true))});
       Run run(policy, responses); Require(run.source.FetchFor(old, run.cancel) == catalog && run.http->requests.size() == 3 &&
-        run.http->requests.back().url == std::string(kGitHubTagPrefix) + "v0.1.1", "old consent retargeted");
+        run.http->requests.back().url == std::string(kMetadataTagPrefix) + "v0.1.1", "old consent retargeted");
     }
     {
       auto responses = Responses(api, catalog);
-      responses.push_back({404, {}, {}});
+      responses.push_back({kRevokedStatus, {}, {}});
       Run run(policy, responses);
       const auto probe = run.source.FetchWithPending(latest, run.cancel);
       Require(probe.bytes == catalog && probe.pending.invalidated == RetirementReason::revoked &&
         probe.pending.unconfirmedCode.empty() && run.http->requests.size() == 3 &&
-        run.http->requests.back().url == std::string(kGitHubTagPrefix) + Tag(latest.version) &&
+        run.http->requests.back().url == std::string(kMetadataTagPrefix) + Tag(latest.version) &&
         run.http->requests.front().deadline == run.http->requests.back().deadline,
         "target in signed latest was not checked at its exact tag");
     }
     {
       auto responses = Responses(api, catalog);
       responses[1].body.back() = 'x';
-      responses.push_back({404, {}, {}});
+      responses.push_back({kRevokedStatus, {}, {}});
       Run run(policy, responses);
       const auto probe = run.source.FetchWithPending(old, run.cancel);
       Require(probe.bytes.empty() && !probe.pending.invalidated && probe.pending.unconfirmedCode == "SOURCE_CHANGED" &&
@@ -151,7 +157,7 @@ int main() {
       Run retire(policy, responses);
       const auto probe = retire.source.FetchWithPending(latest, retire.cancel);
       Require(probe.bytes == catalog && probe.pending.invalidated == RetirementReason::revoked &&
-        retire.http->requests.back().url == std::string(kGitHubTagPrefix) + Tag(latest.version),
+        retire.http->requests.back().url == std::string(kMetadataTagPrefix) + Tag(latest.version),
         "latest without setup prevented authenticated exact retirement");
       Run next(policy, Responses(missingLatest, catalog));
       Require(next.source.FetchExcluding(latest.version.text, next.cancel).bytes == catalog,
@@ -159,7 +165,7 @@ int main() {
       responses.back().body = sd::mcp::Encode(Api(old, {}, true));
       Run apply(policy, responses);
       Require(apply.source.FetchForExcluding(old, latest.version.text, apply.cancel) == catalog &&
-        apply.http->requests.back().url == std::string(kGitHubTagPrefix) + Tag(old.version),
+        apply.http->requests.back().url == std::string(kMetadataTagPrefix) + Tag(old.version),
         "missing latest setup blocked fresh exact revalidation of B");
       Run denied(policy, Responses(missingLatest, catalog));
       Reject([&] { denied.source.FetchFor(latest, denied.cancel); }, "INVALID_CATALOG");
@@ -256,9 +262,9 @@ int main() {
       const auto noLatest = signer.Catalog({old}); Run missing(policy, Responses(Api(latest, noLatest), noLatest));
       Reject([&] { missing.source.Fetch(missing.cancel); }, "INVALID_CATALOG");
     }
-    for (const auto status : {404u, 403u}) {
+    for (const auto status : {404u, 410u, 403u, 503u}) {
       auto responses = Responses(api, catalog); responses.push_back({status, {}, {}}); Run run(policy, responses);
-      Reject([&] { run.source.FetchFor(old, run.cancel); }, status == 404 ? "RELEASE_REVOKED" : "NETWORK_UNAVAILABLE");
+      Reject([&] { run.source.FetchFor(old, run.cancel); }, status == kRevokedStatus ? "RELEASE_REVOKED" : "NETWORK_UNAVAILABLE");
     }
     {
       auto responses = Responses(api, catalog); auto revoked = Api(old, {}, true).object(); revoked["draft"] = true;

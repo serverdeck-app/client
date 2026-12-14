@@ -7,11 +7,16 @@ inline constexpr char kGitHubCanonicalLatest[] = "https://api.github.com/repos/s
 // Compiled only into the 0.3.6 setup helper, never the application/bootstrap.
 inline constexpr char kGitHubLatest[] = "https://api.github.com/repos/unng-lab/serverdeck/releases/latest";
 inline constexpr char kGitHubDownloadPrefix[] = "https://github.com/unng-lab/serverdeck/releases/download/";
-inline constexpr char kGitHubTagPrefix[] = "https://api.github.com/repos/unng-lab/serverdeck/releases/tags/";
+inline constexpr auto& kMetadataLatest = kGitHubLatest;
+inline constexpr unsigned kRevokedStatus = 404;
+inline constexpr char kMetadataTagPrefix[] = "https://api.github.com/repos/unng-lab/serverdeck/releases/tags/";
 #else
 inline constexpr auto& kGitHubLatest = kGitHubCanonicalLatest;
 inline constexpr char kGitHubDownloadPrefix[] = "https://github.com/serverdeck-app/client/releases/download/";
-inline constexpr char kGitHubTagPrefix[] = "https://api.github.com/repos/serverdeck-app/client/releases/tags/";
+// Keep the signed channel identity independent of the metadata transport.
+inline constexpr char kMetadataLatest[] = "https://serverdeck.ru/v1/updates/latest";
+inline constexpr char kMetadataTagPrefix[] = "https://serverdeck.ru/v1/updates/tags/";
+inline constexpr unsigned kRevokedStatus = 410;
 #endif
 struct MetadataRequest {
   std::string url, headers;

@@ -10,7 +10,7 @@ namespace sd::updates {
 namespace {
 constexpr size_t kApiLimit = 512 * 1024;
 constexpr auto& kDownloadPrefix = kGitHubDownloadPrefix;
-constexpr auto& kTagPrefix = kGitHubTagPrefix;
+constexpr auto& kTagPrefix = kMetadataTagPrefix;
 [[noreturn]] void Invalid() { throw Failure("INVALID_CATALOG"); }
 bool Hex(const std::string& value) {
   return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string::npos;
@@ -122,8 +122,12 @@ void GitHubReleaseSource::Gate(uint64_t deadline, const std::atomic<bool>& cance
 MetadataResponse GitHubReleaseSource::Get(const std::string& url, bool api, size_t limit, uint64_t deadline,
     const std::atomic<bool>& cancel) {
   Gate(deadline, cancel);
-  const auto headers = api ? "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2026-03-10\r\n" :
-    "Accept: application/octet-stream\r\n";
+#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
+  constexpr auto metadataHeaders = "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2026-03-10\r\n";
+#else
+  constexpr auto metadataHeaders = "Accept: application/json\r\n";
+#endif
+  const auto headers = api ? metadataHeaders : "Accept: application/octet-stream\r\n";
   auto response = transport_->Get({url, headers, limit, deadline}, cancel);
   Gate(deadline, cancel);
   if (response.body.size() > limit) Invalid();
@@ -152,7 +156,7 @@ PendingValidation GitHubReleaseSource::VerifyPending(const Catalog& catalog, con
     const std::atomic<bool>& cancel) {
   try {
     const auto target = Get(kTagPrefix + Tag(consent.version), true, kApiLimit, deadline, cancel);
-    if (target.status == 404) return {RetirementReason::revoked, {}};
+    if (target.status == kRevokedStatus) return {RetirementReason::revoked, {}};
     if (target.status != 200) return {{}, "NETWORK_UNAVAILABLE"};
     const auto header = mcp::Decode(target.body);
     if (header.at("tag_name").string() != Tag(consent.version)) return {{}, "SOURCE_CHANGED"};
@@ -179,7 +183,7 @@ std::string GitHubReleaseSource::FetchImpl(const Release* consent, const std::at
     CatalogWithPendingValidation* result, const std::string& retiredVersion) {
   const auto start = monotonic_(); if (start > UINT64_MAX - 30000) throw Failure("TIMEOUT");
   const auto deadline = start + 30000;
-  const auto latestResponse = Get(kGitHubLatest, true, kApiLimit, deadline, cancel);
+  const auto latestResponse = Get(kMetadataLatest, true, kApiLimit, deadline, cancel);
   if (latestResponse.status != 200) throw Failure("NETWORK_UNAVAILABLE");
   const bool pq = policy_.authority == CatalogAuthority::pq;
   const auto latest = ParseApi(latestResponse.body, false, pq, SetupRule::optional);
@@ -222,7 +226,7 @@ std::string GitHubReleaseSource::FetchImpl(const Release* consent, const std::at
     const auto* exact = FindConsented(catalog, *consent, policy_);
     if (!(exact->version == latest.version)) {
       const auto targetResponse = Get(kTagPrefix + Tag(exact->version), true, kApiLimit, deadline, cancel);
-      if (targetResponse.status == 404) throw Failure("RELEASE_REVOKED");
+      if (targetResponse.status == kRevokedStatus) throw Failure("RELEASE_REVOKED");
       if (targetResponse.status != 200) throw Failure("NETWORK_UNAVAILABLE");
       CheckSetup(*exact, ParseApi(targetResponse.body, true, pq));
     }
