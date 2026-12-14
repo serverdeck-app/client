@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import '../domain/actor.dart';
 import '../domain/app_operations.dart';
 import '../domain/models.dart';
+import '../operations/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/native_platform.dart';
 import '../runtime/owned_work.dart';
@@ -64,7 +65,15 @@ final class _PipeChannel {
   final work = <Future<void>>{};
 }
 
-final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
+final class McpPipeAdapter
+    implements GrantTransport, RuntimeCapability, McpSessionStats {
+  @override
+  SessionCounts countSessions(GrantKey? key) => (
+    active: _channels.length,
+    own: _channels.values
+        .where((c) => c.actor != null && grantOf(c.actor!) == key)
+        .length,
+  );
   McpPipeAdapter({
     required this.port,
     required this.ownerEpoch,
@@ -105,6 +114,15 @@ final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
 
   void _event(PlatformEvent event) {
     if (event.epoch != ownerEpoch || !event.type.startsWith('mcp')) return;
+    if (event.type == 'mcpCapacityDenied') {
+      final frame = event.payload['frame'];
+      if (frame is String && RegExp(r'^[1-9][0-9]{0,15}$').hasMatch(frame)) {
+        final count = int.parse(frame);
+        if (count <= 9007199254740991)
+          getGrants().diagnostics.reject(McpRejection.capacity, count);
+      }
+      return;
+    }
     if (event.type == 'mcpUnavailable') {
       _enabled = false;
       getGrants().transportReady(false);
@@ -122,15 +140,15 @@ final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
         return;
       }
       final user = payload['userSid'], logon = payload['logonSid'];
-      if (!_enabled ||
-          _stopped ||
-          _channels.length >= 8 ||
-          user is! String ||
-          logon is! String) {
+      if (!_enabled || _stopped || user is! String || logon is! String) {
         _track(port.close(id));
         return;
       }
       final channel = _PipeChannel(id, user, logon);
+      if (_channels.length >= 16) {
+        _track(_deny(channel, 'MCP_SESSION_LIMIT'));
+        return;
+      }
       _channels[id] = channel;
       channel.cancelDeadline = _schedule(
         const Duration(seconds: 5),
@@ -254,12 +272,17 @@ final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
     final actor = c.actor!, grants = getGrants();
     await grants.authorize(actor, AuthorizationPoint.admission);
     if (c.closed) return;
+    final responseScope = McpResponseScope();
     final result = await c.session!.handle(
       decoded['payload'] as Map<String, dynamic>,
+      responseScope: responseScope,
     );
     if (result != null && !c.closed) {
       await grants.authorize(actor, AuthorizationPoint.response);
-      await _send(c, {'kind': 'mcp', 'payload': result});
+      await _send(c, {
+        'kind': 'mcp',
+        'payload': c.session!.checkResponse(responseScope, result),
+      });
     }
     if (c.session!.closed) await _close(c);
   }
@@ -272,9 +295,14 @@ final class McpPipeAdapter implements GrantTransport, RuntimeCapability {
     await port.send(c.id, text);
   }
 
-  Future<void> _deny(_PipeChannel c) async {
+  Future<void> _deny(_PipeChannel c, [String code = 'AUTH_REQUIRED']) async {
+    getGrants().diagnostics.reject(
+      code == 'MCP_SESSION_LIMIT'
+          ? McpRejection.capacity
+          : McpRejection.authentication,
+    );
     try {
-      await _send(c, {'kind': 'error', 'code': 'AUTH_REQUIRED'});
+      await _send(c, {'kind': 'error', 'code': code});
     } finally {
       await _close(c);
     }

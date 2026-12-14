@@ -215,6 +215,71 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testSoftwareWidgets(
+    'current check displays agent evidence and clears it on a new observation',
+    (tester) async {
+      final id = await seed(tester);
+      Map<String, dynamic>? facts = {
+        'updateState': 'blocked',
+        'blockedReason': 'RESTART',
+        'healthStatus': 'unhealthy',
+        'runningVersion': 'old-process',
+        'installedVersion': 'new-package',
+        'restartRequired': true,
+      };
+      owner.latestCheck = (actor, p, c, rev) async {
+        expect((p, c, rev), (profile, id, 1));
+        return facts;
+      };
+      await show(tester);
+      await toggle(tester, id);
+      expect(find.text('RESTART'), findsOneWidget);
+      expect(find.text('Обнаружена неисправность'), findsOneWidget);
+      expect(find.text('old-process'), findsOneWidget);
+      expect(find.text('new-package'), findsOneWidget);
+      facts = null;
+      await tester.runAsync(
+        () => h.repository.write(
+          (r) => r.putObservation(
+            ObservationRecord()
+              ..profileId = profile
+              ..cardId = id,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('old-process'), findsNothing);
+    },
+  );
+  testSoftwareWidgets(
+    'card history shows separate attempts after grant cancellation',
+    (tester) async {
+      final id = await seed(tester);
+      owner.checkHistory = (actor, p, c, cursor) async {
+        expect((p, c), (profile, id));
+        return {
+          'items': [
+            for (final reason in ['CANCELLED', 'NO_METHOD'])
+              <String, dynamic>{
+                'cardId': id,
+                'checkId': h.newId(),
+                'at': '2026-12-14T01:00:00.000Z',
+                'observation': <String, dynamic>{
+                  'updateState': 'blocked',
+                  'blockedReason': reason,
+                },
+              },
+          ],
+          'nextCursor': null,
+        };
+      };
+      await show(tester);
+      await toggle(tester, id);
+      await click(tester, 'История карточки');
+      expect(find.text('CANCELLED'), findsOneWidget);
+      expect(find.text('NO_METHOD'), findsOneWidget);
+    },
+  );
   testSoftwareWidgets('delete cannot use consent across a changed SSH target', (
     tester,
   ) async {
@@ -1330,6 +1395,9 @@ void main() {
       expect(copied.last, contains(text));
       expect(copied.last, contains(id));
       expect(copied.last, contains('только проверить'));
+      expect(copied.last, contains('updates.report'));
+      expect(copied.last, contains('commands.execute'));
+      expect(copied.last, contains('UNKNOWN_RESULT'));
       expect(h.repository.state.softwareEvents.length, count);
       expect(h.repository.state.softwareCards[id]!.version, '1.0');
       await click(tester, 'Изменить карточку');

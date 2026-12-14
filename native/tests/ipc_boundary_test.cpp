@@ -43,6 +43,13 @@ struct BridgeFixture {
   }
 };
 void HandshakeUnits() {
+  { BridgeFixture f; Stage(22,[&] { AuthenticateBridge(f.ports,client,8); });
+    Require(f.calls == std::vector<std::string>({"owner","connect","verify","grant"})); }
+  { BridgeFixture f; bool receipt = false;
+    f.ports.sendFrame = [&](const std::string& msg) { receipt = Decode(msg).at("kind").string() == "authDeniedAcknowledged"; };
+    f.ports.readFrame = [] { return Encode(Json::Object{{"kind","error"},{"code","MCP_SESSION_LIMIT"}}); };
+    Stage(24,[&] { AuthenticateBridge(f.ports,client); }); Require(receipt);
+    Require(std::string(BridgeFailureMessage(24)) == "MCP_SESSION_LIMIT\n"); }
   { BridgeFixture f; const auto result = AuthenticateBridge(f.ports,client); Require(result.version == 7); Require(f.proof.size() == 43);
     Require(f.calls == std::vector<std::string>({"owner","connect","verify","grant","unprotect","send","receive"})); }
   for (int fault = 0; fault < 5; ++fault) {
@@ -73,6 +80,12 @@ void HandshakeUnits() {
     f.ports.readFrame = [] { return Encode(Json::Object{{"kind","error"},{"code","AUTH_REQUIRED"}}); };
     Stage(22,[&] { AuthenticateBridge(f.ports,client); });
   }
+  Require(CanQueueBrokerEvent(287));
+  Require(!CanQueueBrokerEvent(288));
+  { CapacityDenials refusals;
+    Require(refusals.Record()); Require(refusals.Take() == 1); Require(refusals.Take() == 0);
+    Require(refusals.Record()); Require(!refusals.Record()); Require(refusals.Take() == 2);
+    Require(refusals.Record()); Require(refusals.Take() == 1); }
   { AuthDenialDelivery delivery; Require(!delivery.Acknowledge()); delivery.Queue();
     auto closing = std::async(std::launch::async, [&] { return delivery.Await(std::chrono::milliseconds(5000)); });
     Require(closing.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
@@ -120,6 +133,17 @@ void IoUnits() {
   Require(sd::AdmitKeyFile(true,true,1024 * 1024 + 1) == sd::KeyFileAdmission::invalidSize);
   Require(sd::AdmitKeyFile(true,true,1024 * 1024) == sd::KeyFileAdmission::ready);
   FrameReservations reservations;
+  // auth, initialize and initialized can all have outstanding receipts.
+  for (int i = 0; i < 3; ++i) Require(reservations.Admit());
+  auto ready = std::async(std::launch::async, [&] {
+    return reservations.AwaitHandshake(std::chrono::seconds(5));
+  });
+  Require(reservations.Acknowledge()); Require(reservations.Acknowledge());
+  Require(ready.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+  Require(reservations.Acknowledge()); Require(ready.get());
+  { FrameReservations closing; Require(closing.Admit());
+    Require(!closing.AwaitHandshake(std::chrono::milliseconds(0)));
+    closing.Stop(); Require(!closing.AwaitHandshake(std::chrono::seconds(5))); }
   for (int i = 0; i < 16; ++i) Require(reservations.Admit()); Require(!reservations.Admit());
   Require(reservations.count() == 16); Require(reservations.Acknowledge()); Require(reservations.Admit());
   for (int i = 0; i < 16; ++i) Require(reservations.Acknowledge()); Require(!reservations.Acknowledge());

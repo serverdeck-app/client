@@ -212,10 +212,146 @@ diff --git a/lib/src/algorithm/ssh_kex_type.dart b/lib/src/algorithm/ssh_kex_typ
    static const x25519 = SSHKexType._(
      name: 'curve25519-sha256@libssh.org',
      digestFactory: digestSha256,
+diff --git a/lib/src/sftp/sftp_client.dart b/lib/src/sftp/sftp_client.dart
+--- a/lib/src/sftp/sftp_client.dart
++++ b/lib/src/sftp/sftp_client.dart
+@@ -12,6 +12,7 @@
+ import 'package:dartssh2/src/sftp/sftp_packet_ext.dart';
+ import 'package:dartssh2/src/sftp/sftp_request_id.dart';
+ import 'package:dartssh2/src/sftp/sftp_statvfs.dart';
++import 'package:dartssh2/src/sftp/sftp_status_code.dart';
+ import 'package:dartssh2/src/sftp/sftp_stream_io.dart';
+ import 'package:dartssh2/src/ssh_channel.dart';
+ import 'package:dartssh2/src/ssh_transport.dart';
+@@ -35,6 +36,15 @@
+ // included in this limit.
+ const _kMaxPacketLength = 256 * 1024;
+ 
++/// One bounded READ, including an explicit EOF probe after the declared size.
++extension SftpBoundedRead on SftpFile {
++  Future<Uint8List?> readBoundedChunk(int length, int offset) {
++    if (length < 1 || length > 16384 || offset < 0)
++      throw ArgumentError('Invalid bounded read');
++    return readChunk(length, offset);
++  }
++}
++
+ class SftpClient {
+   final SSHChannel _channel;
+ 
+@@ -42,7 +52,13 @@
+ 
+   final SSHPrintHandler? printTrace;
+ 
+-  SftpClient(this._channel, {this.printDebug, this.printTrace}) {
++  final void Function(int)? beforeSerialPacket;
++  final void Function()? acceptSerialReply;
++  SftpClient(this._channel,
++      {this.printDebug,
++      this.printTrace,
++      this.beforeSerialPacket,
++      this.acceptSerialReply}) {
+     _handshake.future.ignore();
+     _channel.stream.listen(
+       _handleData,
+@@ -92,8 +108,9 @@
+   Future<SftpFile> open(
+     String path, {
+     SftpFileOpenMode mode = SftpFileOpenMode.read,
++    SftpFileAttrs? attrs,
+   }) async {
+-    final reply = await _sendOpen(path, mode, SftpFileAttrs());
++    final reply = await _sendOpen(path, mode, attrs ?? SftpFileAttrs());
+     if (reply is SftpHandlePacket) return SftpFile(this, reply.handle);
+     if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
+     throw SftpStatusError.fromStatus(reply);
+@@ -215,6 +232,23 @@
+     SftpStatusError.check(reply);
+   }
+ 
++  /// ServerDeck creation policy: never select an overwriting extension.
++  Future<void> renameNoReplace(String oldPath, String newPath) async {
++    final reply = await _sendRename(oldPath, newPath);
++    if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
++    SftpStatusError.check(reply);
++  }
++
++  /// ServerDeck replacement policy: extension version 1 or fail closed.
++  Future<void> renamePosix(String oldPath, String newPath) async {
++    await _checkExtension('posix-rename@openssh.com', '1');
++    final reply = await _sendExtended(
++      SftpPosixRenameRequest(oldPath: oldPath, newPath: newPath),
++    );
++    if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
++    SftpStatusError.check(reply);
++  }
++
+   /// Reads the target of a symbolic link.
+   Future<String> readlink(String path) async {
+     final reply = await _sendReadLink(path);
+@@ -320,7 +354,9 @@
+     final writer = SSHMessageWriter();
+     writer.writeUint32(data.length);
+     writer.writeBytes(data);
+-    _channel.addData(writer.takeBytes());
++    final bytes = writer.takeBytes();
++    beforeSerialPacket?.call(bytes.length);
++    _channel.addData(bytes);
+   }
+ 
+   Future<SftpResponsePacket> _sendRequest(SftpRequestPacket request) async {
+@@ -332,7 +368,15 @@
+       _replyWaiters.fail(request.requestId, error, stackTrace);
+       _closeError(error, stackTrace);
+     }
+-    return await reply;
++    final packet = await reply;
++    if (packet is SftpStatusPacket) {
++      final read = request is SftpReadPacket || request is SftpReadDirPacket;
++      if ((!read && packet.code == SftpStatusCode.eof) ||
++          (read && packet.code == SftpStatusCode.ok)) {
++        throw SftpError('Invalid SFTP status for request');
++      }
++    }
++    return packet;
+   }
+ 
+   Future<SftpResponsePacket> _sendOpen(
+@@ -468,6 +512,10 @@
+   }
+ 
+   void _dispatchReply(SftpResponsePacket packet) {
++    if (acceptSerialReply != null &&
++        !_replyWaiters.isWaiting(packet.requestId)) {
++      throw SftpError('Unexpected SFTP reply');
++    }
+     _replyWaiters.complete(packet.requestId, packet);
+   }
+ 
+@@ -487,6 +535,7 @@
+   }
+ 
+   void _handleData(SSHChannelData data) {
++    if (data.isExtendedData) return;
+     if (_terminalState.isTerminated) return;
+     try {
+       _buffer.add(data.bytes);
+@@ -513,6 +562,11 @@
+       if (_buffer.length < lengthHeader + length) break;
+       final packet = _buffer.consume(lengthHeader + length);
+       final payload = Uint8List.sublistView(packet, lengthHeader);
++      if (acceptSerialReply != null) {
++        if (_buffer.length != 0)
++          throw SftpError('Unexpected trailing SFTP data');
++        acceptSerialReply!();
++      }
+       _handlePacket(payload);
+     }
+   }
 diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
 --- a/lib/src/ssh_channel.dart
 +++ b/lib/src/ssh_channel.dart
-@@ -36,6 +36,11 @@
+@@ -36,6 +36,15 @@
    SSHChannel get channel => SSHChannel(this);
  
    final Future<void> Function()? onFlush;
@@ -224,25 +360,35 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
 +  /// Used only by the application monitoring channel; ordinary streams unchanged.
 +  final void Function(SSHChannelData)? onData;
 +  final void Function()? onAbort;
++  final void Function(bool)? onExecReply;
++  final void Function()? onExecEOF;
++  final bool Function()? allowOwnedData;
++  final Future<void> Function(SSHMessage, int)? ownedUpload;
  
    SSHChannelController({
      required this.localId,
-@@ -46,6 +51,8 @@
+@@ -46,6 +55,12 @@
      required this.remoteMaximumPacketSize,
      required this.sendMessage,
      this.onFlush,
 +    this.onData,
 +    this.onAbort,
++    this.onExecReply,
++    this.onExecEOF,
++    this.ownedUpload,
++    this.allowOwnedData,
      this.printDebug,
    }) {
      if (remoteInitialWindowSize > 0) {
-@@ -127,8 +134,45 @@
+@@ -127,8 +142,48 @@
    var _hasSentClose = false;
  
    final _done = Completer<void>();
 +  bool _boundedReplyExpected = false;
 +  final _ownedWindowListeners = <void Function()>{};
 +  int get ownedRemoteWindow => _remoteWindow;
++  bool get awaitingPeerClose => _hasSentClose;
++
 +  bool get ownedClosed => _done.isCompleted || _hasSentEOF;
 +  void commitOwnedWindow(int bytes) {
 +    _remoteWindow -= bytes;
@@ -259,14 +405,15 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
 +    }
 +  }
 +
-+  Future<bool> ownedRequest(Future<void> Function() send) async {
++  Future<bool> ownedRequest(Future<void> Function(void Function()) send) async {
 +    _terminalState.throwIfTerminated();
 +    if (_boundedReplyExpected) throw SSHStateError('Concurrent owned request');
-+    _boundedReplyExpected = true;
 +    final reply = Future<bool>.value(_requestReplyQueue.next);
 +    reply.ignore();
 +    try {
-+      await send();
++      await send(() {
++        _boundedReplyExpected = true;
++      });
 +      return await reply;
 +    } catch (_) {
 +      destroy();
@@ -282,7 +429,7 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
      return _sendRequest(
        SSH_Message_Channel_Request.exec(
          recipientChannel: remoteId,
-@@ -247,6 +291,9 @@
+@@ -247,6 +302,9 @@
    }
  
    void handleMessage(SSHMessage message) {
@@ -292,7 +439,7 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
      if (message is SSH_Message_Channel_Data) {
        _handleDataMessage(message.data);
      } else if (message is SSH_Message_Channel_Extended_Data) {
-@@ -298,6 +345,9 @@
+@@ -298,6 +356,9 @@
        error ?? SSHStateError('Channel destroyed before receiving reply'),
        stackTrace,
      );
@@ -302,7 +449,7 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
    }
  
    Future<bool> _sendRequest(SSHMessage request) async {
-@@ -315,6 +365,8 @@
+@@ -315,6 +376,8 @@
      _requestReplyQueue.closeWithError(error, stackTrace);
      if (!_done.isCompleted) {
        _done.complete();
@@ -311,7 +458,7 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
      }
    }
  
-@@ -334,6 +386,7 @@
+@@ -334,6 +397,7 @@
      }
  
      _remoteWindow = adjustedWindow;
@@ -319,7 +466,18 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
  
      if (_remoteWindow > 0) {
        _uploadLoop.activate();
-@@ -368,7 +421,12 @@
+@@ -348,6 +412,10 @@
+       return;
+     }
+ 
++    if (type == null && allowOwnedData?.call() == false) {
++      destroy();
++      return;
++    }
+     final dataKind = type == null ? 'data' : 'extended data';
+     if (data.length > localMaximumPacketSize) {
+       _failChannel(
+@@ -368,7 +436,12 @@
      }
  
      _localWindow -= data.length;
@@ -333,9 +491,26 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
      _sendWindowAdjustIfNeeded();
    }
  
-@@ -407,11 +465,25 @@
+@@ -401,23 +474,52 @@
+     printDebug?.call('SSHChannel._handleRequest: ${request.requestType}');
  
+     final success = _requestHandler(request);
+-    if (!request.wantReply) return;
++    if (!request.wantReply || _hasSentClose) return;
+     success ? _sendRequestSuccess() : _sendRequestFailure();
+   }
+ 
++  void sendOwnedEOF() => _sendEOFIfNeeded();
++  void requestOwnedClose() {
++    _sendEOFIfNeeded();
++    _sendCloseIfNeeded();
++  }
++
    void _handleRequestSuccessMessage() {
++    if (onExecReply != null) {
++      onExecReply!(true);
++      return;
++    }
      printDebug?.call('SSHChannel._handleRequestSuccessMessage');
 +    if (onData != null) {
 +      if (!_boundedReplyExpected) {
@@ -348,6 +523,10 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
    }
  
    void _handleRequestFailureMessage() {
++    if (onExecReply != null) {
++      onExecReply!(false);
++      return;
++    }
      printDebug?.call('SSHChannel._handleRequestFailureMessage');
 +    if (onData != null) {
 +      if (!_boundedReplyExpected) {
@@ -359,15 +538,42 @@ diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
      _requestReplyQueue.add(false);
    }
  
-@@ -478,7 +550,7 @@
+   void _handleEOFMessage() {
+     printDebug?.call('SSHChannel._handleEOFMessage');
+     _remoteStream.close();
++    onExecEOF?.call();
+   }
+ 
+   void _handleCloseMessage() {
+@@ -477,8 +579,8 @@
+   void _sendWindowAdjustIfNeeded({bool force = false}) {
      printDebug?.call('SSHChannel._sendWindowAdjustIfNeeded');
  
-     if (_done.isCompleted) return;
+-    if (_done.isCompleted) return;
 -    if (_remoteStream.isPaused) return;
++    if (_done.isCompleted || _hasSentClose) return;
 +    if (onData == null && _remoteStream.isPaused) return;
  
      final bytesToAdd = localInitialWindowSize - _localWindow;
      if (bytesToAdd <= 0) return;
+@@ -529,9 +631,14 @@
+               data: data.bytes,
+             );
+ 
+-      sendMessage(message);
+-
+-      _remoteWindow -= data.bytes.length;
++      final guarded = ownedUpload;
++      if (guarded != null) {
++        await guarded(message, data.bytes.length);
++        if (ownedClosed) return;
++      } else {
++        sendMessage(message);
++        _remoteWindow -= data.bytes.length;
++      }
+     }
+   });
+ 
 diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 --- a/lib/src/ssh_client.dart
 +++ b/lib/src/ssh_client.dart
@@ -453,14 +659,64 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
        onReady: _handleTransportReady,
        onMessage: _handlePacket,
        disableHostkeyVerification: disableHostkeyVerification,
-@@ -385,6 +408,55 @@
+@@ -385,6 +408,108 @@
    );
  
    final _channels = <int, SSHChannelController>{};
++  final _sftps = <int, SSHOwnedSftp>{};
++  final _execs = <int, SSHOwnedExec>{};
 +  final _ownedPtys = <int, SSHOwnedPtyOperation>{};
 +
++  // Channel IDs remain registered after local timeout/cancellation. Only a
++  // rejected open, the remote CLOSE or transport teardown releases the slot.
++  static const sessionChannelLimit = 10;
++  int get sessionChannelsUsed =>
++      _pendingChannelOpens.keys.length + _channels.length;
++  int get sessionChannelsClosing =>
++      _channels.values.where((c) => c.awaitingPeerClose).length +
++      _pendingChannelOpens.keys
++          .where((id) =>
++              _sftps[id]?._closed == true ||
++              _execs[id]?._result.isCompleted == true ||
++              _ownedPtys[id]?._stopped == true ||
++              (_boundedExec?._id == id && _boundedExec!._result.isCompleted))
++          .length;
++
++  int _allocateSessionId() {
++    if (sessionChannelsUsed >= sessionChannelLimit) {
++      throw const SSHChannelCapacityError();
++    }
++    return _channelIdAllocator.allocate();
++  }
++
++  SSHOwnedSftp startOwnedSftp(
++      {required SSHOwnedPacketSender send, Duration Function()? monotonicNow}) {
++    if (isClosed || !_authenticated.isCompleted)
++      throw SSHStateError('SSH unavailable');
++    final id = _allocateSessionId();
++    final op = SSHOwnedSftp._(this, id, send, monotonicNow);
++    _sftps[id] = op;
++    unawaited(op._open());
++    return op;
++  }
++
++  SSHOwnedExec startOwnedExec(String command,
++      {required SSHOwnedPacketSender send,
++      Duration Function()? monotonicNow,
++      required void Function(Uint8List, bool) onData}) {
++    if (isClosed || !_authenticated.isCompleted)
++      throw SSHStateError('SSH unavailable');
++    final id = _allocateSessionId();
++    final op = SSHOwnedExec._(this, id, send, onData, monotonicNow);
++    _execs[id] = op;
++    op._start(command);
++    return op;
++  }
++
 +  SSHOwnedPtyOperation startOwnedPty(SSHOwnedPtyOptions options) {
-+    if (_ownedPtys.length >= 16) throw const SSHOwnedPtyError('cleanupPending');
++    if (sessionChannelsUsed >= sessionChannelLimit) {
++      throw const SSHOwnedPtyError('SSH_LOCAL_CAPACITY');
++    }
 +    if (isClosed || !_authenticated.isCompleted)
 +      throw const SSHOwnedPtyError('unavailable');
 +    final id = _channelIdAllocator.allocate();
@@ -486,6 +742,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +    String command, {
 +    Duration timeout = const Duration(seconds: 5),
 +    bool captureStatus = false,
++    Duration Function()? monotonicNow,
 +  }) {
 +    if (_boundedExec != null) {
 +      return SSHBoundedExec._failed(SSHBoundedExecFailure.cleanupPending);
@@ -498,18 +755,20 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +    }
 +    final operation = SSHBoundedExec._(this, command, captureStatus);
 +    _boundedExec = operation;
-+    operation._start(timeout);
++    operation._start(timeout, monotonicNow);
 +    return operation;
 +  }
 +
 +  void _retireBounded(int id) {
 +    if (_boundedExec?._id == id) _boundedExec = null;
-+    _ownedPtys.remove(id);
++    _ownedPtys.remove(id)?._retire();
++    _execs.remove(id)?._retire();
++    _sftps.remove(id)?._retire();
 +  }
  
    final _authMethodsLeft = Queue<SSHAuthMethod>();
  
-@@ -420,6 +492,7 @@
+@@ -420,6 +545,7 @@
    /// "SSH-2.0-OpenSSH_7.4p1". May be null if the handshake has not yet
    /// completed.
    String? get remoteVersion => _transport.remoteVersion;
@@ -517,7 +776,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
  
    /// Whether strict key exchange is in effect for this connection.
    ///
-@@ -930,6 +1003,8 @@
+@@ -930,12 +1056,28 @@
  
    /// Close all channels that are currently open.
    void _closeChannels([Object? error, StackTrace? stackTrace]) {
@@ -526,7 +785,27 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
      for (final channel in _channels.values) {
        channel.destroy(error, stackTrace);
        _channelIdAllocator.release(channel.localId);
-@@ -1139,7 +1214,8 @@
+     }
+ 
+     _channels.clear();
++    for (final operation in _ownedPtys.values) {
++      operation._retire();
++    }
++    _ownedPtys.clear();
++    for (final op in _execs.values) {
++      op._retire();
++      op._end('SSH_CHANNEL_OPEN_FAILED');
++    }
++    _execs.clear();
++    for (final op in _sftps.values) {
++      op._retire();
++      op._end('NETWORK_ERROR');
++    }
++    _sftps.clear();
+   }
+ 
+   void _handleTransportReady() {
+@@ -1139,7 +1281,8 @@
          'Authentication partially succeeded with '
          '${_currentAuthMethod?.name}',
        );
@@ -536,23 +815,45 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
      } else {
        _markCurrentAuthMethodAttempted();
      }
-@@ -1468,6 +1544,7 @@
+@@ -1447,6 +1590,7 @@
+     final message = SSH_Message_Channel_Confirmation.decode(payload);
+     printTrace?.call('<- $socket: $message');
+ 
++    if (_rejectEarlyOwnedReply(message.recipientChannel)) return;
+     _requirePendingChannelOpen(message.recipientChannel, 'confirmation');
+ 
+     // Register synchronously before completing the future. CHANNEL_DATA may
+@@ -1465,9 +1609,17 @@
+     final message = SSH_Message_Channel_Open_Failure.decode(payload);
+     printTrace?.call('<- $socket: $message');
+ 
++    if (_rejectEarlyOwnedReply(message.recipientChannel)) return;
      _requirePendingChannelOpen(message.recipientChannel, 'failure');
  
      _channelIdAllocator.release(message.recipientChannel);
++    final sftp = _sftps[message.recipientChannel];
++    final rejected = _execs[message.recipientChannel];
 +    _retireBounded(message.recipientChannel);
++    sftp?._end(SSHChannelOpenError(message.reasonCode, message.description)
++        .failureCode);
++    rejected?._end(SSHChannelOpenError(message.reasonCode, message.description)
++        .failureCode);
      _pendingChannelOpens.fail(
        message.recipientChannel,
        SSHChannelOpenError(message.reasonCode, message.description),
-@@ -1524,6 +1601,7 @@
+@@ -1522,8 +1674,11 @@
+     final channel = _channels[message.recipientChannel];
+     if (channel != null) {
        channel.handleMessage(message);
++      _execs[message.recipientChannel]?._end(null);
++      _sftps[message.recipientChannel]?._end('NETWORK_ERROR');
        _channels.remove(message.recipientChannel);
        _channelIdAllocator.release(message.recipientChannel);
 +      _retireBounded(message.recipientChannel);
      }
    }
  
-@@ -1554,9 +1632,7 @@
+@@ -1554,9 +1709,7 @@
        _preferredAuthMethods.add(SSHAuthMethod.hostbased);
      }
  
@@ -563,7 +864,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
  
      _tryNextAuthMethod();
    }
-@@ -1741,16 +1817,6 @@
+@@ -1741,18 +1894,8 @@
      }
    }
  
@@ -578,45 +879,516 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 -  }
 -
    Future<SSHChannelController> _openSessionChannel() {
-     final localChannelId = _channelIdAllocator.allocate();
+-    final localChannelId = _channelIdAllocator.allocate();
++    final localChannelId = _allocateSessionId();
  
-@@ -1831,19 +1897,30 @@
+     final request = SSH_Message_Channel_Open.session(
+       senderChannel: localChannelId,
+@@ -1808,6 +1951,7 @@
+     // Registered before sending so a reply delivered synchronously by the
+     // transport still finds its waiter.
+     final reply = _pendingChannelOpens.wait(localChannelId);
++    reply.ignore();
+ 
+     try {
+       _sendMessage(request);
+@@ -1831,20 +1975,63 @@
        throw SSHStateError('Channel $localChannelId is already open');
      }
  
 +    final bounded = _boundedExec?._id == localChannelId ? _boundedExec : null;
 +    final owned = _ownedPtys[localChannelId];
++    final sftp = _sftps[localChannelId];
++    final exec = _execs[localChannelId];
      final channelController = SSHChannelController(
        localId: localChannelId,
 -      localInitialWindowSize: _initialWindowSize,
 +      localInitialWindowSize:
-+          bounded == null && owned == null ? _initialWindowSize : 65536,
++          bounded == null && owned == null && exec == null && sftp == null
++              ? _initialWindowSize
++              : 65536,
        localMaximumPacketSize: _maximumPacketSize,
        remoteId: remoteChannelId,
        remoteInitialWindowSize: remoteInitialWindowSize,
        remoteMaximumPacketSize: remoteMaximumPacketSize,
        sendMessage: _sendMessage,
        onFlush: flush,
-+      onData: owned?._data ?? bounded?._data,
-+      onAbort: owned != null
-+          ? () => owned._stop('channelFailure')
-+          : bounded == null
-+              ? null
-+              : () => bounded._fail(SSHBoundedExecFailure.invalidResponse),
++      onData: exec?._data ?? owned?._data ?? bounded?._data,
++      ownedUpload: sftp?._upload,
++      allowOwnedData: sftp == null ? null : () => sftp._remaining == 0,
++      onExecReply: sftp?._reply ?? exec?._reply,
++      onExecEOF: exec?._eof,
++      onAbort: sftp != null
++          ? () => sftp._end('NETWORK_ERROR')
++          : exec != null
++              ? () => exec._end('SSH_EXEC_SEND_FAILED')
++              : owned != null
++                  ? () => owned._stop('channelFailure')
++                  : bounded == null
++                      ? null
++                      : () =>
++                          bounded._fail(SSHBoundedExecFailure.invalidResponse),
        printDebug: printDebug,
      );
  
      _channels[localChannelId] = channelController;
 +    bounded?._accept(channelController);
 +    owned?._accept(channelController);
++    exec?._accept(channelController);
++    sftp?._accept(channelController);
      return channelController;
++  }
++
++  bool _rejectEarlyOwnedReply(SSHChannelId id) {
++    // Registration reserves the local id before the socket admits OPEN.
++    final sftp = _sftps[id];
++    final exec = _execs[id];
++    final pty = _ownedPtys[id];
++    if (sftp != null && !sftp._opened) {
++      sftp._end('SSH_CHANNEL_OPEN_FAILED');
++    } else if (exec != null && !exec._openSent) {
++      exec._end('SSH_CHANNEL_OPEN_FAILED');
++    } else if (pty != null && !pty._openSent) {
++      pty._stop('SSH_CHANNEL_OPEN_FAILED');
++    } else {
++      return false;
++    }
++    return true;
    }
  
-@@ -1855,6 +1932,144 @@
+   void _requirePendingChannelOpen(SSHChannelId id, String replyType) {
+@@ -1855,6 +2042,602 @@
    }
  }
  
++/// Bounded, authenticated subsystem channel. Data never uses the transport's
++/// unguarded rekey queue. Local abort does not release the session slot.
++class SSHOwnedSftp {
++  final Duration Function()? _monotonic;
++  Duration get _now => _monotonic?.call() ?? _clock.elapsed;
++  late final Duration _deadline;
++  SSHOwnedSftp._(this._client, this._id, this._send, this._monotonic) {
++    _deadline = _now + const Duration(seconds: 5);
++    _ready.future.ignore();
++  }
++  final SSHClient _client;
++  final int _id;
++  SSHOwnedPacketSender? _send;
++  final _ready = Completer<SftpClient>();
++  final _ack = Completer<bool>();
++  bool _requested = false;
++  // This owner issues one request at a time, including INIT. Do not let a
++  // response confirm a packet still waiting on window, rekey or admission.
++  int _remaining = -1;
++  void _reply(bool accepted) {
++    if (_closed) return;
++    if (!_requested || _ack.isCompleted) {
++      _end('SSH_CHANNEL_OPEN_FAILED');
++      return;
++    }
++    _ack.complete(accepted);
++  }
++
++  final _retired = Completer<void>();
++  final _cancel = SSHOwnedPtyCancellation();
++  final _clock = Stopwatch()..start();
++  SSHChannelController? _channel;
++  Timer? _timer;
++  bool _closed = false, _opened = false;
++  Future<SftpClient> get ready => _ready.future;
++  Future<void> get retired => _retired.future;
++  bool get isRetired => _retired.isCompleted;
++
++  /// Set by the serial SFTP owner before the final rename.
++  void Function()? onDataCommit;
++
++  Future<void> _packet(SSHMessage packet, void Function() committed) {
++    final end =
++        _ready.isCompleted ? _now + const Duration(seconds: 5) : _deadline;
++    final wait = SSHOwnedPacketWait(
++        remaining: () => end - _now, listenCancelled: _cancel.listen);
++    void check() {
++      if (_closed ||
++          isRetired ||
++          _client.isClosed ||
++          _channel?.ownedClosed == true ||
++          wait.remaining() <= Duration.zero) {
++        throw SSHStateError('SFTP session inactive');
++      }
++    }
++
++    check();
++    return _send!(packet.encode(), check, committed, wait);
++  }
++
++  Future<void> _open() async {
++    final reply = _client._pendingChannelOpens.wait(_id);
++    reply.ignore();
++    _timer = Timer(
++        const Duration(seconds: 5), () => _end('SSH_CHANNEL_OPEN_TIMEOUT'));
++    try {
++      await _packet(
++          SSH_Message_Channel_Open.session(
++              senderChannel: _id,
++              initialWindowSize: 65536,
++              maximumPacketSize: 32768), () {
++        _opened = true;
++      });
++      if (_closed) return;
++      final channel = await reply;
++      if (_closed) return;
++      await _packet(
++          SSH_Message_Channel_Request.subsystem(
++              recipientChannel: channel.remoteId,
++              subsystemName: 'sftp',
++              wantReply: true), () {
++        _requested = true;
++      });
++      final accepted = await _ack.future;
++      if (_closed) return;
++      if (!accepted) {
++        _end('UNSUPPORTED');
++        return;
++      }
++      if (_now >= _deadline) {
++        _end('SSH_CHANNEL_OPEN_TIMEOUT');
++        return;
++      }
++      _timer?.cancel();
++      _ready.complete(SftpClient(channel.channel, acceptSerialReply: () {
++        if (_remaining != 0) throw SSHStateError('SFTP packet incomplete');
++        _remaining = -1;
++      }, beforeSerialPacket: (size) {
++        if (_remaining != -1 || _closed) throw SSHStateError('SFTP not ready');
++        _remaining = size;
++      }));
++    } catch (error) {
++      _end(error is SSHChannelOpenError
++          ? error.failureCode
++          : 'SSH_CHANNEL_OPEN_FAILED');
++    }
++  }
++
++  void _accept(SSHChannelController channel) {
++    _channel = channel;
++    if (_closed) {
++      channel.destroy();
++      return;
++    }
++    if (_now >= _deadline) {
++      _end('SSH_CHANNEL_OPEN_TIMEOUT');
++      return;
++    }
++    if (channel.remoteMaximumPacketSize <= 0) _end('SSH_CHANNEL_OPEN_FAILED');
++  }
++
++  Future<void> _upload(SSHMessage message, int count) async {
++    try {
++      await _packet(message, () {
++        _channel!.commitOwnedWindow(count);
++        _remaining -= count;
++        onDataCommit?.call();
++      });
++    } catch (_) {
++      _end('NETWORK_ERROR');
++    }
++  }
++
++  void abort() => _end('CANCELLED');
++  void _end(String reason) {
++    if (_closed) return;
++    if (!_ready.isCompleted && _now >= _deadline && reason != 'CANCELLED')
++      reason = 'SSH_CHANNEL_OPEN_TIMEOUT';
++    _closed = true;
++    _timer?.cancel();
++    _cancel.cancel();
++    _send = null;
++    onDataCommit = null;
++    if (!_ack.isCompleted) _ack.complete(false);
++    if (!_ready.isCompleted) {
++      _ready.completeError(SSHOwnedSftpError(
++          reason == 'NETWORK_ERROR' ? 'SSH_CHANNEL_OPEN_FAILED' : reason));
++    }
++    if (!isRetired) {
++      _channel?.destroy();
++      if (!_opened &&
++          _channel == null &&
++          _client._pendingChannelOpens
++              .fail(_id, SSHStateError('SFTP cancelled'))) {
++        _client._channelIdAllocator.release(_id);
++        _client._sftps.remove(_id);
++        _retire();
++      }
++    }
++  }
++
++  void _retire() {
++    if (!_retired.isCompleted) _retired.complete();
++  }
++}
++
++class SSHOwnedSftpError implements Exception {
++  const SSHOwnedSftpError(this.code);
++  final String code;
++}
++
++/// Evidence is channel-local. Peer CLOSE retires capacity but never proves
++/// successful execution. A rejected exec request explicitly excludes an effect.
++class SSHOwnedExecResult {
++  const SSHOwnedExecResult({
++    required this.sent,
++    required this.failure,
++    required this.exitCode,
++    required this.terminated,
++    required this.truncated,
++  });
++  final bool sent, terminated, truncated;
++  final int? exitCode;
++  final String? failure;
++}
++
++/// Guard every effect packet through the application's immediate-write gate.
++/// Result and physical retirement deliberately have independent lifetimes.
++class SSHOwnedExec {
++  SSHOwnedExec._(
++      this._client, this._id, this._send, this._consume, this._monotonic);
++  final Duration Function()? _monotonic;
++  Duration get _now => _monotonic?.call() ?? _clock.elapsed;
++  late final Duration _openDeadline;
++  bool get _openExpired => _now >= _openDeadline;
++  final SSHClient _client;
++  final int _id;
++  SSHOwnedPacketSender? _send;
++  void Function(Uint8List, bool)? _consume;
++  final _result = Completer<SSHOwnedExecResult>();
++  final _retired = Completer<void>();
++  final _cancel = SSHOwnedPtyCancellation();
++  final _clock = Stopwatch()..start();
++  SSHChannelController? _channel;
++  Timer? _deadline, _grace;
++  bool _openSent = false, _sent = false, _stopping = false, _term = false;
++  bool _badStatus = false,
++      _sawSignal = false,
++      _terminated = false,
++      _lost = false;
++  int? _status;
++  bool? _accepted;
++  bool _streamsEnded = false;
++  Future<SSHOwnedExecResult> get result => _result.future;
++  Future<void> get retired => _retired.future;
++  bool get isRetired => _retired.isCompleted;
++  bool get sent => _sent;
++
++  String? _command;
++  void _start(String command) {
++    _command = command;
++    _openDeadline = _now + const Duration(seconds: 5);
++    _deadline = Timer(
++        const Duration(seconds: 5), () => _end('SSH_CHANNEL_OPEN_TIMEOUT'));
++    unawaited(_open());
++  }
++
++  Future<void> _packet(SSHMessage packet, void Function() committed) {
++    final expires =
++        _channel == null ? _openDeadline : _now + const Duration(seconds: 5);
++    final wait = SSHOwnedPacketWait(
++        remaining: () => expires - _now, listenCancelled: _cancel.listen);
++    return _send!(packet.encode(), () {
++      if (_result.isCompleted ||
++          _retired.isCompleted ||
++          _client.isClosed ||
++          wait.remaining() <= Duration.zero) {
++        throw SSHStateError('Inactive operation');
++      }
++    }, committed, wait);
++  }
++
++  Future<void> _open() async {
++    final reply = _client._pendingChannelOpens.wait(_id);
++    reply.ignore();
++    try {
++      await _packet(
++          SSH_Message_Channel_Open.session(
++              senderChannel: _id,
++              initialWindowSize: 65536,
++              maximumPacketSize: 32768), () {
++        _openSent = true;
++      });
++      if (_result.isCompleted) return;
++      final channel = await reply;
++      if (_result.isCompleted || isRetired) return;
++      await _packet(
++          SSH_Message_Channel_Request.exec(
++              recipientChannel: channel.remoteId,
++              wantReply: true,
++              command: _command!), () {
++        _command = null;
++        _sent = true;
++        // The socket reserves exactly one encrypted packet in this stack
++        // frame. Queue EOF immediately outside it, before awaiting any flush.
++        scheduleMicrotask(() {
++          if (!_result.isCompleted && !isRetired) channel.sendOwnedEOF();
++        });
++      });
++    } catch (error) {
++      _end(error is SSHChannelOpenError
++          ? error.failureCode
++          : _channel == null
++              ? 'SSH_CHANNEL_OPEN_FAILED'
++              : 'SSH_EXEC_SEND_FAILED');
++    }
++  }
++
++  void _accept(SSHChannelController channel) {
++    _deadline?.cancel();
++    final lateOpen = _openExpired;
++    _channel = channel;
++    if (lateOpen && !_result.isCompleted) {
++      _end('SSH_CHANNEL_OPEN_TIMEOUT');
++      return;
++    }
++    if (_result.isCompleted) {
++      channel.destroy();
++      return;
++    }
++    if (channel.remoteMaximumPacketSize <= 0) {
++      _end('SSH_CHANNEL_OPEN_FAILED');
++      return;
++    }
++    channel.channel.setRequestHandler((r) {
++      if (_ignoreEvent() || !_sent) return false;
++      if (r.requestType == SSHChannelRequestType.exitStatus) {
++        if (_status != null) _badStatus = true;
++        _status = r.exitStatus;
++        _checkExit();
++        return true;
++      }
++      if (r.requestType == SSHChannelRequestType.exitSignal) {
++        if (_sawSignal) _badStatus = true;
++        _sawSignal = true;
++        _terminated = _term && r.exitSignalName == 'TERM';
++        _checkExit();
++        return true;
++      }
++      return false;
++    });
++  }
++
++  Duration? _stopDeadline;
++  bool get _stopExpired => _stopDeadline != null && _now >= _stopDeadline!;
++  bool _ignoreEvent() {
++    if (!_result.isCompleted && _stopExpired) abort();
++    return _result.isCompleted;
++  }
++
++  void _eof() {
++    if (_ignoreEvent()) return;
++    _streamsEnded = true;
++    _checkExit();
++  }
++
++  void _checkExit() {
++    if (_streamsEnded && _accepted == true && (_status != null || _sawSignal)) {
++      scheduleMicrotask(() => _end(null));
++    }
++  }
++
++  void _reply(bool accepted) {
++    if (_ignoreEvent()) return;
++    if (!_sent || _accepted != null) {
++      _badStatus = true;
++      _end('SSH_EXEC_PROTOCOL_ERROR');
++      return;
++    }
++    _accepted = accepted;
++    if (!accepted) _end('SSH_EXEC_REJECTED');
++    _checkExit();
++  }
++
++  void _data(SSHChannelData data) {
++    if (_ignoreEvent()) return;
++    if (!_sent ||
++        data.isExtendedData && data.type != SSHChannelExtendedDataType.stderr) {
++      _lost = true;
++      return;
++    }
++    try {
++      _consume!(data.bytes, data.isExtendedData);
++    } catch (_) {
++      _lost = true;
++    }
++  }
++
++  void cancel() {
++    if (_result.isCompleted || _stopping) return;
++    _stopping = true;
++    if (!_sent) {
++      _end('CANCELLED');
++      return;
++    }
++    final channel = _channel!;
++    _stopDeadline = _now + const Duration(seconds: 5);
++    _grace = Timer(const Duration(seconds: 5), abort);
++    try {
++      channel.sendSignal('TERM');
++      _term = true;
++    } catch (_) {
++      _lost = true;
++    }
++    channel.requestOwnedClose();
++  }
++
++  void abort() => _end(_sent ? 'COMMAND_RESULT_UNKNOWN' : 'CANCELLED');
++
++  void _end(String? reason) {
++    if (_result.isCompleted) return;
++    if (_stopExpired && !_streamsEnded) _lost = true;
++    if (_channel == null && _openExpired && reason != 'CANCELLED')
++      reason = 'SSH_CHANNEL_OPEN_TIMEOUT';
++    _deadline?.cancel();
++    _grace?.cancel();
++    final known = _sent && _accepted == true && !_badStatus;
++    final code = known ? _status : null;
++    final term = known && code == null && _terminated;
++    final failure = code != null || term
++        ? null
++        : _accepted == false
++            ? 'SSH_EXEC_REJECTED'
++            : _sent
++                ? 'COMMAND_RESULT_UNKNOWN'
++                : reason ?? 'SSH_CHANNEL_OPEN_FAILED';
++    _result.complete(SSHOwnedExecResult(
++        sent: _sent,
++        exitCode: code,
++        terminated: term,
++        failure: failure,
++        truncated: _lost || (_sent && reason != null && _accepted != false)));
++    _cancel.cancel();
++    _send = null;
++    _command = null;
++    _consume = null;
++    if (!isRetired) {
++      _channel?.destroy();
++      if (!_openSent &&
++          _channel == null &&
++          _client._pendingChannelOpens
++              .fail(_id, SSHStateError('Cancelled before open'))) {
++        _client._channelIdAllocator.release(_id);
++        _client._execs.remove(_id);
++        _retire();
++      }
++    }
++  }
++
++  void _retire() {
++    if (!_retired.isCompleted) _retired.complete();
++  }
++}
++
 +enum SSHBoundedExecFailure {
++  localCapacity,
++  channelLimit,
++  openFailed,
 +  cancelled,
 +  timeout,
 +  outputLimit,
@@ -660,7 +1432,20 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +  SSHChannelController? _channel;
 +  Future<SSHBoundedExecResult> get result => _result.future;
 +
-+  void _start(Duration timeout) {
++  late final Duration Function() _now;
++  late final Duration _deadline;
++  bool get _expired => _now() >= _deadline;
++  bool _admit() {
++    if (_result.isCompleted) return false;
++    if (!_expired) return true;
++    _fail(SSHBoundedExecFailure.timeout);
++    return false;
++  }
++
++  void _start(Duration timeout, Duration Function()? monotonicNow) {
++    final clock = Stopwatch()..start();
++    _now = monotonicNow ?? () => clock.elapsed;
++    _deadline = _now() + timeout;
 +    _timer = Timer(timeout, () => _fail(SSHBoundedExecFailure.timeout));
 +    unawaited(_open());
 +  }
@@ -669,8 +1454,12 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +    final client = _client!;
 +    try {
 +      await client.authenticated;
-+      if (_result.isCompleted) return;
-+      final id = client._channelIdAllocator.allocate();
++      if (!_admit()) return;
++      if (client.ownedPacketBlocked) {
++        _fail(SSHBoundedExecFailure.unavailable);
++        return;
++      }
++      final id = client._allocateSessionId();
 +      _id = id; // Metadata precedes the first CHANNEL_OPEN write.
 +      final channel = await client._openChannel(
 +          id,
@@ -679,15 +1468,20 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +            initialWindowSize: 65536,
 +            maximumPacketSize: 32768,
 +          ));
-+      if (_result.isCompleted)
-+        return; // Late success was synchronously retired.
++      // An ACK can arrive before the timer callback. Never put a collector
++      // command into the transport's rekey queue past its admission budget.
++      if (!_admit()) return;
++      if (client.ownedPacketBlocked) {
++        _fail(SSHBoundedExecFailure.unavailable);
++        return;
++      }
 +      if (!await channel.sendExec(_command)) {
 +        _fail(SSHBoundedExecFailure.unavailable);
 +        return;
 +      }
-+      if (_result.isCompleted) return;
++      if (!_admit()) return;
 +      await channel.channel.done;
-+      if (_result.isCompleted) return;
++      if (!_admit()) return;
 +      if ((!_captureStatus && _exitCode != 0) ||
 +          !_sawStatus ||
 +          _invalidStatus) {
@@ -697,8 +1491,14 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +      _timer?.cancel();
 +      _result.complete(SSHBoundedExecResult._(
 +          _stdout.takeBytes(), _exitCode, null, _stderr.takeBytes()));
-+    } catch (_) {
-+      _fail(SSHBoundedExecFailure.invalidResponse);
++    } catch (error) {
++      _fail(switch (error) {
++        SSHChannelCapacityError() => SSHBoundedExecFailure.localCapacity,
++        SSHChannelOpenError(failureCode: 'SSH_CHANNEL_LIMIT') =>
++          SSHBoundedExecFailure.channelLimit,
++        SSHChannelOpenError() => SSHBoundedExecFailure.openFailed,
++        _ => SSHBoundedExecFailure.invalidResponse,
++      });
 +      final id = _id;
 +      if (id == null ||
 +          (!client._pendingChannelOpens.isWaiting(id) &&
@@ -714,8 +1514,9 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +      channel.destroy(); // Cancelled pending-open: close, never execute.
 +      return;
 +    }
++    if (!_admit()) return;
 +    channel.channel.setRequestHandler((request) {
-+      if (_result.isCompleted) return false;
++      if (!_admit()) return false;
 +      if (request.requestType == SSHChannelRequestType.exitStatus) {
 +        if (_sawStatus) _invalidStatus = true;
 +        _sawStatus = true;
@@ -727,7 +1528,7 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +  }
 +
 +  void _data(SSHChannelData data) {
-+    if (_result.isCompleted) return;
++    if (!_admit()) return;
 +    if (data.bytes.length > 65536 - _received) {
 +      _fail(SSHBoundedExecFailure.outputLimit);
 +      return; // Never buffer the crossing packet, even before exec ACK.
@@ -741,6 +1542,8 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 +
 +  void _fail(SSHBoundedExecFailure reason) {
 +    if (_result.isCompleted) return;
++    if (reason != SSHBoundedExecFailure.cancelled && _expired)
++      reason = SSHBoundedExecFailure.timeout;
 +    _timer?.cancel();
 +    _stdout.clear();
 +    _stderr.clear();
@@ -760,7 +1563,35 @@ diff --git a/lib/src/ssh_client.dart b/lib/src/ssh_client.dart
 diff --git a/lib/src/ssh_errors.dart b/lib/src/ssh_errors.dart
 --- a/lib/src/ssh_errors.dart
 +++ b/lib/src/ssh_errors.dart
-@@ -146,3 +146,24 @@
+@@ -105,6 +105,11 @@
+   SSHKeyDecryptError(super.message, [super.error]);
+ }
+ 
++/// The local channel budget was exhausted before CHANNEL_OPEN was sent.
++class SSHChannelCapacityError implements SSHError {
++  const SSHChannelCapacityError();
++}
++
+ /// Errors that happen when the library fails to open a channel.
+ class SSHChannelOpenError implements SSHError {
+   final int code;
+@@ -112,6 +117,15 @@
+   final String description;
+ 
+   SSHChannelOpenError(this.code, this.description);
++
++  // Resource shortage alone is not proof of a server-side session limit.
++  String get failureCode => switch (description.trim().toLowerCase()) {
++        'no more sessions' ||
++        'session limit reached' ||
++        'maxsessions exceeded' =>
++          'SSH_CHANNEL_LIMIT',
++        _ => 'SSH_CHANNEL_OPEN_FAILED',
++      };
+ 
+   @override
+   String toString() {
+@@ -146,3 +160,24 @@
      return 'SSHSocketError($error)';
    }
  }
@@ -861,7 +1692,7 @@ diff --git a/lib/src/ssh_owned_pty.dart b/lib/src/ssh_owned_pty.dart
 new file mode 100644
 --- /dev/null
 +++ b/lib/src/ssh_owned_pty.dart
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,392 @@
 +part of 'ssh_client.dart';
 +
 +/// Only this callback may cross from a plaintext action to an encrypted packet.
@@ -951,8 +1782,16 @@ new file mode 100644
 +  final int _id;
 +  final SSHOwnedPtyOptions options;
 +  final _opened = Completer<SSHOwnedPtySession>();
++  final _retired = Completer<void>();
++  bool get isRetired => _retired.isCompleted;
++  Future<void> get retired => _retired.future;
++  void _retire() {
++    if (!isRetired) _retired.complete();
++  }
++
 +  SSHChannelController? _channel;
-+  Timer? _timer;
++  bool get channelConfirmed => _channel != null;
++  Timer? _timer, _openTimer;
 +  final _elapsed = Stopwatch();
 +  Duration _started = Duration.zero;
 +  Duration get _now => options.monotonicNow?.call() ?? _elapsed.elapsed;
@@ -972,6 +1811,8 @@ new file mode 100644
 +      _stop('invalidArgument');
 +      return;
 +    }
++    _openTimer = Timer(
++        const Duration(seconds: 5), () => _stop('SSH_CHANNEL_OPEN_TIMEOUT'));
 +    _timer = Timer(options.timeout, () => _stop('timeout'));
 +    _elapsed.start();
 +    _started = _now;
@@ -988,8 +1829,12 @@ new file mode 100644
 +      SSHOwnedPacketWait? wait}) {
 +    final payload = message.encode();
 +    final started = _opened.isCompleted ? _now : _started;
-+    final timeout =
-+        _opened.isCompleted ? const Duration(seconds: 15) : options.timeout;
++    final timeout = _opened.isCompleted
++        ? const Duration(seconds: 15)
++        : message is SSH_Message_Channel_Open &&
++                options.timeout > const Duration(seconds: 5)
++            ? const Duration(seconds: 5)
++            : options.timeout;
 +    final control = wait ??
 +        SSHOwnedPacketWait(
 +            remaining: () => timeout - (_now - started),
@@ -1017,17 +1862,18 @@ new file mode 100644
 +      _check();
 +      final channel = await reply;
 +      _check();
-+      if (!await channel
-+          .ownedRequest(() => _send(SSH_Message_Channel_Request.pty(
-+                recipientChannel: channel.remoteId,
-+                termType: 'xterm-256color',
-+                termWidth: options.width,
-+                termHeight: options.height,
-+                termPixelWidth: 0,
-+                termPixelHeight: 0,
-+                termModes: Uint8List(0),
-+                wantReply: true,
-+              )))) throw const SSHOwnedPtyError('ptyDenied');
++      if (!await channel.ownedRequest((commit) => _send(
++          SSH_Message_Channel_Request.pty(
++            recipientChannel: channel.remoteId,
++            termType: 'xterm-256color',
++            termWidth: options.width,
++            termHeight: options.height,
++            termPixelWidth: 0,
++            termPixelHeight: 0,
++            termModes: Uint8List(0),
++            wantReply: true,
++          ),
++          committed: commit))) throw const SSHOwnedPtyError('ptyDenied');
 +      _check();
 +      final path = options.path;
 +      final request = path == null
@@ -1037,25 +1883,37 @@ new file mode 100644
 +              recipientChannel: channel.remoteId,
 +              wantReply: true,
 +              command: "exec '${path.replaceAll("'", "'\\''")}'");
-+      if (!await channel.ownedRequest(() => _send(request))) {
++      if (!await channel
++          .ownedRequest((commit) => _send(request, committed: commit))) {
 +        throw const SSHOwnedPtyError('shellDenied');
 +      }
 +      _check();
 +      _timer?.cancel();
 +      _opened.complete(SSHOwnedPtySession._(this, channel));
 +    } catch (error) {
-+      _stop(error is SSHOwnedPtyError ? error.reason : 'unavailable');
++      _stop(switch (error) {
++        SSHOwnedPtyError() => error.reason,
++        SSHChannelOpenError() => error.failureCode,
++        _ => 'unavailable',
++      });
 +    }
 +  }
 +
 +  void _accept(SSHChannelController channel) {
++    _openTimer?.cancel();
 +    _channel = channel;
-+    if (channel.remoteMaximumPacketSize <= 0) {
-+      _stop('invalidPacketSize');
-+      return;
-+    }
++    // A late OPEN_CONFIRMATION always needs CLOSE. _stop is idempotent
++    // and cannot close a channel that arrived after cancellation.
 +    if (_stopped) {
 +      channel.destroy();
++      return;
++    }
++    if (_now - _started >= const Duration(seconds: 5)) {
++      _stop('SSH_CHANNEL_OPEN_TIMEOUT');
++      return;
++    }
++    if (channel.remoteMaximumPacketSize <= 0) {
++      _stop('invalidPacketSize');
 +      return;
 +    }
 +    channel.channel.setRequestHandler((request) {
@@ -1072,16 +1930,21 @@ new file mode 100644
 +    try {
 +      options.onData(data.bytes);
 +    } catch (_) {
-+      _stop('outputLimit');
++      _stop('TERMINAL_PARSE_ERROR');
 +    }
 +  }
 +
 +  void cancel() => _stop('cancelled');
 +  void _stop(String reason) {
 +    if (_stopped) return;
++    if (_channel == null &&
++        _now - _started >= const Duration(seconds: 5) &&
++        reason != 'cancelled' &&
++        reason != 'invalidArgument') reason = 'SSH_CHANNEL_OPEN_TIMEOUT';
 +    _stopped = true;
 +    _cancellation.cancel();
 +    failure = reason;
++    _openTimer?.cancel();
 +    _timer?.cancel();
 +    if (!_opened.isCompleted) _opened.completeError(SSHOwnedPtyError(reason));
 +    _channel?.destroy();
@@ -1089,6 +1952,7 @@ new file mode 100644
 +      _client._pendingChannelOpens.fail(_id, SSHOwnedPtyError(reason));
 +      _client._channelIdAllocator.release(_id);
 +      _client._ownedPtys.remove(_id);
++      _retire();
 +    }
 +  }
 +}

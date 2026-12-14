@@ -7,6 +7,7 @@ import '../domain/actor.dart';
 import '../domain/app_operations.dart';
 import '../domain/canonical_state.dart';
 import '../domain/models.dart';
+import '../operations/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
 import '../storage/domain_repository.dart';
@@ -76,6 +77,21 @@ final class GrantOwner
   final DomainCommandGate Function() getGate;
   final ConnectionOwner connections;
   final GrantTransport transport;
+  final diagnostics = McpDiagnostics();
+  void recordFault(McpActor actor, McpFault fault) {
+    try {
+      if (isAuthorizedNow(actor))
+        diagnostics.record(grantOf(actor), utcNow(), fault);
+    } catch (_) {
+      // Diagnostics must never block cleanup, even when storage is unavailable.
+    }
+  }
+
+  bool get available => _transportReady && !_stopped;
+  SessionCounts sessionCounts(GrantKey? key) => switch (transport) {
+    final McpSessionStats stats => stats.countSessions(key),
+    _ => (active: 0, own: 0),
+  };
   final Future<Uint8List> Function(Uint8List, String) protect, unprotect;
   final String Function() newId;
   final int Function() utcNow;
@@ -443,11 +459,13 @@ final class GrantOwner
     UiActor actor,
     String clientId, {
     required bool confirmed,
-  }) => _owned(_revoke(actor, clientId, confirmed));
+    int? expectedVersion,
+  }) => _owned(_revoke(actor, clientId, confirmed, expectedVersion));
   Future<GrantInfo> _revoke(
     UiActor actor,
     String clientId,
     bool confirmed,
+    int? expectedVersion,
   ) async {
     await getGate().prepare(actor, (ctx) async {
       _admit();
@@ -455,6 +473,8 @@ final class GrantOwner
       await repository.write(
         (r) => ctx.linearize(() {
           final g = _grant(r, clientId);
+          if (expectedVersion != null && g.grantVersion != expectedVersion)
+            throw const OperationFailure(FailureCode.conflict);
           if (g.revokedAt == null) {
             g.revokedAt = utcNow();
             g.grantVersion = nextRevision(g.grantVersion);
@@ -532,6 +552,7 @@ final class GrantOwner
 
   Future<void> _close(String clientId) async {
     _quarantine.add(clientId);
+    diagnostics.forget(clientId);
     onClientInvalidated?.call(clientId);
     final work = _closures.putIfAbsent(clientId, () {
       final job = Future.wait([
@@ -629,7 +650,17 @@ final class GrantOwner
             current.grantVersion != version ||
             current.expiresAt > utcNow())
           return;
-        await _close(clientId);
+        await Future.wait([
+          _close(clientId),
+          repository.write<void>((r) {
+            final grant = r.grant(clientId), now = utcNow();
+            if (grant != null &&
+                grant.grantVersion == version &&
+                grant.expiresAt <= now) {
+              r.cancelChecks(clientId: clientId, version: version, at: now);
+            }
+          }),
+        ]);
       }),
     ).ignore();
   }

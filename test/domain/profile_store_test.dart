@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/app_operations.dart';
+import 'package:serverdeck/storage/records.dart';
 import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/domain/receipt_book.dart';
 
@@ -16,6 +17,27 @@ void main() {
     h = ProfileHarness();
   });
   tearDown(() => h.dispose());
+  test(
+    'check admitted while deletion waits for gate prevents SSH invalidation',
+    () async {
+      final id = (await h.create()).value!.entityId;
+      h.connections.beforeCloseAdmission = () async {
+        h.repository.state.checks['check'] = CheckRecord()
+          ..profileId = id
+          ..checkId = 'check'
+          ..stages = [CheckStage()..state = 'checking'];
+      };
+      final result = await h.owner.deleteProfile(
+        h.actors.ui,
+        id,
+        expectedRevision: 1,
+        confirmed: true,
+      );
+      expect(result.error?.code, FailureCode.conflict);
+      expect(h.connections.closeCalls, 0);
+      expect(h.repository.state.profiles.containsKey(id), isTrue);
+    },
+  );
 
   test(
     'receipt lookup inside close admission closes the last pre-admission race',

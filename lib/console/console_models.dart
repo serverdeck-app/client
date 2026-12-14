@@ -140,7 +140,92 @@ final class ConsoleProfilesValue extends ConsoleProjection {
   };
 }
 
-final class ConsoleActionValue extends ConsoleProjection {
+final class ConsoleTask {
+  const ConsoleTask(
+    this.id, {
+    this.reuse = true,
+    this.autoClose = true,
+    this.idleTimeoutMs = 300000,
+  });
+  final String id;
+  final bool reuse, autoClose;
+  final int idleTimeoutMs;
+  static bool validId(String id) =>
+      RegExp(r'^[A-Za-z0-9._-]{1,128}$').hasMatch(id);
+  bool get valid =>
+      validId(id) && idleTimeoutMs >= 30000 && idleTimeoutMs <= 1800000;
+  Map<String, Object> toJson() => {
+    'taskId': id,
+    'reuse': reuse,
+    'autoClose': autoClose,
+    'idleTimeoutMs': idleTimeoutMs,
+  };
+}
+
+sealed class ConsoleMutationValue extends ConsoleProjection {
+  const ConsoleMutationValue();
+  ConsoleMutationValue asReplay();
+}
+
+final class ConsoleHeartbeatValue extends ConsoleMutationValue {
+  const ConsoleHeartbeatValue(this.expiresAt);
+  final String expiresAt;
+  @override
+  ConsoleHeartbeatValue asReplay() => this;
+  @override
+  Map<String, Object?> toJson() => {'expiresAt': expiresAt};
+}
+
+final class ConsoleCleanupValue extends ConsoleMutationValue {
+  ConsoleCleanupValue(
+    List<String> closed,
+    List<String> pending,
+    List<String> skipped,
+  ) : closedIds = List.unmodifiable(closed),
+      pendingIds = List.unmodifiable(pending),
+      skippedIds = List.unmodifiable(skipped);
+  final List<String> closedIds, pendingIds, skippedIds;
+  @override
+  ConsoleCleanupValue asReplay() => this;
+  @override
+  Map<String, Object?> toJson() => {
+    'closedIds': closedIds,
+    'pendingIds': pendingIds,
+    'skippedIds': skippedIds,
+  };
+}
+
+final class ConsoleCapacityValue extends ConsoleProjection {
+  const ConsoleCapacityValue({
+    required this.profileUsed,
+    required this.profileLimit,
+    required this.appUsed,
+    required this.appLimit,
+    required this.sshUsed,
+    required this.sshLocalLimit,
+    required this.cleanupPending,
+  });
+  final int profileUsed,
+      profileLimit,
+      appUsed,
+      appLimit,
+      sshUsed,
+      sshLocalLimit,
+      cleanupPending;
+  @override
+  Map<String, Object?> toJson() => {
+    'profileUsed': profileUsed,
+    'profileLimit': profileLimit,
+    'appUsed': appUsed,
+    'appLimit': appLimit,
+    'sshUsed': sshUsed,
+    'sshLocalLimit': sshLocalLimit,
+    'sshRemoteLimit': null,
+    'cleanupPending': cleanupPending,
+  };
+}
+
+final class ConsoleActionValue extends ConsoleMutationValue {
   const ConsoleActionValue({
     required this.sessionId,
     required this.generation,
@@ -157,6 +242,7 @@ final class ConsoleActionValue extends ConsoleProjection {
   final int generation, acceptedBytes, operationSequence;
   final bool replayed;
   final String? leaseToken;
+  @override
   ConsoleActionValue asReplay() => ConsoleActionValue(
     sessionId: sessionId,
     generation: generation,

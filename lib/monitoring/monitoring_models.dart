@@ -11,6 +11,9 @@ enum MetricKind {
 }
 
 enum MonitoringReason {
+  localCapacity,
+  channelLimit,
+  openFailed,
   waiting,
   baseline,
   unsupportedOs,

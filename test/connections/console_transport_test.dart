@@ -16,6 +16,95 @@ import 'package:serverdeck/runtime/owned_work.dart';
 import '../fixtures/ssh_auth_peer.dart';
 
 void main() {
+  test(
+    'exec authorization is rechecked after OPEN, inside raw packet admission',
+    () async {
+      final key = parsePrivateKey(
+        File('test/fixtures/ssh/ed25519.txt').readAsBytesSync(),
+      );
+      final peer = MemoryAuthPeer(hostKey: key.key);
+      final verifier = HostSignatureVerifier(), signer = PrivateSigner();
+      final hold = Completer<void>(), entered = Completer<void>();
+      final commands = <String>[];
+      var id = -1;
+      var allowed = true;
+      void send(SSHMessage message) => peer.sendChannelPacket(message.encode());
+      peer.onChannelPacket = (bytes) {
+        if (bytes.first == 90) {
+          id = SSH_Message_Channel_Open.decode(bytes).senderChannel;
+          send(
+            SSH_Message_Channel_Confirmation(
+              recipientChannel: id,
+              senderChannel: 17,
+              initialWindowSize: 65536,
+              maximumPacketSize: 32768,
+              data: Uint8List(0),
+            ),
+          );
+        } else if (bytes.first == 98) {
+          final r = SSH_Message_Channel_Request.decode(bytes);
+          commands.add(r.command!);
+          send(SSH_Message_Channel_Success(recipientChannel: id));
+          send(
+            SSH_Message_Channel_Request.exitStatus(
+              recipientChannel: id,
+              exitStatus: 0,
+            ),
+          );
+          send(SSH_Message_Channel_EOF(recipientChannel: id));
+        } else if (bytes.first == 97) {
+          send(SSH_Message_Channel_Close(recipientChannel: id));
+        }
+      };
+      final transport = StrictSshTransport(
+        allowClassicalSsh: true,
+        socket: peer,
+        username: 'unit',
+        credential: PasswordCredential(
+          Uint8List.fromList(utf8.encode('synthetic-password')),
+        ),
+        verifier: verifier,
+        signer: signer,
+        admitWrite: (write) async {
+          if (id >= 0 && !hold.isCompleted) {
+            if (!entered.isCompleted) entered.complete();
+            await hold.future;
+          }
+          write();
+        },
+        checkAuthentication: () {},
+        verifyHost: (_) async => true,
+        changedHost: (_) async {},
+        requestPassphrase: () async => null,
+        remainingBudget: () => const Duration(seconds: 30),
+        cancellation: WorkCancellation(),
+      );
+      try {
+        await transport.authenticated;
+        final denied = transport.startCommand('stale', (_, _) {}, () {
+          if (!allowed) throw const WorkCancelled();
+        });
+        await entered.future;
+        allowed = false;
+        hold.complete();
+        expect((await denied.result).sent, isFalse);
+        await denied.retired;
+        expect(commands, isEmpty);
+        final next = transport.startCommand('next', (_, _) {}, () {});
+        expect((await next.result).exitCode, 0);
+        await next.retired;
+        expect(commands, ['next']);
+        expect(transport.channelCapacity.used, 0);
+      } finally {
+        if (!hold.isCompleted) hold.complete();
+        await transport.close();
+        await peer.close();
+        await verifier.dispose();
+        await signer.dispose();
+      }
+    },
+  );
+
   test('lease is rechecked at raw packet admission and denied data does not break cipher', () async {
     final key = parsePrivateKey(
       File('test/fixtures/ssh/ed25519.txt').readAsBytesSync(),

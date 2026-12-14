@@ -444,12 +444,26 @@ void main() {
     expect(cursor, isNull);
     expect(seen.length, 30);
   });
-  test('registry version 5 retains the original tools with the documented additions', () {
-    expect(registry['contractVersion'], 5);
-    expect(schemas.tools.length, 28);
+  test('registry version 6 retains the original tools with the documented additions', () {
+    expect(registry['contractVersion'], 6);
+    expect(schemas.tools.length, ToolSchemas.names.length);
     final original =
         jsonDecode(jsonEncode(schemas.tools.take(21).toList())) as List;
     for (final tool in original) {
+      final error = tool['outputSchema'][r'$defs']['Error'] as Map;
+      for (final key in [
+        'stage',
+        'reason',
+        'suggestedAction',
+        'retryAfterMs',
+        'operationId',
+      ]) {
+        expect((error['properties'] as Map).remove(key), isNotNull);
+        expect(
+          (error['required'] as List).remove(key),
+          !['retryAfterMs', 'operationId'].contains(key),
+        );
+      }
       final definition =
           (tool['outputSchema'][r'$defs'] as Map)['ConnectionView'];
       if (definition == null) continue;
@@ -490,6 +504,11 @@ void main() {
     final openTool = original.singleWhere(
       (tool) => tool['name'] == 'console.open',
     );
+    final openInput = openTool['inputSchema'] as Map;
+    expect(openInput.remove('oneOf'), hasLength(2));
+    for (final key in ['taskId', 'autoClose', 'reuse', 'idleTimeoutMs']) {
+      expect((openInput['properties'] as Map).remove(key), isNotNull);
+    }
     final action =
         openTool['outputSchema'][r'$defs']['Action']['properties'] as Map;
     expect(action.remove('capacityWarning'), {'type': 'string'});

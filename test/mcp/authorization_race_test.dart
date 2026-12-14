@@ -5,6 +5,45 @@ import 'package:serverdeck/domain/models.dart';
 import '../fixtures/feature_harness.dart';
 
 void main() {
+  test(
+    'operation consent for an old grant cannot revoke its replacement',
+    () async {
+      final h = FeatureHarness();
+      try {
+        final original = await h.grants.issue(
+          h.actors.ui,
+          'First',
+          confirmed: true,
+        );
+        await h.grants.setEnabled(h.actors.ui, true);
+        final replacement = await h.grants.rotate(
+          h.actors.ui,
+          original.clientId,
+          confirmed: true,
+        );
+        await expectLater(
+          h.grants.revoke(
+            h.actors.ui,
+            original.clientId,
+            confirmed: true,
+            expectedVersion: original.version,
+          ),
+          throwsA(featureFailure(FailureCode.conflict)),
+        );
+        expect(
+          h.grants.isAuthorizedNow(
+            h.actors.mcp(
+              clientId: original.clientId,
+              grantVersion: replacement.version,
+            ),
+          ),
+          isTrue,
+        );
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
   test('snapshot restart preserves clock revocation and only explicit rotation restores one client', () async {
     final h = FeatureHarness();
     FeatureHarness? restored;

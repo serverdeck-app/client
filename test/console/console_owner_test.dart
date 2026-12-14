@@ -48,7 +48,15 @@ void main() {
         await featureTurns();
         port.openings.last.ready.completeError(ConsoleOpenFailure(code));
         await featureTurns();
-        expect(owner.sessionsFor(profile).single.reason, code.name);
+        expect(owner.sessionsFor(profile).single.reason, switch (code) {
+          ConsoleOpenFailureCode.sshLocalCapacity => 'SSH_LOCAL_CAPACITY',
+          ConsoleOpenFailureCode.sshChannelLimit => 'SSH_CHANNEL_LIMIT',
+          ConsoleOpenFailureCode.sshChannelOpenTimeout =>
+            'SSH_CHANNEL_OPEN_TIMEOUT',
+          ConsoleOpenFailureCode.sshChannelOpenFailed =>
+            'SSH_CHANNEL_OPEN_FAILED',
+          _ => code.name,
+        });
         expect(owner.sessionsFor(profile).single.state, 'error');
         await owner.closeConsole(
           caller,
@@ -60,6 +68,22 @@ void main() {
       expect(port.openings.length, ConsoleOpenFailureCode.values.length);
     },
   );
+  for (final reason in ['OUTPUT_BUFFER_FULL', 'TERMINAL_PARSE_ERROR']) {
+    test('terminal reports $reason independently', () async {
+      await owner.openConsole(ConsoleCaller.ui(h.actors.ui), profile);
+      await featureTurns();
+      port.openings.single.channel.emit(
+        reason == 'OUTPUT_BUFFER_FULL'
+            ? List.filled(1048577, 65)
+            : utf8.encode('\x1b[9999999C'),
+      );
+      await featureTurns();
+      final session = owner.sessionsFor(profile).single;
+      expect(session.state, 'error');
+      expect(session.reason, reason);
+      expect(session.partial, isTrue);
+    });
+  }
   test(
     'list does not connect or open; explicit open shares one engine output',
     () async {

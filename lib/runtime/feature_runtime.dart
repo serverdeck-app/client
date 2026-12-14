@@ -21,6 +21,10 @@ import '../mcp/grant_owner.dart';
 import '../mcp/pipe_adapter.dart';
 import '../mcp/router.dart';
 import '../mcp/tool_schemas.dart';
+import '../operations/models.dart';
+import '../operations/operation_store.dart';
+import '../operations/operation_owner.dart';
+import '../operations/admin_tools.dart';
 import '../profiles/credential_input.dart';
 import '../profiles/key_parse_worker.dart';
 import '../profiles/profile_owner.dart';
@@ -178,6 +182,13 @@ final class FeatureRuntime implements RuntimeCapability {
 
   void _buildDesktop() {
     final platform = this.platform;
+    operationStore = OperationStore(
+      repository: repository,
+      utcNow: utcNow,
+      newId: newId,
+      protect: platform.protect,
+      unprotect: platform.unprotect,
+    );
     pipe = McpPipeAdapter(
       port: NativeMcpPipePort(platform),
       ownerEpoch: platform.epoch,
@@ -201,7 +212,23 @@ final class FeatureRuntime implements RuntimeCapability {
       userSid: platform.context.userSid,
       logonSid: platform.context.logonSid,
       exePath: platform.context.exePath,
-      onClientInvalidated: (clientId) => consoles.invalidateClient(clientId),
+      onClientInvalidated: (clientId) {
+        commands.invalidateClient(clientId);
+        consoles.invalidateClient(clientId);
+      },
+    );
+    commands = OperationOwner(
+      sshState: (id) => connections.connection(id).state.name,
+      sshChanges: connections.changes,
+      software: software,
+      store: operationStore,
+      port: connections,
+      state: state,
+      actors: actors,
+      activity: updateActivity,
+      now: _connectionClock,
+      schedule: _connectionSchedule ?? ((d, f) => Timer(d, f).cancel),
+      recordFault: grants.recordFault,
     );
     consoleSettings = ConsoleSettingsOwner(
       actors: actors,
@@ -210,6 +237,8 @@ final class FeatureRuntime implements RuntimeCapability {
       onChanged: () => consoles.configurationChanged(),
     );
     consoles = ConsoleOwner(
+      onFault: (actor, code) =>
+          grants.recordFault(actor, McpFault.classify('console.open', code)),
       actors: actors,
       gate: gate,
       state: state,
@@ -240,6 +269,7 @@ final class FeatureRuntime implements RuntimeCapability {
       currentVersion: platform.context.release,
     );
     _capabilities.insertAll(1, [
+      commands,
       consoles,
       consoleSettings,
       updates,
@@ -261,6 +291,8 @@ final class FeatureRuntime implements RuntimeCapability {
   final CreateSshConnection? _createTransport;
   final Duration Function()? _connectionClock;
   final ScheduleOwnedDeadline? _connectionSchedule;
+  OperationOwner? get commandOwner =>
+      capabilities.supportsMcp ? commands : null;
   GrantOwner? get grantOwner => capabilities.supportsMcp ? grants : null;
   MonitoringOwner? get monitoringOwner =>
       capabilities.supportsMonitoring ? monitoring : null;
@@ -323,6 +355,8 @@ final class FeatureRuntime implements RuntimeCapability {
   late final ConnectionOwner connections;
   late final ProfileOwner profiles;
   late final TrustOwner trust;
+  late final OperationStore operationStore;
+  late final OperationOwner commands;
   late final GrantOwner grants;
   late final McpPipeAdapter pipe;
   late final OwnedAppOperations operations;
@@ -350,6 +384,15 @@ final class FeatureRuntime implements RuntimeCapability {
   Future<void> initialize() async {
     if (_initialized || _stopped) return;
     _registrationClosed = true;
+    if (capabilities.supportsMcp) {
+      // A damaged journal must not disable profile access or ordinary MCP reads.
+      try {
+        await operationStore.initialize();
+      } on OperationException {
+        // system.status reports storageReady=false. No command may be admitted.
+      }
+      if (_stopped) return;
+    }
     await sync?.initialize();
     if (_stopped) return;
     if (!capabilities.supportsMcp) {
@@ -360,6 +403,9 @@ final class FeatureRuntime implements RuntimeCapability {
     await journals.start();
     try {
       router = McpRouter(
+        admin: AdminTools(commands, journals, monitoring),
+        storageReady: () => operationStore.ready,
+        commands: commands,
         software: software,
         operations: operations,
         consoles: consoles,
@@ -445,6 +491,7 @@ final class FeatureRuntime implements RuntimeCapability {
     await closeSessions();
     await drain();
     await _each((c) => c.dispose());
+    if (capabilities.supportsMcp) operationStore.dispose();
     signer.dispose();
     repository.disposeNotifications();
   }

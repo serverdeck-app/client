@@ -34,6 +34,9 @@ enum FailureCode {
   consoleNotFound('CONSOLE_NOT_FOUND'),
   consoleInactive('CONSOLE_INACTIVE'),
   consoleInputBusy('CONSOLE_INPUT_BUSY'),
+  consoleOwnedByUser('CONSOLE_OWNED_BY_USER'),
+  consoleOwnedByOtherClient('CONSOLE_OWNED_BY_OTHER_CLIENT'),
+  consoleCleanupPending('CONSOLE_CLEANUP_PENDING'),
   consoleReplayExpired('CONSOLE_REPLAY_EXPIRED');
 
   const FailureCode(this.wire);

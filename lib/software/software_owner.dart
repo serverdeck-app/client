@@ -27,6 +27,12 @@ final class SoftwareOwner implements RuntimeCapability, Listenable {
       if (!_stopped && !_disposed) _notifier.value++;
     });
   }
+
+  /// Available on the desktop owner with protected local observations.
+  Future<Map<String, dynamic>?> Function(UiActor, String, String?, int?)?
+  latestCheck;
+  Future<Map<String, dynamic>> Function(UiActor, String, String?, String?)?
+  checkHistory;
   final DomainCommandGate gate;
   final DomainRepository repository;
   final ReceiptBook receipts;
@@ -276,6 +282,37 @@ final class SoftwareOwner implements RuntimeCapability, Listenable {
       },
     };
     return utf8.encode(jsonEncode(reply)).length <= 1048576 - 8192;
+  }
+
+  /// Called only inside the same transaction as the verified check stage.
+  bool recordCheckedVersion(
+    DomainTransaction r,
+    McpActor actor,
+    SoftwareCardRecord card,
+    String version,
+  ) {
+    _admit();
+    if (card.version == version) return true;
+    card
+      ..version = version
+      ..revision = nextRevision(card.revision)
+      ..updatedAt = utcNow();
+    try {
+      SoftwareCardView(card, currentTarget: true);
+    } on OperationFailure {
+      return false;
+    }
+    r.putSoftwareCard(card, fromCheck: true);
+    _event(r, actor, card, 'updated', ['version']);
+    SyncRepository.markDirty(r);
+    r.pruneSoftwareEvents(softwareEventLimit);
+    final settings = r.settings;
+    r.putSettings(
+      settings
+        ..dataRevision = nextRevision(settings.dataRevision)
+        ..profilesListRevision = nextRevision(settings.profilesListRevision),
+    );
+    return true;
   }
 
   Future<OperationResult<MutationValue>> save(

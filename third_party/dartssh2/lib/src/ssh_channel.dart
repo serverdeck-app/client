@@ -41,6 +41,10 @@ class SSHChannelController {
   /// Used only by the application monitoring channel; ordinary streams unchanged.
   final void Function(SSHChannelData)? onData;
   final void Function()? onAbort;
+  final void Function(bool)? onExecReply;
+  final void Function()? onExecEOF;
+  final bool Function()? allowOwnedData;
+  final Future<void> Function(SSHMessage, int)? ownedUpload;
 
   SSHChannelController({
     required this.localId,
@@ -53,6 +57,10 @@ class SSHChannelController {
     this.onFlush,
     this.onData,
     this.onAbort,
+    this.onExecReply,
+    this.onExecEOF,
+    this.ownedUpload,
+    this.allowOwnedData,
     this.printDebug,
   }) {
     if (remoteInitialWindowSize > 0) {
@@ -137,6 +145,8 @@ class SSHChannelController {
   bool _boundedReplyExpected = false;
   final _ownedWindowListeners = <void Function()>{};
   int get ownedRemoteWindow => _remoteWindow;
+  bool get awaitingPeerClose => _hasSentClose;
+
   bool get ownedClosed => _done.isCompleted || _hasSentEOF;
   void commitOwnedWindow(int bytes) {
     _remoteWindow -= bytes;
@@ -153,14 +163,15 @@ class SSHChannelController {
     }
   }
 
-  Future<bool> ownedRequest(Future<void> Function() send) async {
+  Future<bool> ownedRequest(Future<void> Function(void Function()) send) async {
     _terminalState.throwIfTerminated();
     if (_boundedReplyExpected) throw SSHStateError('Concurrent owned request');
-    _boundedReplyExpected = true;
     final reply = Future<bool>.value(_requestReplyQueue.next);
     reply.ignore();
     try {
-      await send();
+      await send(() {
+        _boundedReplyExpected = true;
+      });
       return await reply;
     } catch (_) {
       destroy();
@@ -401,6 +412,10 @@ class SSHChannelController {
       return;
     }
 
+    if (type == null && allowOwnedData?.call() == false) {
+      destroy();
+      return;
+    }
     final dataKind = type == null ? 'data' : 'extended data';
     if (data.length > localMaximumPacketSize) {
       _failChannel(
@@ -459,11 +474,21 @@ class SSHChannelController {
     printDebug?.call('SSHChannel._handleRequest: ${request.requestType}');
 
     final success = _requestHandler(request);
-    if (!request.wantReply) return;
+    if (!request.wantReply || _hasSentClose) return;
     success ? _sendRequestSuccess() : _sendRequestFailure();
   }
 
+  void sendOwnedEOF() => _sendEOFIfNeeded();
+  void requestOwnedClose() {
+    _sendEOFIfNeeded();
+    _sendCloseIfNeeded();
+  }
+
   void _handleRequestSuccessMessage() {
+    if (onExecReply != null) {
+      onExecReply!(true);
+      return;
+    }
     printDebug?.call('SSHChannel._handleRequestSuccessMessage');
     if (onData != null) {
       if (!_boundedReplyExpected) {
@@ -476,6 +501,10 @@ class SSHChannelController {
   }
 
   void _handleRequestFailureMessage() {
+    if (onExecReply != null) {
+      onExecReply!(false);
+      return;
+    }
     printDebug?.call('SSHChannel._handleRequestFailureMessage');
     if (onData != null) {
       if (!_boundedReplyExpected) {
@@ -490,6 +519,7 @@ class SSHChannelController {
   void _handleEOFMessage() {
     printDebug?.call('SSHChannel._handleEOFMessage');
     _remoteStream.close();
+    onExecEOF?.call();
   }
 
   void _handleCloseMessage() {
@@ -549,7 +579,7 @@ class SSHChannelController {
   void _sendWindowAdjustIfNeeded({bool force = false}) {
     printDebug?.call('SSHChannel._sendWindowAdjustIfNeeded');
 
-    if (_done.isCompleted) return;
+    if (_done.isCompleted || _hasSentClose) return;
     if (onData == null && _remoteStream.isPaused) return;
 
     final bytesToAdd = localInitialWindowSize - _localWindow;
@@ -601,9 +631,14 @@ class SSHChannelController {
               data: data.bytes,
             );
 
-      sendMessage(message);
-
-      _remoteWindow -= data.bytes.length;
+      final guarded = ownedUpload;
+      if (guarded != null) {
+        await guarded(message, data.bytes.length);
+        if (ownedClosed) return;
+      } else {
+        sendMessage(message);
+        _remoteWindow -= data.bytes.length;
+      }
     }
   });
 

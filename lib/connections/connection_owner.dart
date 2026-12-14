@@ -6,6 +6,9 @@ import 'package:dartssh2/dartssh2.dart';
 
 import '../domain/actor.dart';
 import '../console/console_port.dart';
+import '../operations/command_port.dart';
+import '../operations/file_port.dart';
+import '../operations/operation_store.dart' show OperationException;
 import '../domain/app_operations.dart';
 import '../domain/models.dart';
 import '../journals/journal_models.dart';
@@ -184,6 +187,7 @@ final class ConnectionOwner
         RuntimeCapability,
         MonitoringConnectionPort,
         JournalConnectionPort,
+        CommandPort,
         ConsoleConnectionPort {
   ConnectionOwner({
     required this.actors,
@@ -228,6 +232,9 @@ final class ConnectionOwner
   static const maxReconnectAttemptNumber = 9007199254740991;
   static const reconnectStableDuration = Duration(minutes: 1);
   Duration get _elapsed => _now?.call() ?? _clock.elapsed;
+  int get connectedCount => _entries.keys
+      .where((id) => connection(id).state == ConnectionState.connected)
+      .length;
   final _entries = <String, _ConnectionEntry>{}, _generations = <String, int>{};
   final _live = <_ConnectionEntry>{}, _pending = <Future<void>>{};
   UpdateActivity? updateActivity;
@@ -240,6 +247,63 @@ final class ConnectionOwner
   @override
   Stream<ConsoleInvalidation> get consoleInvalidations =>
       _consoleChanges.stream;
+
+  @override
+  CommandBinding bindCommand(Actor actor, String profileId) {
+    _validateProfile(profileId);
+    final entry = _entries[profileId];
+    if (entry == null ||
+        entry.state != ConnectionState.connected ||
+        entry.sessionId == null ||
+        entry.transport == null ||
+        entry.transport!.isClosed)
+      throw const OperationException('NOT_CONNECTED');
+    void check() {
+      if (!getState().isAuthorizedNow(actor))
+        throw const OperationFailure(FailureCode.accessRevoked);
+      _checkSyncAuto(profileId);
+      _check(entry, auth: true);
+      if (entry.state != ConnectionState.connected ||
+          entry.sessionId == null ||
+          entry.transport == null ||
+          entry.transport!.isClosed ||
+          isQuarantined(entry.endpointId)) {
+        throw const OperationFailure(FailureCode.conflict);
+      }
+    }
+
+    check();
+    final transport = entry.transport;
+    if (transport is! CommandTransport)
+      throw const OperationFailure(FailureCode.unsupportedServer);
+    final commands = transport as CommandTransport;
+    return CommandBinding(
+      check: check,
+      available: () {
+        check();
+        return commands.commandSlotAvailable;
+      },
+      startFiles: transport is FileTransport
+          ? (guard) {
+              check();
+              guard();
+              return (transport as FileTransport).startFiles(() {
+                check();
+                guard();
+              });
+            }
+          : null,
+      start: (command, sink, guard) {
+        void admit() {
+          check();
+          guard();
+        }
+
+        admit();
+        return commands.startCommand(command, sink, admit);
+      },
+    );
+  }
 
   @override
   ConsoleConnectionBinding bindConsole(Actor actor, String profileId) {
@@ -269,6 +333,10 @@ final class ConnectionOwner
       fence: e.fence,
       check: check,
       isTransportClosed: () => transport.isClosed,
+      capacity: () {
+        check();
+        return (transport as ConsoleSshConnection).channelCapacity;
+      },
       open: ({String? path, required onData, required guard}) {
         check();
         return (transport as ConsoleSshConnection).openConsole(
@@ -1289,6 +1357,7 @@ final class ConnectionOwner
     String profileId,
     int expectedRevision, {
     MutationValue? Function(CommandContext)? findReplay,
+    void Function()? beforeInvalidate,
   }) async {
     final intent = await getGate().prepare(actor, (context) {
       final replay = findReplay?.call(context);
@@ -1302,6 +1371,7 @@ final class ConnectionOwner
       late VersionFence fence;
       late ConnectionCleanup batch;
       context.linearize(() {
+        beforeInvalidate?.call();
         final e = _entries[profileId];
         _consoleInvalidate(profileId, clear: true);
         if (e != null)

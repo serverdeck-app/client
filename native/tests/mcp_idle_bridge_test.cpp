@@ -12,7 +12,7 @@ const std::string initialized = Wrap(R"({"jsonrpc":"2.0","method":"notifications
 const std::string initializedResult = Wrap(R"({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":false}}}})");
 const std::string call = Wrap(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"synthetic.mutation","arguments":{}}})");
 struct Fixture {
-  uint64_t now = 0;
+  uint64_t now = 0, sendCost = 0;
   int connects = 0, disconnects = 0;
   bool deny = false, failSend = false;
   int64_t version = 1;
@@ -22,7 +22,7 @@ struct Fixture {
   Fixture() : bridge(IdleBridgePorts{
     [&] { ++connects; if (deny) throw BoundaryFailure{22}; return version; },
     [&] { ++disconnects; },
-    [&](const std::string& value) { if (failSend) throw EndOfStream{}; sent.push_back(value); },
+    [&](const std::string& value) { if (failSend) throw EndOfStream{}; sent.push_back(value); now += sendCost; },
     [&](const std::string& value) { output.push_back(value); },
     [&] { if (replies.empty()) throw EndOfStream{}; auto result = replies.front(); replies.pop_front(); return result; },
     [&] { return now; }}) {}
@@ -59,6 +59,71 @@ void QueueUnits() {
 }
 void Units() {
   QueueUnits();
+  { // A page of twenty 8 KiB instruction fields fits only with Dart's short escapes.
+    Check(Encode(Json("\n\t\r\b\f\x01")) == R"("\n\t\r\b\f\u0001")");
+    Fixture f; f.Start(); f.bridge.Input(call);
+    Json::Array rows;
+    const std::string controls = "\n\t\r\b\f";
+    for (size_t i = 0; i < 20; ++i)
+      rows.push_back(Json::Object{{"updateInstructions","x" + std::string(8191, controls[i % controls.size()])}});
+    const Json structured = Json::Object{{"ok",true},{"value",Json::Object{{"items",rows}}}};
+    const Json content = Json::Array{Json::Object{{"type","text"},{"text",Encode(structured)}}};
+    const Json response = Json::Object{{"jsonrpc","2.0"},{"id",1},{"result",Json::Object{
+      {"content",content},{"structuredContent",structured},{"isError",false}}}};
+    f.bridge.Output(Encode(Json::Object{{"kind","mcp"},{"payload",response}}));
+    Check(f.output.back().size() <= 1024 * 1024);
+    const auto result = Decode(f.output.back()).at("result");
+    const auto& text = std::get<Json::Array>(result.at("content").value).front().at("text").string();
+    Check(text == Encode(structured) && text == Encode(result.at("structuredContent")));
+  }
+  { BridgeFrames queued;
+    queued.Push(Wrap(R"({"jsonrpc":"2.0","method":"notifications/cancelled","extra":true,"params":{"requestId":1000000}})"));
+    Check(!queued.Cancelled(Json(1000000)));
+    queued.Push(Wrap(R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1e6}})"));
+    Check(queued.Cancelled(Json(1000000)));
+    Check(!queued.Cancelled(Json("1000000"))); }
+  { Fixture f; f.Start(); f.bridge.Input(call);
+    f.bridge.Input(Wrap(R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}})"));
+    f.bridge.Recover();
+    Check(Decode(f.output.back()).at("error").at("message").string() == "REQUEST_OUTCOME_UNKNOWN");
+    Check(std::count(f.sent.begin(), f.sent.end(), call) == 1); }
+  const auto read = Wrap(R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"profiles.list","arguments":{}}})");
+  { Fixture f; f.Start(); f.bridge.Input(read);
+    f.bridge.Input(Wrap(R"({"jsonrpc":"2.0","id":3,"method":"ping"})"));
+    f.replies.push_back(initializedResult);
+    f.sendCost = 1700; // 3400 ms to initialize, 5100 after first replay.
+    Reject([&] { f.bridge.Recover(); });
+    Check(f.sent.size() == 7);
+    Check(Decode(f.output.back()).at("error").at("message").string() == "APP_UNAVAILABLE"); }
+  { Fixture f; f.Start();
+    const auto largeRead = [](int id) {
+      return Encode(Json::Object{{"kind","mcp"},{"payload",Json::Object{
+        {"jsonrpc","2.0"},{"id",id},{"method","ping"},
+        {"params",Json::Object{{"_meta",Json::Object{{"data",std::string(1100000, 'x')}}}}}}}});
+    };
+    const auto first = largeRead(1), second = largeRead(2);
+    f.bridge.Input(first); f.bridge.Input(second);
+    f.replies.push_back(initializedResult); f.bridge.Recover();
+    Check(f.sent.size() == 8 && f.sent[6] == first && f.sent[7] == second);
+    Check(f.output.size() == 1); }
+  { Fixture f; f.Start(); f.now = 3600000; Check(f.bridge.Park());
+    f.replies.push_back(initializedResult); f.bridge.Input(read);
+    Check(f.sent.back() == read && f.connects == 2); }
+  { Fixture f; f.Start(); f.bridge.Input(call); f.bridge.Input(read);
+    f.replies.push_back(initializedResult); f.bridge.Recover();
+    Check(f.connects == 2 && f.sent.back() == read);
+    Check(std::count(f.sent.begin(), f.sent.end(), call) == 1);
+    Check(Decode(f.output.back()).at("id").integer() == 1);
+    Check(Decode(f.output.back()).at("error").at("message").string() == "REQUEST_OUTCOME_UNKNOWN");
+    f.bridge.Recover();
+    Check(f.connects == 2 && Decode(f.output.back()).at("error").at("message").string() == "APP_UNAVAILABLE"); }
+  { Fixture f; f.Start(); f.bridge.Input(read);
+    f.bridge.Input(Wrap(R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}})"));
+    f.bridge.Recover(); Check(std::count(f.sent.begin(), f.sent.end(), read) == 1); }
+  { Fixture f; f.Start(); f.bridge.Input(read);
+    f.replies.push_back(Wrap(R"({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"version":"new"}}})"));
+    Reject([&] { f.bridge.Recover(); });
+    Check(Decode(f.output.back()).at("error").at("message").string() == "REINITIALIZE_REQUIRED"); }
   { Fixture f; f.Start();
     const auto large = std::string(1100000, 'x');
     const auto candidate = [&](int id) { return Encode(Json::Object{{"kind","mcp"},{"payload",Json::Object{
@@ -97,7 +162,10 @@ void Units() {
   { Fixture f; f.Start(); f.bridge.Input(Wrap(R"({"jsonrpc":"2.0","id":1.0,"method":"ping"})"));
     f.bridge.Input(Wrap(R"({"jsonrpc":"2.0","id":1,"method":"ping"})")); Check(f.sent.size() == 3); }
   { Fixture f; f.Start(); for (int n = 1; n <= 16; ++n) f.bridge.Input(Wrap("{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(n) + ",\"method\":\"ping\"}"));
-    Reject([&] { f.bridge.Input(Wrap(R"({"jsonrpc":"2.0","id":17,"method":"ping"})")); }); }
+    Reject([&] { f.bridge.Input(Wrap(R"({"jsonrpc":"2.0","id":17,"method":"ping"})")); });
+    f.replies.push_back(initializedResult); f.bridge.Recover();
+    Check(f.sent.size() == 36 && f.sent[19] == initialized);
+    for (int n = 1; n <= 16; ++n) Check(std::count(f.sent.begin(), f.sent.end(), f.sent[n+1]) == 2); }
 }
 }
 int main() {

@@ -49,6 +49,26 @@ extension _ConsoleAccess on ConsoleOwner {
 
   _ConsoleLease _issue(_ConsoleSession session, ConsoleCaller caller) {
     _release(session);
+    if (session.state == 'opening' && session.task != null) {
+      session.offCreator?.call();
+      session.creator = caller;
+      session.diagnosticOwner = caller.actor is McpActor
+          ? caller.actor as McpActor
+          : null;
+      session.offCreator = caller.binding?.disconnected.listen(() {
+        if (session.state == 'opening' && identical(session.creator, caller)) {
+          _terminate(session, 'error', 'cancelled');
+        }
+      });
+    }
+    if (caller.actor is UiActor && session.task != null) {
+      session.managedDeadline?.call();
+      session.managedDeadline = null;
+      session.diagnosticOwner = null;
+      session.claimedTask = session.task;
+      session.task = null;
+      session.generation++;
+    }
     final lease = _ConsoleLease(
       newId(),
       caller.binding,
@@ -56,10 +76,12 @@ extension _ConsoleAccess on ConsoleOwner {
     );
     session.lease = lease;
     _renew(session, lease);
+    if (caller.actor is UiActor && session.claimedTask != null) _notify();
     return lease;
   }
 
   void _renew(_ConsoleSession session, _ConsoleLease lease) {
+    _touchTask(session);
     lease.expires = now + const Duration(seconds: 60);
     lease.deadline?.call();
     lease.deadline = _schedule(const Duration(seconds: 60), () {
@@ -76,6 +98,8 @@ extension _ConsoleAccess on ConsoleOwner {
     String? token, {
     bool keyboard = false,
   }) {
+    if (_expireTask(session))
+      throw const OperationFailure(FailureCode.consoleInactive);
     var lease = _lease(session);
     if (keyboard && caller.actor is UiActor && lease == null)
       lease = _issue(session, caller);
@@ -92,9 +116,9 @@ extension _ConsoleAccess on ConsoleOwner {
     String? epoch,
     int? sequence,
     Map<String, Object?> payload,
-    FutureOr<ConsoleActionValue> Function() start,
+    FutureOr<ConsoleMutationValue> Function() start,
   ) async {
-    Future<ConsoleActionValue>? work;
+    Future<ConsoleMutationValue>? work;
     var reserved = false;
     final mcp = caller.actor is McpActor ? caller.actor as McpActor : null;
     final admitted = await gate.submit(
@@ -115,7 +139,7 @@ extension _ConsoleAccess on ConsoleOwner {
           reserved = true;
         }
         try {
-          work = Future<ConsoleActionValue>.value(start());
+          work = Future<ConsoleMutationValue>.value(start());
           work!.ignore();
         } on OperationFailure catch (failure) {
           if (reserved)
@@ -131,7 +155,7 @@ extension _ConsoleAccess on ConsoleOwner {
       }),
     );
     if (work == null) return admitted;
-    ConsoleActionValue? value;
+    ConsoleMutationValue? value;
     OperationFailure? failure;
     try {
       value = await work!;

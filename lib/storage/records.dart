@@ -116,6 +116,10 @@ class MutationReceipt {
 class SecurityState {
   Id id = 1;
   List<byte> protectedReceiptHmacKey = [];
+  String? operationKeyId;
+  List<byte>? protectedOperationKey;
+  int? operationSequence;
+  int? checkSequence;
   int authorizationEpoch = 1;
   int lastAuthorizationUtc = 0;
   int minimumClockUtc = 0;
@@ -266,7 +270,91 @@ class SyncSecretRecord {
   List<byte>? protectedVaultRootKey;
 }
 
+/// Local receipts only. No shell text, remote output, paths or cleartext task keys.
+@collection
+class OperationRecord {
+  Id id = Isar.autoIncrement;
+  @Index(unique: true)
+  String operationId = '';
+  @Index(unique: true, composite: [CompositeIndex('keyDigest')])
+  String profileId = '';
+  String keyDigest = '';
+  String fingerprint = '';
+  String clientId = '';
+  int grantVersion = 0;
+  String? checkId;
+  List<byte> protectedMetadata = [];
+  String kind = 'exec';
+  @Index()
+  String state = 'queued';
+  int sequence = 0;
+  int createdAt = 0;
+  int? startedAt;
+  int? lastOutputAt;
+  @Index()
+  int? endedAt;
+  int durationMs = 0;
+  int? exitCode;
+  String? reason;
+  bool cancelRequested = false;
+  bool truncated = false;
+  bool targetChanged = false;
+}
+
+/// The stage index plus one is its public sequence. The workspace ordinal
+/// is separate so history cursors can exclude later stages of older checks.
+@embedded
+class CheckStage {
+  int ordinal = 0;
+  int at = 0;
+  String state = '';
+  String? fingerprint;
+  String? operationId;
+  String? blockedReason;
+  List<byte> protectedFacts = [];
+}
+
+@collection
+class CheckRecord {
+  Id id = Isar.autoIncrement;
+  @Index(unique: true)
+  String checkId = '';
+  @Index()
+  String profileId = '';
+  String? cardId;
+  String clientId = '';
+  int grantVersion = 1;
+  int connectionRevision = 1;
+  int? expectedRevision;
+  int createdAt = 0;
+  @Index()
+  int? endedAt;
+  List<CheckStage> stages = [];
+}
+
+/// A self-contained, encrypted snapshot survives history pruning. The UUID
+/// remains the DPAPI purpose discriminator after the parent has expired.
+@collection
+class ObservationRecord {
+  Id id = Isar.autoIncrement;
+  @Index(unique: true)
+  String targetKey = '';
+  @Index()
+  String profileId = '';
+  String? cardId;
+  String checkId = '';
+  int? cardRevision;
+  int ordinal = 0;
+  int at = 0;
+  String state = '';
+  String? blockedReason;
+  List<byte> protectedFacts = [];
+}
+
 const workspaceSchemas = [
+  CheckRecordSchema,
+  ObservationRecordSchema,
+  OperationRecordSchema,
   AppSettingsSchema,
   ProfileSchema,
   CredentialSchema,

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart' hide ConnectionState;
 
 import '../domain/models.dart';
 import '../console/console_owner.dart';
+import '../operations/operation_owner.dart';
+import '../operations/operation_view.dart';
 import '../console/console_view.dart';
 import '../software/software_owner.dart';
 import '../software/software_view.dart';
@@ -27,6 +29,8 @@ class ProfileViewPanel extends StatefulWidget {
     this.monitoring,
     this.journals,
     this.consoles,
+    this.commands,
+    this.onRevokeOperationGrant,
     this.software,
     this.onApplicationSettings,
     this.applicationStatus,
@@ -38,6 +42,8 @@ class ProfileViewPanel extends StatefulWidget {
   final MonitoringOwner? monitoring;
   final JournalsOwner? journals;
   final ConsoleOwner? consoles;
+  final OperationOwner? commands;
+  final RevokeOperationGrant? onRevokeOperationGrant;
   final SoftwareOwner? software;
   final Future<void> Function()? onApplicationSettings;
   final Widget? applicationStatus, runtimeNotice;
@@ -51,6 +57,7 @@ enum _ServerSection {
   journals('Журналы', Icons.description_outlined),
   monitoring('Мониторинг', Icons.monitor_outlined),
   console('Консоль', Icons.terminal),
+  operations('Операции', Icons.history),
   settings('Настройки', Icons.tune);
 
   const _ServerSection(this.label, this.icon);
@@ -74,6 +81,10 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     if (widget.capabilities.supportsJournals) _ServerSection.journals,
     if (widget.capabilities.supportsMonitoring) _ServerSection.monitoring,
     if (widget.capabilities.supportsConsole) _ServerSection.console,
+    if (widget.capabilities.supportsMcp &&
+        widget.commands != null &&
+        widget.onRevokeOperationGrant != null)
+      _ServerSection.operations,
     _ServerSection.settings,
   ];
   final _shownPrompts = <String>{};
@@ -933,6 +944,23 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               )
             else if (section == _ServerSection.settings)
               _details(d)
+            else if (section == _ServerSection.operations)
+              OperationView(
+                key: ValueKey(
+                  'operations-${d.profile.profileId}-${d.profile.connectionRevision}',
+                ),
+                owner: widget.commands!,
+                actor: c.actor,
+                profileId: d.profile.profileId,
+                serverLabel: d.profile.displayName,
+                onRevoke: widget.onRevokeOperationGrant!,
+                onReconcile: () {
+                  if (c.selected == d.profile.profileId &&
+                      c.details?.profile.connectionRevision ==
+                          d.profile.connectionRevision)
+                    unawaited(_selectServer(d.profile.profileId));
+                },
+              )
             else if (section == _ServerSection.journals &&
                 widget.journals != null)
               JournalView(

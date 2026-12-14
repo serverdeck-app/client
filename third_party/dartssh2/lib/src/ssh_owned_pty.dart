@@ -87,8 +87,16 @@ class SSHOwnedPtyOperation {
   final int _id;
   final SSHOwnedPtyOptions options;
   final _opened = Completer<SSHOwnedPtySession>();
+  final _retired = Completer<void>();
+  bool get isRetired => _retired.isCompleted;
+  Future<void> get retired => _retired.future;
+  void _retire() {
+    if (!isRetired) _retired.complete();
+  }
+
   SSHChannelController? _channel;
-  Timer? _timer;
+  bool get channelConfirmed => _channel != null;
+  Timer? _timer, _openTimer;
   final _elapsed = Stopwatch();
   Duration _started = Duration.zero;
   Duration get _now => options.monotonicNow?.call() ?? _elapsed.elapsed;
@@ -108,6 +116,8 @@ class SSHOwnedPtyOperation {
       _stop('invalidArgument');
       return;
     }
+    _openTimer = Timer(
+        const Duration(seconds: 5), () => _stop('SSH_CHANNEL_OPEN_TIMEOUT'));
     _timer = Timer(options.timeout, () => _stop('timeout'));
     _elapsed.start();
     _started = _now;
@@ -124,8 +134,12 @@ class SSHOwnedPtyOperation {
       SSHOwnedPacketWait? wait}) {
     final payload = message.encode();
     final started = _opened.isCompleted ? _now : _started;
-    final timeout =
-        _opened.isCompleted ? const Duration(seconds: 15) : options.timeout;
+    final timeout = _opened.isCompleted
+        ? const Duration(seconds: 15)
+        : message is SSH_Message_Channel_Open &&
+                options.timeout > const Duration(seconds: 5)
+            ? const Duration(seconds: 5)
+            : options.timeout;
     final control = wait ??
         SSHOwnedPacketWait(
             remaining: () => timeout - (_now - started),
@@ -153,17 +167,18 @@ class SSHOwnedPtyOperation {
       _check();
       final channel = await reply;
       _check();
-      if (!await channel
-          .ownedRequest(() => _send(SSH_Message_Channel_Request.pty(
-                recipientChannel: channel.remoteId,
-                termType: 'xterm-256color',
-                termWidth: options.width,
-                termHeight: options.height,
-                termPixelWidth: 0,
-                termPixelHeight: 0,
-                termModes: Uint8List(0),
-                wantReply: true,
-              )))) throw const SSHOwnedPtyError('ptyDenied');
+      if (!await channel.ownedRequest((commit) => _send(
+          SSH_Message_Channel_Request.pty(
+            recipientChannel: channel.remoteId,
+            termType: 'xterm-256color',
+            termWidth: options.width,
+            termHeight: options.height,
+            termPixelWidth: 0,
+            termPixelHeight: 0,
+            termModes: Uint8List(0),
+            wantReply: true,
+          ),
+          committed: commit))) throw const SSHOwnedPtyError('ptyDenied');
       _check();
       final path = options.path;
       final request = path == null
@@ -173,25 +188,37 @@ class SSHOwnedPtyOperation {
               recipientChannel: channel.remoteId,
               wantReply: true,
               command: "exec '${path.replaceAll("'", "'\\''")}'");
-      if (!await channel.ownedRequest(() => _send(request))) {
+      if (!await channel
+          .ownedRequest((commit) => _send(request, committed: commit))) {
         throw const SSHOwnedPtyError('shellDenied');
       }
       _check();
       _timer?.cancel();
       _opened.complete(SSHOwnedPtySession._(this, channel));
     } catch (error) {
-      _stop(error is SSHOwnedPtyError ? error.reason : 'unavailable');
+      _stop(switch (error) {
+        SSHOwnedPtyError() => error.reason,
+        SSHChannelOpenError() => error.failureCode,
+        _ => 'unavailable',
+      });
     }
   }
 
   void _accept(SSHChannelController channel) {
+    _openTimer?.cancel();
     _channel = channel;
-    if (channel.remoteMaximumPacketSize <= 0) {
-      _stop('invalidPacketSize');
-      return;
-    }
+    // A late OPEN_CONFIRMATION always needs CLOSE. _stop is idempotent
+    // and cannot close a channel that arrived after cancellation.
     if (_stopped) {
       channel.destroy();
+      return;
+    }
+    if (_now - _started >= const Duration(seconds: 5)) {
+      _stop('SSH_CHANNEL_OPEN_TIMEOUT');
+      return;
+    }
+    if (channel.remoteMaximumPacketSize <= 0) {
+      _stop('invalidPacketSize');
       return;
     }
     channel.channel.setRequestHandler((request) {
@@ -208,16 +235,21 @@ class SSHOwnedPtyOperation {
     try {
       options.onData(data.bytes);
     } catch (_) {
-      _stop('outputLimit');
+      _stop('TERMINAL_PARSE_ERROR');
     }
   }
 
   void cancel() => _stop('cancelled');
   void _stop(String reason) {
     if (_stopped) return;
+    if (_channel == null &&
+        _now - _started >= const Duration(seconds: 5) &&
+        reason != 'cancelled' &&
+        reason != 'invalidArgument') reason = 'SSH_CHANNEL_OPEN_TIMEOUT';
     _stopped = true;
     _cancellation.cancel();
     failure = reason;
+    _openTimer?.cancel();
     _timer?.cancel();
     if (!_opened.isCompleted) _opened.completeError(SSHOwnedPtyError(reason));
     _channel?.destroy();
@@ -225,6 +257,7 @@ class SSHOwnedPtyOperation {
       _client._pendingChannelOpens.fail(_id, SSHOwnedPtyError(reason));
       _client._channelIdAllocator.release(_id);
       _client._ownedPtys.remove(_id);
+      _retire();
     }
   }
 }

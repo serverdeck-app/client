@@ -35,6 +35,26 @@ void main() {
     await h.setup();
   });
   tearDown(() => h.dispose());
+  test(
+    'check arriving before sync replacement reservation keeps SSH open',
+    () async {
+      final id = await h.feature.create(), session = await h.connected(id);
+      final remote = await h.remote([profile(10)]);
+      h.batches.beforeReserve = () {
+        h.feature.repository.state.checks['check'] = CheckRecord()
+          ..profileId = id
+          ..checkId = 'check'
+          ..stages = [CheckStage()..state = 'checking'];
+      };
+      await expectLater(
+        h.run(remote, choice: SyncMergeChoice.server),
+        throwsA(featureFailure(FailureCode.conflict)),
+      );
+      expect(h.batches.reservations, 1);
+      expect(session.closeCalls, 0);
+      expect(h.feature.repository.state.profiles.containsKey(id), isTrue);
+    },
+  );
 
   test(
     'portable instruction survives guarded import and local re-export',
@@ -108,6 +128,23 @@ void main() {
         () => PortableSyncProfile.parse(forbidden),
         throwsA(isA<OperationFailure>()),
       );
+    },
+  );
+  test(
+    'server replacement cannot remove a profile under active OS check',
+    () async {
+      final id = await h.feature.create(), session = await h.connected(id);
+      final remote = await h.remote([profile(10)]);
+      h.feature.repository.state.checks['check'] = CheckRecord()
+        ..profileId = id
+        ..checkId = 'check'
+        ..stages = [CheckStage()..state = 'checking'];
+      await expectLater(
+        h.run(remote, choice: SyncMergeChoice.server),
+        throwsA(featureFailure(FailureCode.conflict)),
+      );
+      expect(session.closeCalls, 0);
+      expect(h.feature.repository.state.profiles.containsKey(id), isTrue);
     },
   );
   test('whole-set replacement at the same endpoint retains exact local accepted trust', () async {

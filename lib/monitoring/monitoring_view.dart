@@ -289,6 +289,9 @@ class MonitoringReadings extends StatelessWidget {
         MonitoringReason.invalidResponse ||
         MonitoringReason.timeout ||
         MonitoringReason.outputLimit ||
+        MonitoringReason.localCapacity ||
+        MonitoringReason.channelLimit ||
+        MonitoringReason.openFailed ||
         MonitoringReason.cleanupPending => 'Устарело: данные недоступны',
         _ => 'Устарело',
       };
@@ -355,6 +358,24 @@ String _connectionLabel(ConnectionState state) => switch (state) {
     'Замер отклонён',
     'Ответ сервера превысил допустимый объём.',
     'Проверьте окружение SSH и вывод Linux-счётчиков. Следующий сбор выполняется автоматически.',
+    DeckTone.warning,
+  ),
+  MonitoringReason.localCapacity => (
+    'Нет свободного SSH-канала',
+    'Заняты все локальные слоты этого подключения.',
+    'Закройте ненужные консоли или дождитесь завершения работы. Сбор повторится автоматически.',
+    DeckTone.warning,
+  ),
+  MonitoringReason.channelLimit => (
+    'Достигнут лимит SSH-сессий',
+    'Сервер сообщил, что не может открыть ещё одну сессию.',
+    'Освободите ненужные сессии. Сбор повторится автоматически.',
+    DeckTone.warning,
+  ),
+  MonitoringReason.openFailed => (
+    'SSH-канал не открыт',
+    'Сервер отклонил запрос на открытие канала.',
+    'Проверьте журнал SSH-сервера. Сбор повторится автоматически.',
     DeckTone.warning,
   ),
   MonitoringReason.cleanupPending => (

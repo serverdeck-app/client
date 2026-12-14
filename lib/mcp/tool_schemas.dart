@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import '../operations/file_protocol.dart';
+
 final class SchemaFailure implements Exception {
   const SchemaFailure(this.path);
   final String path;
@@ -9,13 +11,36 @@ final class SchemaFailure implements Exception {
 
 final class ToolSchemas {
   ToolSchemas(Map<String, dynamic> registry)
-    : tools = List<Map<String, dynamic>>.from(registry['tools'] as List) {
+    : contractVersion = registry['contractVersion'] as int,
+      tools = List<Map<String, dynamic>>.from(registry['tools'] as List) {
     if (tools.length != names.length ||
         tools.map((t) => t['name']).toSet().length != names.length ||
         tools.map((t) => t['name']).toSet().difference(names).isNotEmpty)
       throw StateError('Invalid bundled tool registry');
   }
+  final int contractVersion;
   static const names = {
+    'files.read',
+    'files.write',
+    'services.list',
+    'services.restart',
+    'logs.read',
+    'metrics.current',
+    'updates.report',
+    'updates.history',
+    'fleet.snapshot',
+    'events.wait',
+    'fleet.execute',
+    'commands.execute',
+    'commands.get',
+    'commands.wait',
+    'commands.output',
+    'commands.cancel',
+    'commands.list',
+    'system.status',
+    'system.capabilities',
+    'system.sessions',
+    'system.diagnostics',
     'profiles.list',
     'profiles.get',
     'profiles.create',
@@ -31,6 +56,9 @@ final class ToolSchemas {
     'trust.retain',
     'console.profiles',
     'console.list',
+    'console.capacity',
+    'console.heartbeat',
+    'console.cleanup',
     'console.open',
     'console.read',
     'console.acquire',
@@ -61,6 +89,68 @@ final class ToolSchemas {
       }
     }
     _check(input, schema, schema, r'$', 0);
+    _validateText(input, r'$');
+    if (name.startsWith('files.')) {
+      if (!FileProtocol.validPath(input['path'] as String)) _bad(r'$.path');
+      if (name == 'files.write') {
+        try {
+          FileProtocol.decode(input['data'] as String);
+        } on FormatException {
+          _bad(r'$.data');
+        }
+      } else if ((input['offset'] as num? ?? 0) > 0 &&
+          input['expectedTag'] == null) {
+        _bad(r'$.expectedTag');
+      }
+    }
+    if (name == 'commands.execute' || name == 'fleet.execute') {
+      if (utf8.encode(input['command'] as String).length > 32768)
+        throw const SchemaFailure(r'$.command');
+      if (input.containsKey('checkId') && !input.containsKey('idempotencyKey'))
+        throw const SchemaFailure(r'$.idempotencyKey');
+    }
+    if (name == 'fleet.snapshot' || name == 'events.wait') {
+      final view = input['view'] ?? 'summary';
+      if (view != 'software' && input.containsKey('query')) _bad(r'$.query');
+      final fields = const {
+        'summary': {
+          'profileId',
+          'name',
+          'ssh',
+          'healthy',
+          'total',
+          'updates',
+          'restartRequired',
+          'observedAt',
+        },
+        'software': {
+          'profileId',
+          'cardId',
+          'revision',
+          'name',
+          'version',
+          'service',
+          'dataPaths',
+          'configPaths',
+          'updateInstructions',
+          'observation',
+        },
+        'updates': {'profileId', 'cardId', 'observation'},
+        'health': {
+          'profileId',
+          'cardId',
+          'service',
+          'healthStatus',
+          'lastCheckedAt',
+          'installedVersion',
+          'runningVersion',
+          'restartRequired',
+          'blockedReason',
+        },
+      }[view]!;
+      if ((input['fields'] as List?)?.any((k) => !fields.contains(k)) == true)
+        _bad(r'$.fields');
+    }
     if (name.startsWith('software.')) return input;
     return _integers(input) as Map<String, dynamic>;
   }
@@ -68,6 +158,23 @@ final class ToolSchemas {
   void output(String name, Map<String, Object?> value) {
     final s = tool(name)['outputSchema'] as Map<String, dynamic>;
     _check(value, s, s, r'$', 0);
+  }
+
+  // Only visit schema-approved keys so error paths cannot echo arbitrary input.
+  void _validateText(Object? value, String path) {
+    if (value is String &&
+        (value.contains('\u0000') ||
+            value.runes.any((r) => r >= 0xd800 && r <= 0xdfff)))
+      _bad(path);
+    if (value is Map) {
+      for (final entry in value.entries) {
+        _validateText(entry.value, '$path.${entry.key}');
+      }
+    } else if (value is List) {
+      for (var i = 0; i < value.length; i++) {
+        _validateText(value[i], '$path[$i]');
+      }
+    }
   }
 
   Object? _integers(Object? value) {
@@ -162,9 +269,12 @@ final class ToolSchemas {
         if (key is! String) _bad(path);
         if (p.containsKey(key))
           _check(v[key], p[key], root, '$path.$key', depth + 1);
+        else if (s['additionalProperties'] is Map)
+          _check(v[key], s['additionalProperties'], root, path, depth + 1);
       }
     }
     if (v is List) {
+      if (s['uniqueItems'] == true && v.toSet().length != v.length) _bad(path);
       if (s['minItems'] != null && v.length < (s['minItems'] as num))
         _bad(path);
       if (s['maxItems'] != null && v.length > (s['maxItems'] as num))

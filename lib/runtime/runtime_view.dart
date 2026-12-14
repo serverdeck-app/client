@@ -287,10 +287,26 @@ class _RuntimeViewState extends State<RuntimeView> {
             ],
           )
         : content;
+    final commands = runtime.acceptsOperations
+        ? widget.features?.commandOwner
+        : null;
     final status = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (commands != null)
+          ListenableBuilder(
+            listenable: commands.revision,
+            builder: (context, _) {
+              final count = commands.activeCount;
+              return count == 0
+                  ? const SizedBox.shrink()
+                  : DeckStatus(
+                      label: 'Активные операции MCP · $count',
+                      tone: DeckTone.running,
+                    );
+            },
+          ),
         ValueListenableBuilder<String?>(
           valueListenable: runtime.platform.release,
           builder: (context, release, _) => DeckKeyValue(
@@ -332,6 +348,19 @@ class _RuntimeViewState extends State<RuntimeView> {
         monitoring: _monitoring,
         journals: widget.features?.journalsOwner,
         consoles: widget.features?.consoleOwner,
+        commands: commands,
+        onRevokeOperationGrant: widget.features?.grantOwner == null
+            ? null
+            : (client, version) async {
+                final features = widget.features!;
+                await features.grantOwner!.revoke(
+                  features.actors.ui,
+                  client,
+                  confirmed: true,
+                  expectedVersion: version,
+                );
+                await _settings?.refresh();
+              },
         software: widget.features?.software,
         applicationStatus: status,
         onApplicationSettings: _updates == null && widget.features?.sync == null

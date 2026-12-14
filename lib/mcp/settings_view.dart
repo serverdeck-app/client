@@ -75,6 +75,26 @@ class _McpSettingsViewState extends State<McpSettingsView> {
               value: c.enabled,
               onChanged: c.pending ? null : c.setEnabled,
             ),
+            DeckCapability(
+              title: 'Полномочия клиента MCP',
+              reason: 'Клиент с действующим разрешением может управлять профилями и ПО, читать консоли, выполнять произвольные команды с правами пользователя SSH и получать историю и вывод собственных операций. Клиент может читать и менять файлы, перезапускать службы, читать журналы и историю метрик. Команды могут продолжаться после закрытия чата.',
+              statusLabel: c.owner.available
+                  ? 'Доступ открыт'
+                  : c.enabled
+                  ? 'Недоступно'
+                  : 'Отключено',
+              tone: c.owner.available
+                  ? DeckTone.available
+                  : DeckTone.unavailable,
+            ),
+            DeckStatus(
+              label: 'Сессии MCP ${c.owner.sessionCounts(null).active} из 16',
+            ),
+            for (final item in c.owner.diagnostics.rejections.entries)
+              DeckNotice(
+                message: 'Отказы до авторизации · ${item.key} · ${item.value}',
+                tone: DeckTone.warning,
+              ),
             if (c.transportError() != null)
               DeckNotice(
                 title: 'MCP недоступен',
@@ -110,6 +130,15 @@ class _McpSettingsViewState extends State<McpSettingsView> {
                           ? 'Доступ отозван'
                           : 'Действует до ${DateTime.fromMillisecondsSinceEpoch(grant.expiresAt).toLocal()}',
                     ),
+                    for (final item in c.owner.diagnostics.recent((
+                      grant.clientId,
+                      grant.version,
+                    ), 3))
+                      DeckNotice(
+                        message:
+                            "${item['at']} · ${item['stage']} · ${item['code']}",
+                        tone: DeckTone.warning,
+                      ),
                     if (grant.clockRollback)
                       const DeckNotice(
                         message: 'Разрешение отключено после перевода часов. Обновите его.',
@@ -207,7 +236,7 @@ class _McpClientNameDialogState extends State<_McpClientNameDialog> {
       children: [
         DeckTextField(label: 'Название клиента', controller: name),
         const Text(
-          'Клиент сможет читать и создавать SSH-профили, менять учётные данные, подключаться и подтверждать ключи серверов, открывать общие консоли, читать их вывод и отправлять команды при получении управления вводом. Разрешение действует 90 дней в текущей учётной записи Windows. Выдавайте его только доверенному клиенту.',
+          'Клиент сможет читать и создавать SSH-профили, менять учётные данные, подключаться и подтверждать ключи серверов, открывать общие консоли, читать их вывод и отправлять команды при получении управления вводом. Также клиент сможет выполнять команды без консоли, читать результаты своих операций и запрашивать их остановку. Клиент получит доступ к карточкам ПО, журналам и истории метрик, сможет читать и менять файлы, перезапускать службы и выполнять команды сразу на нескольких серверах. Файлы и журналы могут содержать секреты. Закрытие чата не останавливает принятые команды. Разрешение действует 90 дней в текущей учётной записи Windows. Выдавайте его только доверенному клиенту.',
         ),
       ],
     ),

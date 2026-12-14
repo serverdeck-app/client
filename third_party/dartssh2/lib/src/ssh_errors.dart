@@ -105,6 +105,11 @@ class SSHKeyDecryptError extends SSHKeyDecodeError {
   SSHKeyDecryptError(super.message, [super.error]);
 }
 
+/// The local channel budget was exhausted before CHANNEL_OPEN was sent.
+class SSHChannelCapacityError implements SSHError {
+  const SSHChannelCapacityError();
+}
+
 /// Errors that happen when the library fails to open a channel.
 class SSHChannelOpenError implements SSHError {
   final int code;
@@ -112,6 +117,15 @@ class SSHChannelOpenError implements SSHError {
   final String description;
 
   SSHChannelOpenError(this.code, this.description);
+
+  // Resource shortage alone is not proof of a server-side session limit.
+  String get failureCode => switch (description.trim().toLowerCase()) {
+        'no more sessions' ||
+        'session limit reached' ||
+        'maxsessions exceeded' =>
+          'SSH_CHANNEL_LIMIT',
+        _ => 'SSH_CHANNEL_OPEN_FAILED',
+      };
 
   @override
   String toString() {

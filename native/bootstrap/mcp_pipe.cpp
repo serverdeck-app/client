@@ -41,9 +41,15 @@ DWORD Io(HANDLE pipe, HANDLE stop, bool writing, void* bytes, DWORD count, DWORD
     Fail();
   } return transferred;
 }
-void WriteLine(HANDLE pipe, HANDLE stop, const std::string& text) {
+DWORD Remaining(uint64_t deadline, DWORD maximum) {
+  if (!deadline) return maximum;
+  const auto now = GetTickCount64();
+  if (now >= deadline) throw BoundaryFailure{20};
+  return static_cast<DWORD>(std::min<uint64_t>(maximum, deadline - now));
+}
+void WriteLine(HANDLE pipe, HANDLE stop, const std::string& text, uint64_t deadline = 0) {
   WriteFrame(text, [&](const char* bytes, size_t count) {
-    return static_cast<size_t>(Io(pipe, stop, true, const_cast<char*>(bytes), static_cast<DWORD>(count), 5000));
+    return static_cast<size_t>(Io(pipe, stop, true, const_cast<char*>(bytes), static_cast<DWORD>(count), Remaining(deadline, 5000)));
   });
 }
 class Lines {
@@ -85,6 +91,7 @@ void AtomicJson(const std::filesystem::path& path, const Json& value) {
 }
 }
 struct Broker::Impl {
+  static constexpr DWORD sessionLimit = kSessionLimit;
   struct Channel {
     Channel(std::string value, std::unique_ptr<Handle> handle) : id(std::move(value)), pipe(std::move(handle)), stop(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
       workers([this] { Stop(); }, [this] { std::lock_guard<std::mutex> lock(closeMutex); pipe.reset(); }) { if (!stop.valid()) Fail(); }
@@ -94,7 +101,7 @@ struct Broker::Impl {
     AuthDenialDelivery denial;
     OwnedIoWorkers workers;
     void Stop() {
-      std::lock_guard<std::mutex> lock(closeMutex); closed = true; denial.Fail(); SetEvent(stop.get());
+      std::lock_guard<std::mutex> lock(closeMutex); closed = true; frames.Stop(); denial.Fail(); SetEvent(stop.get());
       if (pipe) { CancelIoEx(pipe->get(), nullptr); DisconnectNamedPipe(pipe->get()); } outputReady.notify_all();
     }
     void Join() { workers.Close(); }
@@ -105,6 +112,7 @@ struct Broker::Impl {
   std::mutex mutex; std::map<std::string, std::shared_ptr<Channel>> channels; std::deque<Event> events;
   std::thread listener; bool published = false;
   uint64_t channelSequence = 0;
+  CapacityDenials capacityDenials;
   Impl(std::filesystem::path r, std::string e, std::function<void()> n) : root(std::move(r)), epoch(std::move(e)),
     user(Utf8(UserSid())), logon(Utf8(LogonSid())), notify(std::move(n)), stop(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
     if (!CanonicalUuid(epoch) || !stop.valid()) Fail();
@@ -114,7 +122,7 @@ struct Broker::Impl {
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) Fail();
     SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
     const auto pipe = CreateNamedPipeW(Wide(name).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
-      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 9, 65536, 65536, 0, &attributes);
+      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, sessionLimit + 1, 65536, 65536, 0, &attributes);
     LocalFree(descriptor); return pipe;
   }
   std::string ChannelId() {
@@ -127,7 +135,7 @@ struct Broker::Impl {
   void Push(Event event, const std::shared_ptr<Channel>& channel = {}) {
     { std::lock_guard<std::mutex> lock(mutex);
       if (channel && channel->closed && event.type != "_mcpStopped") return;
-      if (events.size() >= 256) {
+      if (!CanQueueBrokerEvent(events.size())) {
         for (const auto& [id, c] : channels) { (void)id; c->Stop(); }
         SetEvent(stop.get()); events.clear(); events.push_back({"mcpUnavailable", {}, {}, {}, {}});
       } else {
@@ -147,6 +155,7 @@ struct Broker::Impl {
       if (object.size() != 6 || auth.at("kind").string() != "auth" || auth.at("version").integer() != 1 ||
           auth.at("ownerEpoch").string() != epoch || !CanonicalUuid(client) || auth.at("grantVersion").integer() < 1 || auth.at("secret").string().size() != 43) Fail();
       Push({"mcpFrame", c->id, frame, {}, {}}, c);
+      bool initialized = false;
       for (;;) {
         frame = lines.Read(c->pipe->get(), c->stop.get()); const auto value = Decode(frame);
         { std::lock_guard<std::mutex> lock(mutex);
@@ -154,7 +163,15 @@ struct Broker::Impl {
               value.at("version").integer() == 1 && c->denial.Acknowledge()) return;
           if (!c->authorized || value.object().size() != 2 || value.at("kind").string() != "mcp") Fail();
         }
-        value.at("payload").object(); Push({"mcpFrame", c->id, frame, {}, {}}, c);
+        const auto& payload = value.at("payload").object();
+        Push({"mcpFrame", c->id, frame, {}, {}}, c);
+        // Keep all 16 frame reservations available for resumed requests. Only
+        // this channel's reader waits, never the broker or the reply writer.
+        if (!initialized && BridgeIdentity::ValidFrame(payload) && !payload.count("id") &&
+            payload.at("method").string() == "notifications/initialized") {
+          initialized = true;
+          if (!c->frames.AwaitHandshake(std::chrono::seconds(5))) Fail();
+        }
       }
     } catch (...) { c->Stop(); Push({"_mcpStopped", c->id, {}, {}, {}}, c); }
   }
@@ -182,10 +199,28 @@ struct Broker::Impl {
         if (it->second->closed) retired.push_back(it->second); ++it; } }
       for (const auto& c : retired) { c->Join(); std::lock_guard<std::mutex> lock(mutex); channels.erase(c->id); }
       if (WaitForSingleObject(stop.get(), 0) == WAIT_OBJECT_0) return;
-      { std::lock_guard<std::mutex> lock(mutex); if (channels.size() >= 8) { DisconnectNamedPipe(pipe->get()); continue; } }
+      bool full;
+      { std::lock_guard<std::mutex> lock(mutex); full = channels.size() >= sessionLimit; }
+      if (full) {
+        // The extra instance never enters the session map. Do not hold the
+        // broker mutex while waiting for the peer or its denial receipt.
+        try {
+          if (!PeerIdentity(pipe->get(), false, Wide(user), Wide(logon))) Fail();
+          Lines lines;
+          auto proof = lines.Read(pipe->get(), stop.get(), 5000);
+          Wipe(proof);
+          if (!ClientIdentity(pipe->get(), Wide(user), Wide(logon))) Fail();
+          if (capacityDenials.Record()) notify();
+          WriteLine(pipe->get(), stop.get(), R"({"kind":"error","code":"MCP_SESSION_LIMIT"})");
+          const auto receipt = Decode(lines.Read(pipe->get(), stop.get(), 5000));
+          if (receipt.at("kind").string() != "authDeniedAcknowledged" || receipt.at("version").integer() != 1) Fail();
+        } catch (...) { /* Drop only the refused peer. */ }
+        DisconnectNamedPipe(pipe->get());
+        continue;
+      }
       auto next = std::make_unique<Handle>(Pipe(false)); if (!next->valid()) Fail();
       { std::lock_guard<std::mutex> lock(mutex);
-        if (channels.size() < 8) {
+        if (channels.size() < sessionLimit) {
           const auto id = ChannelId();
           auto c = std::make_shared<Channel>(id, std::move(pipe)); channels.emplace(c->id, c);
           try { c->workers.Start([this, c] { Serve(c); }, [this, c] { Write(c); }); }
@@ -231,7 +266,7 @@ void Broker::Send(const std::string& id, const std::string& frame) {
     const auto kind = value.at("kind").string();
     if (!c->authorized) { if (kind == "authorized") { if (value.at("version").integer() != 1) InvalidJson(); c->authorized = true; }
       else {
-        if (kind != "error" || value.object().size() != 2 || value.at("code").string() != "AUTH_REQUIRED") InvalidJson();
+        if (kind != "error" || value.object().size() != 2 || (value.at("code").string() != "AUTH_REQUIRED" && value.at("code").string() != "MCP_SESSION_LIMIT")) InvalidJson();
         c->denial.Queue();
       } }
     else if (kind != "mcp" || value.object().size() != 2) InvalidJson();
@@ -250,6 +285,8 @@ std::vector<Event> Broker::TakeEvents() {
   auto& s = *impl_; std::deque<Event> pending;
   { std::lock_guard<std::mutex> lock(s.mutex); pending.swap(s.events); }
   std::vector<Event> result;
+  if (const auto count = s.capacityDenials.Take())
+    result.push_back({"mcpCapacityDenied", {}, std::to_string(count), {}, {}});
   for (auto& event : pending) {
     if (event.type == "_mcpStopped") { Close(event.channelId); event.type = "mcpChannelClosed"; }
     else if (event.type == "mcpFrame") {
@@ -321,11 +358,12 @@ int RunStdio(const std::string& clientId) {
   try {
     const auto root = DataRoot(); std::unique_ptr<Handle> pipe;
     Handle stop(CreateEventW(nullptr, TRUE, FALSE, nullptr)); if (!stop.valid()) Fail(); Lines lines;
+    uint64_t recoveryDeadline = 0;
     BridgePorts ports;
     ports.userSid = [] { return Utf8(UserSid()); }; ports.logonSid = [] { return Utf8(LogonSid()); };
     ports.readPrivate = [&](const std::string& relative, size_t maximum) { return PrivateRead(root / Wide(relative), maximum); };
     ports.connect = [&](const OwnerDescriptor& owner) {
-      if (!WaitNamedPipeW(Wide(owner.pipeName).c_str(), 1000)) Fail();
+      if (!WaitNamedPipeW(Wide(owner.pipeName).c_str(), Remaining(recoveryDeadline, 1000))) Fail();
       pipe = std::make_unique<Handle>(CreateFileW(Wide(owner.pipeName).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
         FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
       if (!pipe->valid()) Fail();
@@ -337,8 +375,8 @@ int RunStdio(const std::string& clientId) {
       if (!CryptUnprotectData(&input, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &secret.data)) Fail();
       return std::vector<uint8_t>(secret.data.pbData, secret.data.pbData + secret.data.cbData);
     };
-    ports.sendFrame = [&](const std::string& frame) { WriteLine(pipe->get(), stop.get(), frame); };
-    ports.readFrame = [&] { return lines.Read(pipe->get(), stop.get(), 5000); };
+    ports.sendFrame = [&](const std::string& frame) { WriteLine(pipe->get(), stop.get(), frame, recoveryDeadline); };
+    ports.readFrame = [&] { return lines.Read(pipe->get(), stop.get(), Remaining(recoveryDeadline, 5000)); };
     std::mutex inputMutex;
     std::condition_variable inputReady;
     BridgeFrames input;
@@ -353,16 +391,35 @@ int RunStdio(const std::string& clientId) {
       output.Stop(); inputReady.notify_all();
     };
     IdleBridgePorts idlePorts;
+    int64_t expectedVersion = 0;
     idlePorts.connect = [&] {
       // Wake always re-verifies current owner, grant and DPAPI. No cached secret.
       pipe.reset(); lines = Lines();
-      return AuthenticateBridge(ports, clientId).version;
+      try {
+        expectedVersion = AuthenticateBridge(ports, clientId, expectedVersion).version;
+        return expectedVersion;
+      } catch (const BoundaryFailure& error) {
+        if (error.code == 20) {
+          // A successful open proves the exclusive owner lease is absent.
+          // A missing descriptor alone can also mean MCP was disabled.
+          Handle probe(CreateFileW((root / L"owner.lock").c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+          if (probe.valid()) throw BoundaryFailure{25};
+        }
+        throw;
+      }
     };
     idlePorts.disconnect = [&] { pipe.reset(); lines = Lines(); };
     idlePorts.send = ports.sendFrame;
     idlePorts.receive = ports.readFrame;
     idlePorts.output = writeOutput;
     idlePorts.now = [] { return GetTickCount64(); };
+    idlePorts.cancelled = [&](const Json& id) {
+      std::lock_guard<std::mutex> lock(inputMutex);
+      return input.Cancelled(id);
+    };
+    idlePorts.recovering = [&](bool active) { recoveryDeadline = active ? GetTickCount64() + 5000 : 0; };
     IdleBridge bridge(std::move(idlePorts));
     try { bridge.Connect(); } catch (const BoundaryFailure& error) { failure = error.code; throw; }
     failure = 23;
@@ -404,8 +461,16 @@ int RunStdio(const std::string& clientId) {
         // One worker owns the pipe. Peek does not consume partial frames.
         if (bridge.connected()) {
           DWORD available = 0;
-          if (!PeekNamedPipe(pipe->get(), nullptr, 0, nullptr, &available, nullptr)) Fail();
-          if (available || lines.HasFrame()) { bridge.Output(lines.Read(pipe->get(), stop.get(), 5000)); continue; }
+          if (!lines.HasFrame() && !PeekNamedPipe(pipe->get(), nullptr, 0, nullptr, &available, nullptr)) {
+            const auto code = GetLastError();
+            if (code != ERROR_BROKEN_PIPE && code != ERROR_PIPE_NOT_CONNECTED && code != ERROR_NO_DATA) Fail();
+            bridge.Recover(); continue;
+          }
+          if (available || lines.HasFrame()) {
+            try { bridge.Output(lines.Read(pipe->get(), stop.get(), 5000)); }
+            catch (const EndOfStream&) { bridge.Recover(); }
+            continue;
+          }
         }
         std::string frame;
         {
@@ -419,7 +484,7 @@ int RunStdio(const std::string& clientId) {
         }
         if (!frame.empty()) bridge.Input(frame);
       }
-    } catch (const BoundaryFailure& error) { finish(error.code); }
+    } catch (const BoundaryFailure& error) { output.Drain(); finish(error.code); }
     catch (...) { finish(23); }
     workers.Close();
     if (outcome.code()) Stderr(BridgeFailureMessage(outcome.code()));

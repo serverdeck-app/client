@@ -20,7 +20,7 @@ final class ConsoleReplayBook {
     return highWater + 1;
   }
 
-  ConsoleActionValue? begin(
+  ConsoleMutationValue? begin(
     String clientId,
     int grantVersion,
     String epoch,
@@ -72,7 +72,7 @@ final class ConsoleReplayBook {
     String clientId,
     int grantVersion,
     int sequence,
-    ConsoleActionValue value,
+    ConsoleMutationValue value,
   ) {
     final receipt = _finish(clientId, grantVersion, sequence);
     if (utf8.encode(jsonEncode(value.toJson())).length > 4096) {
@@ -121,6 +121,6 @@ final class _Receipt {
   _Receipt(this.fingerprint);
   final String fingerprint;
   bool finished = false;
-  ConsoleActionValue? value;
+  ConsoleMutationValue? value;
   OperationFailure? failure;
 }

@@ -135,6 +135,7 @@ class ApplyBatchPort implements ProfileBatchPort {
   ApplyBatchPort(this.real);
   final ProfileBatchPort real;
   Future<void> Function()? afterClose;
+  void Function()? beforeReserve;
   int reservations = 0;
   Map<String, int?> lastIds = {};
   @override
@@ -145,6 +146,7 @@ class ApplyBatchPort implements ProfileBatchPort {
     required void Function() guard,
   }) async {
     reservations++;
+    beforeReserve?.call();
     lastIds = Map.of(expectedProfiles);
     return _Batch(
       await real.reserveProfileBatch(

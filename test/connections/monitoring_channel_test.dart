@@ -310,6 +310,78 @@ void main() {
     expect(h.requests, hasLength(1));
   });
 
+  for (final capture in [false, true]) {
+    for (final ms in [4999, 5000]) {
+      test('collector capture=$capture OPEN at ${ms}ms before timer', () async {
+        final h = ChannelHarness();
+        addTearDown(h.dispose);
+        await h.client.authenticated;
+        h.replyClose = false;
+        var now = const Duration(seconds: 11);
+        h.onRequest = (_) {
+          h.send(
+            SSH_Message_Channel_Success(
+              recipientChannel: h.opens.single.senderChannel,
+            ),
+          );
+          h.finish();
+        };
+        final op = h.client.startBoundedExec(
+          'read',
+          captureStatus: capture,
+          monotonicNow: () => now,
+        );
+        await turns();
+        now += Duration(milliseconds: ms);
+        h.accept();
+        final result = await op.result;
+        await turns();
+        if (ms == 4999) {
+          expect(result.failure, isNull);
+          expect(h.requests.single.requestType, 'exec');
+        } else {
+          expect(result.failure, SSHBoundedExecFailure.timeout);
+          expect(h.requests, isEmpty);
+          expect(h.closes, 1);
+          expect(h.client.sessionChannelsUsed, 1);
+          h.send(
+            SSH_Message_Channel_Close(
+              recipientChannel: h.opens.single.senderChannel,
+            ),
+          );
+          await turns();
+        }
+        expect(h.client.sessionChannelsUsed, 0);
+      });
+    }
+    test(
+      'collector capture=$capture rechecks reduced budget before exec',
+      () async {
+        final h = ChannelHarness();
+        addTearDown(h.dispose);
+        await h.client.authenticated;
+        var accepted = false;
+        var elapsed = Duration.zero;
+        final op = h.client.startBoundedExec(
+          'read',
+          timeout: const Duration(seconds: 2),
+          captureStatus: capture,
+          monotonicNow: () {
+            final current = elapsed;
+            if (accepted) elapsed = const Duration(seconds: 2);
+            return current;
+          },
+        );
+        await turns();
+        accepted = true;
+        h.accept();
+        expect((await op.result).failure, SSHBoundedExecFailure.timeout);
+        await turns();
+        expect(h.requests, isEmpty);
+        expect(h.client.sessionChannelsUsed, 0);
+      },
+    );
+  }
   test('timeout while open is unanswered keeps a single tombstone', () async {
     final h = ChannelHarness();
     addTearDown(h.dispose);

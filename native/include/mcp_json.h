@@ -113,6 +113,12 @@ inline Json Decode(const std::string& value) { return JsonReader(value).read(); 
 inline void Quote(std::string& out, const std::string& text) {
   if (!ValidUtf8(text)) InvalidJson(); out += '"'; constexpr char hex[] = "0123456789abcdef";
   for (const unsigned char c : text) { if (c == '"' || c == '\\') { out += '\\'; out += static_cast<char>(c); }
+    // Keep the UTF-8 byte budget calculated by Dart jsonEncode.
+    else if (c == '\n') out += "\\n";
+    else if (c == '\t') out += "\\t";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\b') out += "\\b";
+    else if (c == '\f') out += "\\f";
     else if (c < 32) { out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15]; } else out += static_cast<char>(c); }
   out += '"';
 }

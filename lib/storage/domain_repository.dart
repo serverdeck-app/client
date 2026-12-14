@@ -6,9 +6,23 @@ import '../domain/models.dart';
 import '../monitoring/monitoring_history.dart';
 import 'records.dart';
 import 'workspace_store.dart';
+part 'check_records.dart';
 
 /// Root/owners only. Returned records are detached; none is a public projection.
 abstract interface class DomainRead {
+  int checkCount();
+  int observationCount();
+  CheckRecord? updateCheck(String id);
+  List<CheckRecord> updateChecks({String? profileId, bool activeOnly = false});
+  ObservationRecord? latestObservation(String profileId, String? cardId);
+  List<ObservationRecord> observations(String profileId);
+  int operationCount();
+  OperationRecord? operation(String id);
+  OperationRecord? operationByKey(String profileId, String digest);
+  List<OperationRecord> operations({
+    String? profileId,
+    bool activeOnly = false,
+  });
   SyncStateRecord get syncState;
   SyncSecretRecord get syncSecrets;
   SyncRootRecord? syncRoot(String rootId);
@@ -58,13 +72,20 @@ abstract interface class DomainRead {
 }
 
 abstract interface class DomainTransaction implements DomainRead {
+  int get checkNow;
+  void putCheck(CheckRecord value);
+  int pruneChecks(int through);
+  void putObservation(ObservationRecord value);
+  void deleteObservation(String key);
+  void putOperation(OperationRecord value);
+  int pruneOperations(int through);
   void putSyncState(SyncStateRecord value);
   void putSyncSecrets(SyncSecretRecord value);
   void putSyncRoot(SyncRootRecord value);
   void putSyncObject(SyncObjectRecord value);
   void deleteSyncRoot(String rootId);
   void deleteSyncObject(String objectKey);
-  void putSoftwareCard(SoftwareCardRecord value);
+  void putSoftwareCard(SoftwareCardRecord value, {bool fromCheck = false});
   void deleteSoftwareCard(String softwareId);
   void putSoftwareEvent(SoftwareEventRecord value);
   void pruneSoftwareEvents(int keep);
@@ -85,11 +106,60 @@ abstract interface class DomainTransaction implements DomainRead {
   void putHistory(MonitoringHistoryRecord value);
 }
 
+extension OperationDeletion on DomainRead {
+  void checkOperationDeletion(String profileId) {
+    if (operations(profileId: profileId, activeOnly: true).isNotEmpty ||
+        updateChecks(profileId: profileId, activeOnly: true).isNotEmpty) {
+      throw const OperationFailure(FailureCode.conflict);
+    }
+  }
+}
+
+extension OperationTargets on DomainTransaction {
+  void invalidateOperationTarget(String profileId) {
+    invalidateChecks(profileId, targetChanged: true);
+    for (final record in operations(profileId: profileId)) {
+      if (!record.targetChanged) putOperation(record..targetChanged = true);
+    }
+  }
+
+  void beforeProfileUpdate(Profile? old, Profile value) {
+    if (old != null &&
+        (old.normalizedHost != value.normalizedHost ||
+            old.port != value.port ||
+            old.username != value.username ||
+            old.endpointId != value.endpointId)) {
+      invalidateOperationTarget(value.profileId);
+    } else if (old != null &&
+        old.connectionRevision != value.connectionRevision) {
+      invalidateChecks(value.profileId, targetChanged: false);
+    }
+  }
+
+  void beforeTrustUpdate(EndpointTrust? old, EndpointTrust value) {
+    if (old?.acceptedFingerprint != null &&
+        old!.acceptedFingerprint != value.acceptedFingerprint) {
+      for (final profile in profiles().where(
+        (p) => p.endpointId == value.endpointId,
+      )) {
+        invalidateOperationTarget(profile.profileId);
+      }
+    }
+  }
+}
+
 abstract interface class DomainRepository implements MonitoringHistoryStore {
   /// One asynchronous invalidation after a committed profile/card/event write.
   /// No record values or credentials; rollback and metadata-only writes emit none.
   Stream<void> get domainChanges;
+
+  /// Local checks are independent of sync and the software card revision.
+  Stream<void> get observationChanges;
   void disposeNotifications();
+  Future<OperationRecord> settleOperation(
+    String id,
+    void Function(OperationRecord) change,
+  );
   T read<T>(T Function(DomainRead records) body);
   Future<T> write<T>(T Function(DomainTransaction records) body);
 }
@@ -98,11 +168,23 @@ abstract interface class DomainRepository implements MonitoringHistoryStore {
 final class WorkspaceDomainRepository implements DomainRepository {
   WorkspaceDomainRepository(this.store);
   final WorkspaceStore store;
+  @override
+  Future<OperationRecord> settleOperation(
+    String id,
+    void Function(OperationRecord) change,
+  ) => store.settleOperation(id, change);
   final _changes = StreamController<void>.broadcast();
+  final _observations = StreamController<void>.broadcast();
+  @override
+  Stream<void> get observationChanges => _observations.stream;
   @override
   Stream<void> get domainChanges => _changes.stream;
   @override
-  void disposeNotifications() => unawaited(_changes.close());
+  void disposeNotifications() {
+    unawaited(_changes.close());
+    unawaited(_observations.close());
+  }
+
   @override
   String? loadHistory(String id, int revision) => read((records) {
     final value = records.history(id);
@@ -135,6 +217,8 @@ final class WorkspaceDomainRepository implements DomainRepository {
       transaction = _IsarRecords(db);
       return body(transaction!);
     });
+    if (transaction!.observationsChanged && !_observations.isClosed)
+      _observations.add(null);
     if (transaction!.domainChanged && !_changes.isClosed) _changes.add(null);
     return result;
   }
@@ -143,6 +227,101 @@ final class WorkspaceDomainRepository implements DomainRepository {
 final class _IsarRecords implements DomainTransaction {
   _IsarRecords(this.db);
   final Isar db;
+  @override
+  int get checkNow => DateTime.now().toUtc().millisecondsSinceEpoch;
+  bool observationsChanged = false;
+  @override
+  int checkCount() => db.checkRecords.countSync();
+  @override
+  int observationCount() => db.observationRecords.countSync();
+  @override
+  CheckRecord? updateCheck(String id) => db.checkRecords.getByCheckIdSync(id);
+  @override
+  List<CheckRecord> updateChecks({String? profileId, bool activeOnly = false}) {
+    if (profileId != null) {
+      final query = db.checkRecords.where().profileIdEqualTo(profileId);
+      return activeOnly
+          ? query.filter().endedAtIsNull().findAllSync()
+          : query.findAllSync();
+    }
+    return activeOnly
+        ? db.checkRecords.where().endedAtIsNull().findAllSync()
+        : db.checkRecords.where().findAllSync();
+  }
+
+  @override
+  ObservationRecord? latestObservation(String profileId, String? cardId) => db
+      .observationRecords
+      .getByTargetKeySync(observationKey(profileId, cardId));
+  @override
+  List<ObservationRecord> observations(String profileId) =>
+      db.observationRecords.where().profileIdEqualTo(profileId).findAllSync();
+  @override
+  void putCheck(CheckRecord v) {
+    db.checkRecords.putSync(v);
+    observationsChanged = true;
+  }
+
+  @override
+  int pruneChecks(int through) {
+    if (through < 0) return 0;
+    final n = db.checkRecords
+        .where()
+        .endedAtBetween(0, through)
+        .deleteAllSync();
+    if (n > 0) observationsChanged = true;
+    return n;
+  }
+
+  @override
+  void putObservation(ObservationRecord v) {
+    db.observationRecords.putSync(v);
+    observationsChanged = true;
+  }
+
+  @override
+  void deleteObservation(String key) {
+    if (db.observationRecords.deleteByTargetKeySync(key))
+      observationsChanged = true;
+  }
+
+  @override
+  int operationCount() => db.operationRecords.countSync();
+  @override
+  OperationRecord? operation(String id) =>
+      db.operationRecords.getByOperationIdSync(id);
+  @override
+  OperationRecord? operationByKey(String profileId, String digest) =>
+      db.operationRecords.getByProfileIdKeyDigestSync(profileId, digest);
+  @override
+  List<OperationRecord> operations({
+    String? profileId,
+    bool activeOnly = false,
+  }) {
+    if (activeOnly) {
+      final active = db.operationRecords.where().endedAtIsNull().findAllSync();
+      return profileId == null
+          ? active
+          : active.where((v) => v.profileId == profileId).toList();
+    }
+    return profileId == null
+        ? db.operationRecords.where().findAllSync()
+        : db.operationRecords
+              .where()
+              .profileIdEqualToAnyKeyDigest(profileId)
+              .findAllSync();
+  }
+
+  @override
+  void putOperation(OperationRecord value) {
+    db.operationRecords.putSync(value);
+  }
+
+  @override
+  int pruneOperations(int through) => through < 0
+      ? 0
+      : db.operationRecords.where().endedAtBetween(0, through).deleteAllSync();
+
   bool domainChanged = false;
   @override
   SyncStateRecord get syncState =>
@@ -295,13 +474,16 @@ final class _IsarRecords implements DomainTransaction {
   @override
   int softwareEventCount() => db.softwareEventRecords.countSync();
   @override
-  void putSoftwareCard(SoftwareCardRecord value) {
+  void putSoftwareCard(SoftwareCardRecord value, {bool fromCheck = false}) {
+    if (!fromCheck)
+      beforeCardChange(softwareCard(value.softwareId), deleting: false);
     db.softwareCardRecords.putSync(value);
     domainChanged = true;
   }
 
   @override
   void deleteSoftwareCard(String id) {
+    beforeCardChange(softwareCard(id), deleting: true);
     if (db.softwareCardRecords.deleteBySoftwareIdSync(id)) domainChanged = true;
   }
 
@@ -385,17 +567,20 @@ final class _IsarRecords implements DomainTransaction {
       .deleteAllSync();
   @override
   void putSettings(AppSettings v) {
+    if (!v.mcpEnabled && settings.mcpEnabled) cancelChecks(at: checkNow);
     db.appSettings.putSync(v);
   }
 
   @override
   void putSecurity(SecurityState v) {
+    beforeSecurityChange(v);
     db.securityStates.putSync(v);
   }
 
   @override
   void putProfile(Profile v) {
     final old = db.profiles.getByProfileIdSync(v.profileId);
+    beforeProfileUpdate(old, v);
     if (old != null && old.connectionRevision != v.connectionRevision) {
       db.monitoringHistoryRecords.deleteByProfileIdSync(v.profileId);
       for (final source
@@ -420,11 +605,13 @@ final class _IsarRecords implements DomainTransaction {
 
   @override
   void putEndpoint(EndpointTrust v) {
+    beforeTrustUpdate(endpoint(v.endpointId), v);
     db.endpointTrusts.putSync(v);
   }
 
   @override
   void putGrant(McpGrant v) {
+    beforeGrantChange(v);
     db.mcpGrants.putSync(v);
   }
 
@@ -435,6 +622,17 @@ final class _IsarRecords implements DomainTransaction {
 
   @override
   void deleteProfile(String id) {
+    checkOperationDeletion(id);
+    final checks = db.checkRecords.where().profileIdEqualTo(id).deleteAllSync();
+    final snapshots = db.observationRecords
+        .where()
+        .profileIdEqualTo(id)
+        .deleteAllSync();
+    if (checks + snapshots > 0) observationsChanged = true;
+    db.operationRecords
+        .where()
+        .profileIdEqualToAnyKeyDigest(id)
+        .deleteAllSync();
     final cards = db.softwareCardRecords
         .where()
         .profileIdEqualTo(id)

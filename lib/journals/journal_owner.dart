@@ -228,6 +228,21 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     }
   }
 
+  // Only ids and sequence numbers are retained. The text always comes from
+  // the current 005 retention window.
+  final _orders = <String, _ArrivalOrder>{};
+  JournalWindow window(String id) {
+    _ensureOpen();
+    final p = payload(id);
+    final rows = retainedJournalEntries(p.entries, now).reversed.toList();
+    final order = _orders.putIfAbsent(id, _ArrivalOrder.new);
+    order.sync(rows);
+    final items = [
+      for (final entry in rows) (sequence: order.ids[entry.id]!, entry: entry),
+    ]..sort((a, b) => a.sequence.compareTo(b.sequence));
+    return (items: items, next: order.next, partial: p.partial);
+  }
+
   JournalPayload payload(String id) {
     final source = _source(id);
     if (source == null) return JournalPayload();
@@ -372,6 +387,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
 
   void _forget(String id) {
     if (_retrySource == id) _retrySource = null;
+    _orders.remove(id);
     _status.remove(id);
     _epoch.remove(id);
     _sessions.remove(id);
@@ -603,6 +619,8 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         return;
       }
       final at = now;
+      final arrival = <JournalEntry>[];
+      void Function()? publishPrune;
       final committed = await repository.write((r) {
         final saved = r.journalSource(id),
             profile = r.profile(source.profileId);
@@ -616,6 +634,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         if (endpoint?.acceptedKeyBytes == null || endpoint!.changed)
           return false;
         final p = JournalPayload.decode(saved.payload);
+        final before = p.entries.length;
         p.partial =
             p.partial || reply.partial || fresh || _resetCursor.contains(id);
         if (isFile) {
@@ -635,11 +654,16 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
               (_resetCursor.contains(id) || _metadataRecovery.contains(id)))
             p.checkpoint.remove('cursor');
         }
+        arrival.addAll(p.entries.skip(before));
         saved.payload = p.encode();
         r.putJournalSource(saved);
-        _pruneRecords(r, pending: {id: p});
+        publishPrune = _pruneRecords(r, pending: {id: p});
         return true;
       });
+      if (committed) {
+        _orders[id]?.add(arrival);
+        publishPrune!();
+      }
       if (!current() || !committed) return;
       _sessions[id] = session;
       _resetCursor.remove(id);
@@ -662,7 +686,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     }
   }
 
-  void _pruneRecords(
+  void Function() _pruneRecords(
     DomainTransaction r, {
     Map<String, JournalPayload> pending = const {},
   }) {
@@ -781,14 +805,27 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         r.putJournalSource(value.$1);
       }
     }
+    // Drop evicted ids across all sources only after a successful commit.
+    final retained = {
+      for (final id in _orders.keys)
+        if (values.containsKey(id))
+          id: values[id]!.$2.entries.map((e) => e.id).toSet(),
+    };
+    return () {
+      _orders.removeWhere((key, _) => !ids.contains(key));
+      for (final entry in retained.entries) {
+        _orders[entry.key]?.retain(entry.value);
+      }
+    };
   }
 
   Future<void> _prune() async {
     if (_stopped) return;
     try {
-      await repository.write((r) {
-        if (!_stopped) _pruneRecords(r);
-      });
+      final publish = await repository.write(
+        (r) => _stopped ? null : _pruneRecords(r),
+      );
+      publish?.call();
       error = null;
       _armExpiry();
     } catch (_) {
@@ -829,6 +866,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     await stopAdmission();
     await _subscription?.cancel();
     await drain();
+    _orders.clear();
     _status.clear();
     _epoch.clear();
     _sessions.clear();
@@ -858,6 +896,31 @@ final class _PruneEntry {
   final JournalPayload payload;
   final JournalEntry event;
   final int bytes;
+}
+
+typedef JournalWindow = ({
+  List<({int sequence, JournalEntry entry})> items,
+  int next,
+  bool partial,
+});
+
+final class _ArrivalOrder {
+  final ids = <String, int>{};
+  int next = 1;
+  void add(Iterable<JournalEntry> rows) {
+    for (final row in rows) {
+      ids.putIfAbsent(row.id, () => next++);
+    }
+  }
+
+  void retain(Set<String> live) {
+    ids.removeWhere((key, _) => !live.contains(key));
+  }
+
+  void sync(List<JournalEntry> rows) {
+    retain(rows.map((e) => e.id).toSet());
+    add(rows);
+  }
 }
 
 final class _JournalNotifier extends ChangeNotifier {

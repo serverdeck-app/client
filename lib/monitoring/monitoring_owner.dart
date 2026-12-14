@@ -545,6 +545,21 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
     _track(work);
   }
 
+  /// Local reads must also work before the dashboard has been opened.
+  List<HistoryPoint> savedHistory(String id, int revision) {
+    final state = _entries[id];
+    if (_stopped) throw StateError('stopped');
+    final raw = historyStore.loadHistory(id, revision);
+    if (raw == null) return const [];
+    final committed = HistoryCodec.prune(HistoryCodec.decode(raw), _utc(), now);
+    if (state?.profile.connectionRevision != revision || !state!.history.loaded)
+      return committed;
+    // The live owner enforces monotonic expiry even across wall-clock rollback.
+    // Always use committed values, including while a retry is outstanding.
+    final live = {for (final p in history(id, revision)) (p.utcMs, p.segment)};
+    return committed.where((p) => live.contains((p.utcMs, p.segment))).toList();
+  }
+
   List<HistoryPoint> history(String id, int expectedConnectionRevision) {
     final state = _entries[id];
     if (state == null ||

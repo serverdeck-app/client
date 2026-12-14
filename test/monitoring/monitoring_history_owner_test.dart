@@ -109,6 +109,7 @@ void main() {
     await settle();
     expect(h.owner.historyError(mid(1), 1), isFalse);
     expect(h.owner.history(mid(1), 1), hasLength(3));
+    final savedBefore = h.owner.savedHistory(mid(1), 1).length;
     store.failWrite = true;
     await h.tick(5);
     expect(h.owner.historyError(mid(1), 1), isTrue);
@@ -119,11 +120,13 @@ void main() {
           .isFresh(h.owner.now),
       isTrue,
     );
+    expect(h.owner.savedHistory(mid(1), 1), hasLength(savedBefore));
     store.failWrite = false;
     h.owner.retryHistory(mid(1), 1);
     await settle();
     expect(h.owner.historyError(mid(1), 1), isFalse);
     expect(HistoryCodec.decode(store.values[(mid(1), 1)]!), hasLength(4));
+    expect(h.owner.savedHistory(mid(1), 1), hasLength(4));
   });
 
   test('queued old revision save cannot overwrite replacement, shutdown drains admitted write', () async {
@@ -141,6 +144,7 @@ void main() {
     expect(store.values[(mid(1), 2)], isNotNull);
     store.holdWrite = Completer<void>();
     await h.tick(5);
+    expect(h.owner.savedHistory(mid(1), 2), hasLength(1));
     await h.owner.stopAdmission();
     var drained = false;
     final drain = h.owner.drain().then((_) => drained = true);

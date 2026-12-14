@@ -135,6 +135,42 @@ void main() {
     expect(h.client.isClosed, isFalse);
   });
 
+  test(
+    'late invalid confirmation closes a cancelled PTY exactly once',
+    () async {
+      h.replyClose = false;
+      final operation = open();
+      await turns();
+      final id = h.opens.single.senderChannel;
+      operation.cancel();
+      await expectLater(operation.opened, throwsA(isA<SSHOwnedPtyError>()));
+      h.send(
+        SSH_Message_Channel_Confirmation(
+          recipientChannel: id,
+          senderChannel: 7,
+          initialWindowSize: 65536,
+          maximumPacketSize: 0,
+          data: Uint8List(0),
+        ),
+      );
+      await turns();
+      expect(operation.failure, 'cancelled');
+      expect(operation.channelConfirmed, isTrue);
+      expect(operation.isRetired, isFalse);
+      expect(h.requests, isEmpty);
+      expect(h.closes, 1);
+      expect(h.client.sessionChannelsUsed, 1);
+      expect(h.client.sessionChannelsClosing, 1);
+      h.send(SSH_Message_Channel_Close(recipientChannel: id));
+      await turns();
+      expect(h.client.sessionChannelsUsed, 0);
+      expect(operation.isRetired, isTrue);
+      await operation.retired;
+      expect(h.closes, 1);
+      expect(h.client.isClosed, isFalse);
+    },
+  );
+
   test('timeout retires open without closing shared SSH', () async {
     final operation = open(timeout: const Duration(milliseconds: 20));
     await expectLater(operation.opened, throwsA(isA<SSHOwnedPtyError>()));
@@ -181,7 +217,7 @@ void main() {
   test(
     'retired protocol slots are capped and released by open failure',
     () async {
-      for (var i = 0; i < 16; i++) {
+      for (var i = 0; i < 10; i++) {
         final operation = open();
         await turns();
         operation.cancel();
@@ -200,7 +236,7 @@ void main() {
       await turns();
       final next = open();
       await turns();
-      expect(h.opens.length, 17);
+      expect(h.opens.length, 11);
       next.cancel();
     },
   );

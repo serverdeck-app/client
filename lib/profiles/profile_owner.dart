@@ -45,6 +45,7 @@ abstract interface class ProfileConnectionPort
     String profileId,
     int expectedRevision, {
     MutationValue? Function(CommandContext context)? findReplay,
+    void Function()? beforeInvalidate,
   });
 }
 
@@ -451,6 +452,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
           final profile = _profile(records, profileId);
           _expected(profile, expectedRevision);
           _usable(profile.endpointId);
+          records.checkOperationDeletion(profileId);
         }),
       ),
     );
@@ -458,6 +460,8 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
       actor,
       profileId,
       expectedRevision,
+      beforeInvalidate: () =>
+          repository.read((r) => r.checkOperationDeletion(profileId)),
     );
     final fence =
         outcome.fence ??

@@ -13,6 +13,9 @@ final class MemoryDomain {
   final syncObjects = <String, SyncObjectRecord>{};
   AppSettings settings = AppSettings();
   SecurityState security = SecurityState()..protectedReceiptHmacKey = [1];
+  final operations = <String, OperationRecord>{};
+  final checks = <String, CheckRecord>{};
+  final observations = <String, ObservationRecord>{};
   final profiles = <String, Profile>{};
   final softwareCards = <String, SoftwareCardRecord>{};
   final softwareEvents = <String, SoftwareEventRecord>{};
@@ -57,6 +60,9 @@ final class MemoryDomain {
     )
     ..settings = copySettings(settings)
     ..security = copySecurity(security)
+    ..operations.addAll(operations)
+    ..checks.addAll(checks)
+    ..observations.addAll(observations)
     ..profiles.addAll(
       profiles.map(
         (k, v) => MapEntry(k, shareUnchangedRecords ? v : copyProfile(v)),
@@ -101,16 +107,34 @@ final class MemoryDomainRepository implements DomainRepository {
   // record getters and putters below always detach their values, retaining rollback.
   bool shareUnchangedRecords = false;
   final _changes = StreamController<void>.broadcast();
+  final _observations = StreamController<void>.broadcast();
+  @override
+  Stream<void> get observationChanges => _observations.stream;
   @override
   Stream<void> get domainChanges => _changes.stream;
   @override
-  void disposeNotifications() => unawaited(_changes.close());
+  void disposeNotifications() {
+    unawaited(_changes.close());
+    unawaited(_observations.close());
+  }
+
   MemoryDomain state = MemoryDomain();
+  int Function() now = () => DateTime.now().millisecondsSinceEpoch;
   MemoryDomain? _ambient;
   Future<void> _tail = Future.value();
   Future<void> Function()? beforeWrite;
   int? failAfterWrite;
   bool failCommit = false;
+  @override
+  Future<OperationRecord> settleOperation(
+    String id,
+    void Function(OperationRecord) change,
+  ) => write((r) {
+    final record = r.operation(id)!;
+    change(record);
+    r.putOperation(record);
+    return record;
+  });
   int? receiptCountOverride;
   int committedWrites = 0;
   @override
@@ -162,7 +186,7 @@ final class MemoryDomainRepository implements DomainRepository {
           writes++;
           if (writes == failAfterWrite)
             throw StateError('synthetic write fault');
-        }, receiptCountOverride);
+        }, receiptCountOverride)..now = now;
         _ambient = working;
         try {
           final value = body(records);
@@ -174,6 +198,8 @@ final class MemoryDomainRepository implements DomainRepository {
           }
           state = working;
           committedWrites++;
+          if (records.observationsChanged && !_observations.isClosed)
+            _observations.add(null);
           if (records.domainChanged && !_changes.isClosed) _changes.add(null);
           result.complete(value);
         } finally {
@@ -188,7 +214,208 @@ final class MemoryDomainRepository implements DomainRepository {
   }
 }
 
+OperationRecord copyOperation(OperationRecord v) => OperationRecord()
+  ..id = v.id
+  ..operationId = v.operationId
+  ..profileId = v.profileId
+  ..keyDigest = v.keyDigest
+  ..fingerprint = v.fingerprint
+  ..clientId = v.clientId
+  ..grantVersion = v.grantVersion
+  ..checkId = v.checkId
+  ..kind = v.kind
+  ..state = v.state
+  ..sequence = v.sequence
+  ..createdAt = v.createdAt
+  ..startedAt = v.startedAt
+  ..lastOutputAt = v.lastOutputAt
+  ..endedAt = v.endedAt
+  ..durationMs = v.durationMs
+  ..exitCode = v.exitCode
+  ..reason = v.reason
+  ..cancelRequested = v.cancelRequested
+  ..truncated = v.truncated
+  ..targetChanged = v.targetChanged
+  ..protectedMetadata = v.protectedMetadata.toList();
+
+CheckRecord copyCheck(CheckRecord v) => CheckRecord()
+  ..id = v.id
+  ..checkId = v.checkId
+  ..profileId = v.profileId
+  ..cardId = v.cardId
+  ..clientId = v.clientId
+  ..grantVersion = v.grantVersion
+  ..connectionRevision = v.connectionRevision
+  ..expectedRevision = v.expectedRevision
+  ..createdAt = v.createdAt
+  ..endedAt = v.endedAt
+  ..stages = [
+    for (final stage in v.stages)
+      CheckStage()
+        ..ordinal = stage.ordinal
+        ..state = stage.state
+        ..at = stage.at
+        ..fingerprint = stage.fingerprint
+        ..operationId = stage.operationId
+        ..blockedReason = stage.blockedReason
+        ..protectedFacts = stage.protectedFacts.toList(),
+  ];
+ObservationRecord copyObservation(ObservationRecord v) => ObservationRecord()
+  ..id = v.id
+  ..targetKey = v.targetKey
+  ..profileId = v.profileId
+  ..cardId = v.cardId
+  ..checkId = v.checkId
+  ..cardRevision = v.cardRevision
+  ..ordinal = v.ordinal
+  ..at = v.at
+  ..state = v.state
+  ..blockedReason = v.blockedReason
+  ..protectedFacts = v.protectedFacts.toList();
+
 final class _MemoryRecords implements DomainTransaction {
+  int Function() now = () => DateTime.now().millisecondsSinceEpoch;
+  @override
+  int get checkNow => now();
+  bool observationsChanged = false;
+  @override
+  int observationCount() {
+    check();
+    return state.observations.length;
+  }
+
+  @override
+  int checkCount() {
+    check();
+    return state.checks.length;
+  }
+
+  @override
+  CheckRecord? updateCheck(String id) {
+    check();
+    final v = state.checks[id];
+    return v == null ? null : copyCheck(v);
+  }
+
+  @override
+  List<CheckRecord> updateChecks({String? profileId, bool activeOnly = false}) {
+    check();
+    return state.checks.values
+        .where(
+          (v) =>
+              (profileId == null || v.profileId == profileId) &&
+              (!activeOnly || v.endedAt == null),
+        )
+        .map(copyCheck)
+        .toList();
+  }
+
+  @override
+  ObservationRecord? latestObservation(String profileId, String? cardId) {
+    check();
+    final v = state.observations[observationKey(profileId, cardId)];
+    return v == null ? null : copyObservation(v);
+  }
+
+  @override
+  List<ObservationRecord> observations(String profileId) {
+    check();
+    return state.observations.values
+        .where((r) => r.profileId == profileId)
+        .map(copyObservation)
+        .toList();
+  }
+
+  @override
+  void putCheck(CheckRecord v) {
+    write('update check');
+    state.checks[v.checkId] = copyCheck(v);
+    observationsChanged = true;
+  }
+
+  @override
+  int pruneChecks(int through) {
+    write('prune checks');
+    final count = state.checks.length;
+    state.checks.removeWhere(
+      (_, v) => v.endedAt != null && v.endedAt! <= through,
+    );
+    final removed = count - state.checks.length;
+    if (removed > 0) observationsChanged = true;
+    return removed;
+  }
+
+  @override
+  void putObservation(ObservationRecord v) {
+    write('observation');
+    state.observations[v.targetKey] = copyObservation(v);
+    observationsChanged = true;
+  }
+
+  @override
+  void deleteObservation(String key) {
+    write('delete observation');
+    if (state.observations.remove(key) != null) observationsChanged = true;
+  }
+
+  @override
+  int operationCount() {
+    check();
+    return state.operations.length;
+  }
+
+  @override
+  OperationRecord? operation(String id) {
+    check();
+    final value = state.operations[id];
+    return value == null ? null : copyOperation(value);
+  }
+
+  @override
+  OperationRecord? operationByKey(String profileId, String digest) {
+    check();
+    for (final value in state.operations.values) {
+      if (value.profileId == profileId && value.keyDigest == digest)
+        return copyOperation(value);
+    }
+    return null;
+  }
+
+  @override
+  List<OperationRecord> operations({
+    String? profileId,
+    bool activeOnly = false,
+  }) {
+    check();
+    return state.operations.values
+        .where(
+          (v) =>
+              (profileId == null || v.profileId == profileId) &&
+              (!activeOnly || v.endedAt == null),
+        )
+        .map(copyOperation)
+        .toList();
+  }
+
+  @override
+  void putOperation(OperationRecord value) {
+    write('operation');
+    if (!state.operations.containsKey(value.operationId) &&
+        operationByKey(value.profileId, value.keyDigest) != null)
+      throw StateError('duplicate key');
+    state.operations[value.operationId] = copyOperation(value);
+  }
+
+  @override
+  int pruneOperations(int through) {
+    write('prune operations');
+    final count = operationCount();
+    state.operations.removeWhere(
+      (_, v) => v.endedAt != null && v.endedAt! <= through,
+    );
+    return count - operationCount();
+  }
+
   @override
   SyncStateRecord get syncState {
     check();
@@ -410,7 +637,9 @@ final class _MemoryRecords implements DomainTransaction {
   }
 
   @override
-  void putSoftwareCard(SoftwareCardRecord value) {
+  void putSoftwareCard(SoftwareCardRecord value, {bool fromCheck = false}) {
+    if (!fromCheck)
+      beforeCardChange(softwareCard(value.softwareId), deleting: false);
     write('software');
     state.softwareCards[value.softwareId] = copySoftwareCard(value);
     domainChanged = true;
@@ -418,6 +647,7 @@ final class _MemoryRecords implements DomainTransaction {
 
   @override
   void deleteSoftwareCard(String id) {
+    beforeCardChange(softwareCard(id), deleting: true);
     write('delete software');
     if (state.softwareCards.remove(id) != null) domainChanged = true;
   }
@@ -595,12 +825,14 @@ final class _MemoryRecords implements DomainTransaction {
   @override
   void putSettings(AppSettings v) {
     write('settings');
+    if (!v.mcpEnabled && settings.mcpEnabled) cancelChecks(at: checkNow);
     state.settings = copySettings(v);
   }
 
   @override
   void putSecurity(SecurityState v) {
     write('security');
+    beforeSecurityChange(v);
     state.security = copySecurity(v);
   }
 
@@ -609,6 +841,7 @@ final class _MemoryRecords implements DomainTransaction {
     write('profile');
     domainChanged = true;
     final oldJournalProfile = state.profiles[v.profileId];
+    beforeProfileUpdate(oldJournalProfile, v);
     if (oldJournalProfile != null &&
         oldJournalProfile.connectionRevision != v.connectionRevision) {
       for (final source in state.journalSources.values.where(
@@ -643,12 +876,14 @@ final class _MemoryRecords implements DomainTransaction {
   @override
   void putEndpoint(EndpointTrust v) {
     write('endpoint');
+    beforeTrustUpdate(endpoint(v.endpointId), v);
     state.endpoints[v.endpointId] = copyEndpoint(v);
   }
 
   @override
   void putGrant(McpGrant v) {
     write('grant');
+    beforeGrantChange(v);
     state.grants[v.clientId] = copyGrant(v);
   }
 
@@ -663,6 +898,13 @@ final class _MemoryRecords implements DomainTransaction {
   @override
   void deleteProfile(String id) {
     write('delete profile');
+    checkOperationDeletion(id);
+    final count = state.checks.length + state.observations.length;
+    state.checks.removeWhere((_, v) => v.profileId == id);
+    state.observations.removeWhere((_, v) => v.profileId == id);
+    if (count != state.checks.length + state.observations.length)
+      observationsChanged = true;
+    state.operations.removeWhere((_, v) => v.profileId == id);
     final cards = state.softwareCards.length,
         events = state.softwareEvents.length;
     state.softwareCards.removeWhere((_, v) => v.profileId == id);

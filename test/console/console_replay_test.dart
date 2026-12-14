@@ -26,9 +26,10 @@ void main() {
       );
       book.complete('client', 1, 1, result);
       final replay = book.begin('client', 1, epoch, 1, {'text': 'private'});
-      expect(replay!.replayed, isTrue);
-      expect(replay.status, 'outcomeUnknown');
-      expect(replay.acceptedBytes, 3);
+      final action = replay! as ConsoleActionValue;
+      expect(action.replayed, isTrue);
+      expect(action.status, 'outcomeUnknown');
+      expect(action.acceptedBytes, 3);
       expect(book.next('client', 1), 2);
       expect(
         () => book.begin('client', 1, epoch, 1, {'text': 'different'}),

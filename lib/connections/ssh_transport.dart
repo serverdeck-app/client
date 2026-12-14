@@ -7,6 +7,8 @@ import 'package:pointycastle/digests/sha256.dart';
 
 import '../domain/models.dart';
 import '../console/console_port.dart';
+import '../operations/command_port.dart';
+import '../operations/file_port.dart';
 import '../journals/journal_models.dart';
 import '../journals/journal_port.dart';
 import '../journals/journal_protocol.dart';
@@ -177,6 +179,8 @@ final class StrictSshTransport
         NegotiatedSshConnection,
         MonitoringSshConnection,
         JournalSshConnection,
+        FileTransport,
+        CommandTransport,
         ConsoleSshConnection {
   StrictSshTransport({
     required SSHSocket socket,
@@ -322,6 +326,12 @@ final class StrictSshTransport
   final void Function() _checkAuthentication;
   late final _AdmittedSocket _socket;
   late final SSHClient _client;
+  @override
+  ChannelCapacity get channelCapacity => (
+    used: _client.sessionChannelsUsed,
+    limit: SSHClient.sessionChannelLimit,
+    closing: _client.sessionChannelsClosing,
+  );
   OwnedPrivateIdentity? _identity;
   final _cancelWork = WorkCancellation();
   final _authenticated = Completer<void>();
@@ -370,12 +380,62 @@ final class StrictSshTransport
     }
   }
 
+  @override
+  bool get commandSlotAvailable =>
+      !isClosed && _client.sessionChannelsUsed < SSHClient.sessionChannelLimit;
+  @override
+  FileLease startFiles(void Function() guard) {
+    _checkAuth();
+    guard();
+    return SshFileLease(
+      _client.startOwnedSftp(
+        send: (payload, checkPacket, committed, wait) => _sendConsolePacket(
+          payload,
+          () {
+            checkPacket();
+            guard();
+          },
+          committed,
+          wait,
+          execPacket: true,
+        ),
+      ),
+    );
+  }
+
+  @override
+  CommandChannel startCommand(
+    String command,
+    CommandSink sink,
+    void Function() guard,
+  ) {
+    _checkAuth();
+    guard();
+    return _CommandChannel(
+      _client.startOwnedExec(
+        command,
+        onData: sink,
+        send: (payload, checkPacket, committed, wait) => _sendConsolePacket(
+          payload,
+          () {
+            checkPacket();
+            guard();
+          },
+          committed,
+          wait,
+          execPacket: true,
+        ),
+      ),
+    );
+  }
+
   Future<void> _sendConsolePacket(
     Uint8List payload,
     void Function() guard,
     void Function() committed,
-    SSHOwnedPacketWait wait,
-  ) async {
+    SSHOwnedPacketWait wait, {
+    bool execPacket = false,
+  }) async {
     while (true) {
       await _waitConsoleReady(guard, wait, rekey: true);
       var sent = false;
@@ -387,13 +447,20 @@ final class StrictSshTransport
         if (_socket.hasPendingWrites || _client.ownedPacketBlocked) return;
         guard();
         sent = _socket.runImmediate(payload.length + 256, () {
-          final accepted = _client.trySendOwnedPacket(payload);
+          late final bool accepted;
+          try {
+            accepted = _client.trySendOwnedPacket(payload);
+          } catch (_) {
+            // Encryption or raw sink failure can follow a partial write.
+            if (execPacket) committed();
+            rethrow;
+          }
           if (accepted) committed();
           return accepted;
         });
       });
       if (sent) {
-        await _waitConsoleReady(guard, wait, rekey: false);
+        if (!execPacket) await _waitConsoleReady(guard, wait, rekey: false);
         return;
       }
     }
@@ -527,6 +594,9 @@ final class StrictSshTransport
         cancellation.check();
         _checkAuth();
         final reason = switch (result.failure) {
+          SSHBoundedExecFailure.localCapacity => MonitoringReason.localCapacity,
+          SSHBoundedExecFailure.channelLimit => MonitoringReason.channelLimit,
+          SSHBoundedExecFailure.openFailed => MonitoringReason.openFailed,
           SSHBoundedExecFailure.cancelled => MonitoringReason.paused,
           SSHBoundedExecFailure.timeout => MonitoringReason.timeout,
           SSHBoundedExecFailure.outputLimit => MonitoringReason.outputLimit,
@@ -572,6 +642,9 @@ final class StrictSshTransport
         cancellation.check();
         _checkAuth();
         final failure = switch (result.failure) {
+          SSHBoundedExecFailure.localCapacity => JournalStatus.localCapacity,
+          SSHBoundedExecFailure.channelLimit => JournalStatus.channelLimit,
+          SSHBoundedExecFailure.openFailed => JournalStatus.openFailed,
           SSHBoundedExecFailure.cancelled => JournalStatus.paused,
           SSHBoundedExecFailure.timeout => JournalStatus.timeout,
           SSHBoundedExecFailure.outputLimit => JournalStatus.outputLimit,
@@ -967,9 +1040,40 @@ final class _AdmittedSink implements StreamSink<List<int>> {
   Future<void> get done => owner.done;
 }
 
+final class _CommandChannel implements CommandChannel {
+  _CommandChannel(this.operation);
+  final SSHOwnedExec operation;
+  @override
+  bool get sent => operation.sent;
+  @override
+  bool get isRetired => operation.isRetired;
+  @override
+  Future<void> get retired => operation.retired;
+  @override
+  Future<CommandEvidence> get result => operation.result.then(
+    (value) => CommandEvidence(
+      sent: value.sent,
+      exitCode: value.exitCode,
+      failure: value.failure,
+      terminated: value.terminated,
+      truncated: value.truncated,
+    ),
+  );
+  @override
+  void cancel() => operation.cancel();
+  @override
+  void abort() => operation.abort();
+}
+
 final class _ConsoleOpening implements ConsoleOpening {
   const _ConsoleOpening(this.operation);
   final SSHOwnedPtyOperation operation;
+  @override
+  bool get channelConfirmed => operation.channelConfirmed;
+  @override
+  bool get isRetired => operation.isRetired;
+  @override
+  Future<void> get retired => operation.retired;
   @override
   int? get exitCode => operation.exitCode;
   @override
@@ -992,6 +1096,14 @@ final class _ConsoleOpening implements ConsoleOpening {
 
 ConsoleOpenFailure _consoleOpenFailure(Object error) =>
     ConsoleOpenFailure(switch (error) {
+      SSHOwnedPtyError(reason: 'SSH_LOCAL_CAPACITY') =>
+        ConsoleOpenFailureCode.sshLocalCapacity,
+      SSHOwnedPtyError(reason: 'SSH_CHANNEL_LIMIT') =>
+        ConsoleOpenFailureCode.sshChannelLimit,
+      SSHOwnedPtyError(reason: 'SSH_CHANNEL_OPEN_TIMEOUT') =>
+        ConsoleOpenFailureCode.sshChannelOpenTimeout,
+      SSHOwnedPtyError(reason: 'SSH_CHANNEL_OPEN_FAILED') =>
+        ConsoleOpenFailureCode.sshChannelOpenFailed,
       SSHOwnedPtyError(reason: 'ptyDenied') => ConsoleOpenFailureCode.ptyDenied,
       SSHOwnedPtyError(reason: 'shellDenied') =>
         ConsoleOpenFailureCode.shellDenied,

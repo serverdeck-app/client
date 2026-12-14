@@ -21,6 +21,9 @@ List<JournalEntry> retainedJournalEntries(List<JournalEntry> entries, int now) {
 enum JournalKind { journal, file }
 
 enum JournalStatus {
+  localCapacity,
+  channelLimit,
+  openFailed,
   loading,
   ready,
   empty,
@@ -37,6 +40,10 @@ enum JournalStatus {
 }
 
 String journalStatusLabel(JournalStatus value) => switch (value) {
+  JournalStatus.localCapacity => 'Заняты все локальные слоты SSH-каналов',
+  JournalStatus.channelLimit =>
+    'Сервер сообщил об исчерпании лимита SSH-сессий',
+  JournalStatus.openFailed => 'Сервер отклонил открытие SSH-канала',
   JournalStatus.loading => 'Чтение журнала',
   JournalStatus.ready => 'Сбор работает',
   JournalStatus.empty => 'Записей пока нет',

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/models.dart';
+import 'package:serverdeck/storage/records.dart';
 import 'package:serverdeck/sync/sync_http.dart';
 import 'package:serverdeck/sync/sync_apply.dart';
 import 'package:serverdeck/sync/sync_atomic_apply.dart';
@@ -25,6 +26,26 @@ void main() {
     await h.setup();
   });
   tearDown(() => h.dispose());
+  test('check arriving before clear reservation keeps SSH open', () async {
+    final id = await h.local.feature.create(),
+        session = await h.local.connected(id);
+    h.local.batches.beforeReserve = () {
+      h.local.feature.repository.state.checks['check'] = CheckRecord()
+        ..profileId = id
+        ..checkId = 'check'
+        ..stages = [CheckStage()..state = 'checking'];
+    };
+    await expectLater(
+      h.lifecycle.disconnect(
+        await h.lifecycle.preview(),
+        choice: SyncLocalDataChoice.clear,
+      ),
+      throwsA(featureFailure(FailureCode.conflict)),
+    );
+    expect(h.local.batches.reservations, 1);
+    expect(session.closeCalls, 0);
+    expect(h.local.feature.repository.state.profiles.containsKey(id), isTrue);
+  });
 
   test('account deletion fences sync before POST, keeps local records and sends no logout', () async {
     final id = await h.local.feature.create();
@@ -265,6 +286,27 @@ void main() {
     },
   );
 
+  test(
+    'clear logout refuses active checks before logout and SSH close',
+    () async {
+      final id = await h.local.feature.create(),
+          session = await h.local.connected(id);
+      h.local.feature.repository.state.checks['check'] = CheckRecord()
+        ..profileId = id
+        ..checkId = 'check'
+        ..stages = [CheckStage()..state = 'checking'];
+      await expectLater(
+        h.lifecycle.disconnect(
+          await h.lifecycle.preview(),
+          choice: SyncLocalDataChoice.clear,
+        ),
+        throwsA(featureFailure(FailureCode.conflict)),
+      );
+      expect(h.owner.view.phase, SyncAuthPhase.signedIn);
+      expect(session.closeCalls, 0);
+      expect(h.http.requests, isEmpty);
+    },
+  );
   test('clear logout closes SSH then atomically deletes portable domain and sync copies', () async {
     final id = await h.local.feature.create(),
         session = await h.local.connected(id);

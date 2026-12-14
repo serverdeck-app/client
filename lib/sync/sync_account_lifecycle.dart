@@ -323,6 +323,9 @@ final class SyncAccountLifecycle implements RuntimeCapability {
             throw _disconnectConflict;
           if (clear && preview.profileCount > 0) {
             domain.read((r) {
+              if (r.operations(activeOnly: true).isNotEmpty ||
+                  r.updateChecks(activeOnly: true).isNotEmpty)
+                throw _disconnectConflict;
               nextRevision(r.settings.dataRevision);
               nextRevision(r.settings.profilesListRevision);
               EndpointReferences.validateBatch(
@@ -405,7 +408,14 @@ final class SyncAccountLifecycle implements RuntimeCapability {
           actor,
           expectedProfiles: preview._profiles,
           targetEndpoints: const {},
-          guard: guard,
+          guard: () {
+            guard();
+            domain.read((r) {
+              if (r.operations(activeOnly: true).isNotEmpty ||
+                  r.updateChecks(activeOnly: true).isNotEmpty)
+                throw _disconnectConflict;
+            });
+          },
         );
         guard();
         await batch.close();
@@ -425,6 +435,10 @@ final class SyncAccountLifecycle implements RuntimeCapability {
                     r.syncSecrets.protectedAccess != null ||
                     r.syncSecrets.protectedRefresh != null ||
                     r.syncSecrets.protectedVaultRootKey != null)
+                  throw _disconnectConflict;
+                if (clear &&
+                    (r.operations(activeOnly: true).isNotEmpty ||
+                        r.updateChecks(activeOnly: true).isNotEmpty))
                   throw _disconnectConflict;
                 final generation = repository.detachInTransaction(
                   r,

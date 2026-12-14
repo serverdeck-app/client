@@ -9,11 +9,18 @@ import 'package:serverdeck/storage/domain_repository.dart';
 import 'package:serverdeck/storage/workspace_store.dart';
 
 import '../fixtures/fake_store_backend.dart';
-import '../fixtures/domain_repository.dart' show copySoftwareCard;
+import '../fixtures/domain_repository.dart'
+    show copySoftwareCard, copyObservation, copyCheck;
 
 // Models only individual collection/transaction calls; no native Isar engine.
 class _Cards implements IsarCollection<SoftwareCardRecord> {
   Map<String, SoftwareCardRecord> values = {};
+  @override
+  SoftwareCardRecord? getByIndexSync(String indexName, List<Object?> key) {
+    final value = values[key.single];
+    return value == null ? null : copySoftwareCard(value);
+  }
+
   @override
   Id putSync(SoftwareCardRecord object, {bool saveLinks = true}) {
     values[object.softwareId] = copySoftwareCard(object);
@@ -28,14 +35,52 @@ class _Cards implements IsarCollection<SoftwareCardRecord> {
       throw StateError('Unexpected card call');
 }
 
+class _LocalRecords<T> implements IsarCollection<T> {
+  _LocalRecords(this.copy, this.index);
+  final T Function(T) copy;
+  final String Function(T) index;
+  Map<String, T> values = {};
+  @override
+  T? getByIndexSync(String indexName, List<Object?> key) {
+    final value = values[key.single];
+    return value == null ? null : copy(value);
+  }
+
+  @override
+  int countSync() => values.length;
+  @override
+  Id putSync(T value, {bool saveLinks = true}) {
+    values[index(value)] = copy(value);
+    return 1;
+  }
+
+  @override
+  bool deleteByIndexSync(String indexName, List<Object?> key) =>
+      values.remove(key.single) != null;
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Unexpected local record call');
+}
+
 class _SignalDatabase extends FakeDatabase {
+  final checks = _LocalRecords<CheckRecord>(copyCheck, (v) => v.checkId);
+  final observations = _LocalRecords<ObservationRecord>(
+    copyObservation,
+    (v) => v.targetKey,
+  );
   final cards = _Cards();
   @override
   IsarCollection<T> collection<T>() => T == SoftwareCardRecord
       ? cards as IsarCollection<T>
+      : T == CheckRecord
+      ? checks as IsarCollection<T>
+      : T == ObservationRecord
+      ? observations as IsarCollection<T>
       : super.collection<T>();
   @override
   T writeTxnSync<T>(T Function() callback, {bool silent = false}) {
+    final previousChecks = Map.of(checks.values),
+        previousObservations = Map.of(observations.values);
     final previous = cards.values.map(
       (id, value) => MapEntry(id, copySoftwareCard(value)),
     );
@@ -43,6 +88,8 @@ class _SignalDatabase extends FakeDatabase {
       return super.writeTxnSync(callback, silent: silent);
     } catch (_) {
       cards.values = previous;
+      checks.values = previousChecks;
+      observations.values = previousObservations;
       rethrow;
     }
   }
@@ -79,6 +126,49 @@ void main() {
       },
     );
     await store.open();
+  });
+
+  test('native adapter publishes one observation per commit and none after rollback', () async {
+    final repository = WorkspaceDomainRepository(store);
+    addTearDown(repository.disposeNotifications);
+    final database =
+        (store.backend as FakeStoreBackend).databases.values.single;
+    final seen = <String>[];
+    final listener = repository.observationChanges.listen((_) {
+      seen.add(
+        repository.read((r) => r.latestObservation('profile', null)!.state),
+      );
+    });
+    addTearDown(listener.cancel);
+    await repository.write((r) {
+      r.appendCheck(
+        CheckRecord()
+          ..profileId = 'profile'
+          ..checkId = 'check',
+        CheckStage()
+          ..state = 'checking'
+          ..protectedFacts = [1],
+      );
+      expect(seen, isEmpty);
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(seen, ['checking']);
+    database.failNextTransaction = true;
+    await expectLater(
+      repository.write(
+        (r) => r.blockCheck(r.updateCheck('check')!, 'OFFLINE', at: 10),
+      ),
+      throwsStateError,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(database.failNextTransaction, isFalse);
+    expect(seen, ['checking']);
+    expect(repository.read((r) => r.security.checkSequence), 1);
+    expect(repository.read((r) => r.updateCheck('check')!.endedAt), isNull);
+    expect(
+      repository.read((r) => r.latestObservation('profile', null)!.state),
+      'checking',
+    );
   });
 
   test('production repository emits once only after a successful native-adapter transaction', () async {

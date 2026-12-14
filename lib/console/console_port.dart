@@ -26,8 +26,10 @@ final class ConsoleConnectionBinding {
     required this.check,
     required this.isTransportClosed,
     required this.open,
+    required this.capacity,
   });
   final String profileId, sshSessionId;
+  final ChannelCapacity Function() capacity;
   final int connectionRevision;
   final VersionFence fence;
   final void Function() check;
@@ -40,7 +42,12 @@ final class ConsoleConnectionBinding {
   open;
 }
 
+typedef ChannelCapacity = ({int used, int limit, int closing});
+
 abstract interface class ConsoleOpening {
+  bool get channelConfirmed;
+  bool get isRetired;
+  Future<void> get retired;
   Future<ConsoleChannel> get opened;
   int? get exitCode;
   ConsoleOpenFailureCode? get failure;
@@ -48,13 +55,25 @@ abstract interface class ConsoleOpening {
 }
 
 enum ConsoleOpenFailureCode {
+  sshLocalCapacity,
+  sshChannelLimit,
+  sshChannelOpenTimeout,
+  sshChannelOpenFailed,
   ptyDenied,
   shellDenied,
   timeout,
   cleanupRequired,
   unsupportedServer,
   networkError,
-  cancelled,
+  cancelled;
+
+  String get wire => switch (this) {
+    sshLocalCapacity => 'SSH_LOCAL_CAPACITY',
+    sshChannelLimit => 'SSH_CHANNEL_LIMIT',
+    sshChannelOpenTimeout => 'SSH_CHANNEL_OPEN_TIMEOUT',
+    sshChannelOpenFailed => 'SSH_CHANNEL_OPEN_FAILED',
+    _ => name,
+  };
 }
 
 final class ConsoleOpenFailure implements Exception {
@@ -84,6 +103,7 @@ abstract interface class ConsoleChannel {
 }
 
 abstract interface class ConsoleSshConnection {
+  ChannelCapacity get channelCapacity;
   ConsoleOpening openConsole({
     String? path,
     required void Function(Uint8List) onData,

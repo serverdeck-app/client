@@ -13,6 +13,20 @@ import 'records.dart';
 typedef FlushMetadata = Future<void> Function(String path, Uint8List bytes);
 typedef ProtectReceiptKey = Future<Uint8List> Function(Uint8List bytes);
 
+/// Each purpose gets independent entropy. Never keep a second plaintext list.
+Future<Uint8List> newProtectedWorkspaceKey(ProtectReceiptKey protect) async {
+  final random = Random.secure();
+  final bytes = Uint8List(32);
+  try {
+    for (var i = 0; i < bytes.length; i++) {
+      bytes[i] = random.nextInt(256);
+    }
+    return await protect(bytes);
+  } finally {
+    bytes.fillRange(0, bytes.length, 0);
+  }
+}
+
 /// Boundary for native Isar access; unit tests supply an in-memory backend.
 abstract interface class StoreBackend {
   /// null selects the packaged Android library for the current supported ABI.
@@ -220,16 +234,7 @@ class WorkspaceStore implements RuntimeStore {
     }
     final protect = protectReceiptKey;
     if (protect == null) throw const StoreFailure('PROTECTION_UNAVAILABLE');
-    final random = Random.secure();
-    final bytes = Uint8List.fromList(
-      List.generate(32, (_) => random.nextInt(256)),
-    );
-    late Uint8List protected;
-    try {
-      protected = await protect(bytes);
-    } finally {
-      bytes.fillRange(0, bytes.length, 0);
-    }
+    final protected = await newProtectedWorkspaceKey(protect);
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     final value = SecurityState()
       ..protectedReceiptHmacKey = protected.toList()
@@ -271,6 +276,26 @@ class WorkspaceStore implements RuntimeStore {
     if (!_admission || _isar == null) {
       return Future.error(const StoreFailure('SHUTTING_DOWN'));
     }
+    return _enqueue(transaction);
+  }
+
+  /// During shutdown only an existing operation can still be settled.
+  Future<OperationRecord> settleOperation(
+    String id,
+    void Function(OperationRecord) change,
+  ) {
+    if (_closing || _isar == null)
+      return Future.error(const StoreFailure('SHUTTING_DOWN'));
+    return _enqueue((db) {
+      final record = db.operationRecords.getByOperationIdSync(id);
+      if (record == null) throw const StoreFailure('OPERATION_NOT_FOUND');
+      change(record);
+      db.operationRecords.putSync(record);
+      return record;
+    });
+  }
+
+  Future<T> _enqueue<T>(T Function(Isar db) transaction) {
     final result = Completer<T>();
     _writes = _writes.then((_) async {
       try {

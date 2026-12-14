@@ -11,6 +11,25 @@
 namespace sd::mcp {
 struct BoundaryFailure { int code; };
 struct EndOfStream {};
+inline constexpr unsigned kSessionLimit = 16;
+inline constexpr bool CanQueueBrokerEvent(size_t pending) {
+  return pending < kSessionLimit * (16 + 2);
+}
+// Refused peers never own channels. Coalesce only a bounded count, outside
+// the frame queue so repeated refusals cannot disconnect active sessions.
+class CapacityDenials {
+ public:
+  bool Record() {
+    auto count = count_.load();
+    while (count < 9007199254740991ULL) {
+      if (count_.compare_exchange_weak(count, count + 1)) return count == 0;
+    }
+    return false;
+  }
+  uint64_t Take() { return count_.exchange(0); }
+ private:
+  std::atomic<uint64_t> count_{0};
+};
 class AuthDenialDelivery {
  public:
   void Queue() { std::lock_guard<std::mutex> lock(mutex_); queued_ = true; }
@@ -36,15 +55,38 @@ inline const char* BridgeFailureMessage(int code) {
     case 20: return "APP_UNAVAILABLE\n";
     case 21: return "PEER_REJECTED\n";
     case 22: return "AUTH_REQUIRED\n";
+    case 24: return "MCP_SESSION_LIMIT\n";
+    case 25: return "APP_NOT_RUNNING\n";
+    case 26: return "REINITIALIZE_REQUIRED\n";
     default: return "MCP_PROTOCOL\n";
   }
 }
 class FrameReservations {
  public:
-  bool Admit() { if (count_ >= 16) return false; ++count_; return true; }
-  bool Acknowledge() { if (!count_) return false; --count_; return true; }
-  size_t count() const { return count_; }
+  bool Admit() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopped_ || count_ >= 16) return false;
+    ++count_; return true;
+  }
+  bool Acknowledge() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!count_) return false;
+    if (--count_ == 0) drained_.notify_all();
+    return true;
+  }
+  size_t count() const { std::lock_guard<std::mutex> lock(mutex_); return count_; }
+  bool AwaitHandshake(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return drained_.wait_for(lock, timeout, [&] { return stopped_ || !count_; }) && !stopped_;
+  }
+  void Stop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stopped_ = true; drained_.notify_all();
+  }
  private:
+  mutable std::mutex mutex_;
+  std::condition_variable drained_;
+  bool stopped_ = false;
   size_t count_ = 0;
 };
 inline void Wipe(std::string& value) { volatile char* p = value.empty() ? nullptr : &value[0]; for (size_t i = 0; i < value.size(); ++i) p[i] = 0; }
@@ -100,7 +142,7 @@ struct BridgePorts {
   std::function<std::string()> readFrame;
 };
 struct BridgeAuthorization { int64_t version = 0, expiresAt = 0; };
-inline BridgeAuthorization AuthenticateBridge(BridgePorts& ports, const std::string& client) {
+inline BridgeAuthorization AuthenticateBridge(BridgePorts& ports, const std::string& client, int64_t expectedVersion = 0) {
   int failure = 20; std::vector<uint8_t> cipher, secret; std::string auth;
   try {
     if (!CanonicalUuid(client)) throw BoundaryFailure{2};
@@ -110,17 +152,19 @@ inline BridgeAuthorization AuthenticateBridge(BridgePorts& ports, const std::str
     failure = 22;
     const auto grant = Decode(ports.readPrivate("mcp/clients/" + client + ".grant", 16384)); const auto version = grant.at("grantVersion").integer();
     if (grant.at("version").integer() != 1 || grant.at("clientId").string() != client || version < 1 || version > 9007199254740991LL) InvalidJson();
+    if (expectedVersion && version != expectedVersion) throw BoundaryFailure{22};
     cipher = DecodeBase64(grant.at("protectedSecret").string(), 8192); secret = ports.unprotect(cipher, "mcp-grant.v1:" + client); Wipe(cipher);
     if (secret.size() != 32) InvalidJson();
     Json::Object frame{{"kind", "auth"}, {"version", 1}, {"ownerEpoch", owner.epoch}, {"clientId", client}, {"grantVersion", version}, {"secret", EncodeBase64(secret.data(), secret.size(), true)}};
     auth = Encode(frame); Wipe(std::get<std::string>(frame.at("secret").value)); Wipe(secret);
     failure = 23; ports.sendFrame(auth); Wipe(auth);
     const auto accepted = Decode(ports.readFrame());
-    if (accepted.object().size() == 2 && accepted.at("kind").string() == "error" && accepted.at("code").string() == "AUTH_REQUIRED") {
+    if (accepted.object().size() == 2 && accepted.at("kind").string() == "error" &&
+        (accepted.at("code").string() == "AUTH_REQUIRED" || accepted.at("code").string() == "MCP_SESSION_LIMIT")) {
       // The server closes only after this receipt acknowledgment or its bounded
       // deadline. A failed ACK cannot erase the explicit denial already read.
       try { ports.sendFrame(Encode(Json::Object{{"kind","authDeniedAcknowledged"},{"version",1}})); } catch (...) {}
-      throw BoundaryFailure{22};
+      throw BoundaryFailure{accepted.at("code").string() == "AUTH_REQUIRED" ? 22 : 24};
     }
     if (accepted.object().size() != 4 || accepted.at("kind").string() != "authorized" || accepted.at("version").integer() != 1) InvalidJson();
     const auto acceptedVersion = accepted.at("grantVersion").integer();

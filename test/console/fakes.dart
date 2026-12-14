@@ -12,7 +12,7 @@ final class FakeConsolePort implements ConsoleConnectionPort {
   final EntityVersions? Function(String) versions;
   final events = StreamController<ConsoleInvalidation>.broadcast(sync: true);
   final openings = <FakeConsoleOpening>[];
-  bool connected = true;
+  bool connected = true, trusted = true;
   bool autoOpen = true;
   @override
   Stream<ConsoleInvalidation> get consoleInvalidations => events.stream;
@@ -25,6 +25,7 @@ final class FakeConsolePort implements ConsoleConnectionPort {
   ConsoleConnectionBinding bindConsole(Actor actor, String id) {
     final v = versions(id)!;
     void check() {
+      if (!trusted) throw const OperationFailure(FailureCode.trustRequired);
       if (!connected) throw const OperationFailure(FailureCode.conflict);
     }
 
@@ -39,6 +40,11 @@ final class FakeConsolePort implements ConsoleConnectionPort {
       ),
       check: check,
       isTransportClosed: () => !connected,
+      capacity: () => (
+        used: openings.where((o) => !o.isRetired).length,
+        limit: 10,
+        closing: openings.where((o) => o.channel.closed && !o.isRetired).length,
+      ),
       open: ({String? path, required onData, required guard}) {
         guard();
         final result = FakeConsoleOpening(
@@ -58,9 +64,19 @@ final class FakeConsoleOpening implements ConsoleOpening {
   final FakeConsoleChannel channel;
   final String? path;
   final ready = Completer<ConsoleChannel>();
+  Completer<void>? closeReceipt;
+  @override
+  bool get isRetired => closeReceipt?.isCompleted ?? channel.closed;
+  @override
+  Future<void> get retired => closeReceipt?.future ?? channel.done;
   bool cancelled = false;
+  @override
+  bool channelConfirmed = false;
   void complete() {
-    if (!ready.isCompleted) ready.complete(channel);
+    if (!ready.isCompleted) {
+      channelConfirmed = true;
+      ready.complete(channel);
+    }
   }
 
   @override

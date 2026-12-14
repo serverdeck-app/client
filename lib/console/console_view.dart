@@ -158,8 +158,11 @@ class _ConsoleViewState extends State<ConsoleView> {
         revision = widget.connectionRevision,
         selection = _selectionEpoch;
     String leaseToken;
+    int generation;
     try {
-      leaseToken = await owner.claimUiInput(session.sessionId);
+      final claim = await owner.claimUiInput(session.sessionId);
+      leaseToken = claim.token;
+      generation = claim.generation;
     } on OperationFailure catch (failure) {
       if (mounted && owner == widget.owner && profile == widget.profileId)
         setState(() => _error = OperationPresentation.of(failure).message);
@@ -215,7 +218,7 @@ class _ConsoleViewState extends State<ConsoleView> {
             .any(
               (item) =>
                   item.sessionId == session.sessionId &&
-                  item.generation == session.generation &&
+                  item.generation == generation &&
                   item.state == 'active',
             ))
       return;
@@ -224,7 +227,7 @@ class _ConsoleViewState extends State<ConsoleView> {
         _caller,
         profile,
         session.sessionId,
-        generation: session.generation,
+        generation: generation,
         leaseToken: leaseToken,
         text: text,
         confirmedMultiline: multiline,
@@ -546,6 +549,9 @@ class _ConsoleViewState extends State<ConsoleView> {
   };
   static String _reason(String reason) => switch (reason) {
     'timeout' => 'Истекло время ожидания.',
+    'idleTimeout' => 'Консоль задания закрыта после простоя.',
+    'CONSOLE_CLEANUP_PENDING' => 'Сервер пока не подтвердил закрытие канала.',
+    'closed' => 'Консоль задания закрыта.',
     'unavailable' => 'Не удалось открыть выбранную оболочку. Проверьте путь и поддержку PTY на сервере.',
     'ptyDenied' => 'Сервер отказал в псевдотерминале (PTY).',
     'shellDenied' =>
@@ -555,7 +561,13 @@ class _ConsoleViewState extends State<ConsoleView> {
     'unsupportedServer' =>
       'Сервер прислал неподдерживаемые параметры терминального канала.',
     'networkError' => 'Не удалось открыть канал из-за ошибки SSH-соединения.',
-    'outputLimit' => 'Вывод превысил допустимый предел.',
+    'OUTPUT_BUFFER_FULL' => 'Переполнена очередь вывода терминала.',
+    'TERMINAL_PARSE_ERROR' => 'Не удалось обработать вывод терминала.',
+    'SSH_LOCAL_CAPACITY' => 'Заняты все локальные слоты SSH-каналов.',
+    'SSH_CHANNEL_LIMIT' => 'Сервер сообщил об исчерпании лимита SSH-сессий.',
+    'SSH_CHANNEL_OPEN_TIMEOUT' => 'Истекло время открытия SSH-канала.',
+    'SSH_CHANNEL_OPEN_FAILED' =>
+      'Не удалось открыть SSH-канал. Причина неизвестна.',
     'contextChanged' =>
       'Параметры подключения или доверие изменились. История очищена.',
     'connectionLost' => 'SSH-подключение закрыто.',

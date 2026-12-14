@@ -161,6 +161,7 @@ final class ProfileConnections implements ProfileConnectionPort {
     String profileId,
     int expectedRevision, {
     MutationValue? Function(CommandContext context)? findReplay,
+    void Function()? beforeInvalidate,
   }) async {
     await beforeCloseAdmission?.call();
     final replay = await h.gate.prepare<MutationValue?>(
@@ -172,6 +173,7 @@ final class ProfileConnections implements ProfileConnectionPort {
           profileId: profileId,
           profileRevision: expectedRevision,
         ).check(h.state.versions(profileId));
+        beforeInvalidate?.call();
         generations[profileId] = (generations[profileId] ?? 0) + 1;
         closeCalls++;
         return null;

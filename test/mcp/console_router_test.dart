@@ -38,6 +38,13 @@ Map<String, dynamic> consoleArguments(String name) {
   final mutation = {'ownerEpoch': featureId(3), 'operationSequence': 1};
   return switch (name) {
     'console.profiles' => {},
+    'console.capacity' => {'profileId': featureId(1)},
+    'console.heartbeat' => {...target, ...mutation, 'leaseToken': featureId(4)},
+    'console.cleanup' => {
+      'profileId': featureId(1),
+      'taskId': 'checks',
+      ...mutation,
+    },
     'console.list' => {'profileId': featureId(1)},
     'console.open' => {'profileId': featureId(1), ...mutation},
     'console.read' => target,

@@ -12,6 +12,7 @@ import 'package:dartssh2/src/sftp/sftp_packet.dart';
 import 'package:dartssh2/src/sftp/sftp_packet_ext.dart';
 import 'package:dartssh2/src/sftp/sftp_request_id.dart';
 import 'package:dartssh2/src/sftp/sftp_statvfs.dart';
+import 'package:dartssh2/src/sftp/sftp_status_code.dart';
 import 'package:dartssh2/src/sftp/sftp_stream_io.dart';
 import 'package:dartssh2/src/ssh_channel.dart';
 import 'package:dartssh2/src/ssh_transport.dart';
@@ -35,6 +36,15 @@ const _kDownloadMaxPendingRequests = 128;
 // included in this limit.
 const _kMaxPacketLength = 256 * 1024;
 
+/// One bounded READ, including an explicit EOF probe after the declared size.
+extension SftpBoundedRead on SftpFile {
+  Future<Uint8List?> readBoundedChunk(int length, int offset) {
+    if (length < 1 || length > 16384 || offset < 0)
+      throw ArgumentError('Invalid bounded read');
+    return readChunk(length, offset);
+  }
+}
+
 class SftpClient {
   final SSHChannel _channel;
 
@@ -42,7 +52,13 @@ class SftpClient {
 
   final SSHPrintHandler? printTrace;
 
-  SftpClient(this._channel, {this.printDebug, this.printTrace}) {
+  final void Function(int)? beforeSerialPacket;
+  final void Function()? acceptSerialReply;
+  SftpClient(this._channel,
+      {this.printDebug,
+      this.printTrace,
+      this.beforeSerialPacket,
+      this.acceptSerialReply}) {
     _handshake.future.ignore();
     _channel.stream.listen(
       _handleData,
@@ -92,8 +108,9 @@ class SftpClient {
   Future<SftpFile> open(
     String path, {
     SftpFileOpenMode mode = SftpFileOpenMode.read,
+    SftpFileAttrs? attrs,
   }) async {
-    final reply = await _sendOpen(path, mode, SftpFileAttrs());
+    final reply = await _sendOpen(path, mode, attrs ?? SftpFileAttrs());
     if (reply is SftpHandlePacket) return SftpFile(this, reply.handle);
     if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
     throw SftpStatusError.fromStatus(reply);
@@ -215,6 +232,23 @@ class SftpClient {
     SftpStatusError.check(reply);
   }
 
+  /// ServerDeck creation policy: never select an overwriting extension.
+  Future<void> renameNoReplace(String oldPath, String newPath) async {
+    final reply = await _sendRename(oldPath, newPath);
+    if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
+    SftpStatusError.check(reply);
+  }
+
+  /// ServerDeck replacement policy: extension version 1 or fail closed.
+  Future<void> renamePosix(String oldPath, String newPath) async {
+    await _checkExtension('posix-rename@openssh.com', '1');
+    final reply = await _sendExtended(
+      SftpPosixRenameRequest(oldPath: oldPath, newPath: newPath),
+    );
+    if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
+    SftpStatusError.check(reply);
+  }
+
   /// Reads the target of a symbolic link.
   Future<String> readlink(String path) async {
     final reply = await _sendReadLink(path);
@@ -320,7 +354,9 @@ class SftpClient {
     final writer = SSHMessageWriter();
     writer.writeUint32(data.length);
     writer.writeBytes(data);
-    _channel.addData(writer.takeBytes());
+    final bytes = writer.takeBytes();
+    beforeSerialPacket?.call(bytes.length);
+    _channel.addData(bytes);
   }
 
   Future<SftpResponsePacket> _sendRequest(SftpRequestPacket request) async {
@@ -332,7 +368,15 @@ class SftpClient {
       _replyWaiters.fail(request.requestId, error, stackTrace);
       _closeError(error, stackTrace);
     }
-    return await reply;
+    final packet = await reply;
+    if (packet is SftpStatusPacket) {
+      final read = request is SftpReadPacket || request is SftpReadDirPacket;
+      if ((!read && packet.code == SftpStatusCode.eof) ||
+          (read && packet.code == SftpStatusCode.ok)) {
+        throw SftpError('Invalid SFTP status for request');
+      }
+    }
+    return packet;
   }
 
   Future<SftpResponsePacket> _sendOpen(
@@ -468,6 +512,10 @@ class SftpClient {
   }
 
   void _dispatchReply(SftpResponsePacket packet) {
+    if (acceptSerialReply != null &&
+        !_replyWaiters.isWaiting(packet.requestId)) {
+      throw SftpError('Unexpected SFTP reply');
+    }
     _replyWaiters.complete(packet.requestId, packet);
   }
 
@@ -487,6 +535,7 @@ class SftpClient {
   }
 
   void _handleData(SSHChannelData data) {
+    if (data.isExtendedData) return;
     if (_terminalState.isTerminated) return;
     try {
       _buffer.add(data.bytes);
@@ -513,6 +562,11 @@ class SftpClient {
       if (_buffer.length < lengthHeader + length) break;
       final packet = _buffer.consume(lengthHeader + length);
       final payload = Uint8List.sublistView(packet, lengthHeader);
+      if (acceptSerialReply != null) {
+        if (_buffer.length != 0)
+          throw SftpError('Unexpected trailing SFTP data');
+        acceptSerialReply!();
+      }
       _handlePacket(payload);
     }
   }

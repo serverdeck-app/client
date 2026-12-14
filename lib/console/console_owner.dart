@@ -19,6 +19,7 @@ import 'console_history.dart';
 import 'terminal_engine.dart';
 
 part 'session.dart';
+part 'console_tasks.dart';
 part 'console_access.dart';
 
 /// Application-owned sessions survive renderer detach, navigation and tray.
@@ -33,9 +34,12 @@ final class ConsoleOwner
     required this.configuration,
     required this.newId,
     this.updateActivity,
+    this.onFault,
+    int Function()? utcNow,
     Duration Function()? monotonicNow,
     ScheduleOwnedDeadline? schedule,
-  }) : _monotonic = monotonicNow,
+  }) : _utcNow = utcNow ?? (() => DateTime.now().millisecondsSinceEpoch),
+       _monotonic = monotonicNow,
        _schedule = schedule ?? _timer {
     _subscription = connections.consoleInvalidations.listen(_invalidated);
   }
@@ -47,6 +51,9 @@ final class ConsoleOwner
   final ConsoleConfiguration Function() configuration;
   final String Function() newId;
   final UpdateActivity? updateActivity;
+  final void Function(McpActor, String)? onFault;
+  final int Function() _utcNow;
+  final _closing = <String, _ClosingConsole>{};
   final Duration Function()? _monotonic;
   final ScheduleOwnedDeadline _schedule;
   final _clock = Stopwatch()..start();
@@ -249,17 +256,106 @@ final class ConsoleOwner
     }),
   );
 
+  @override
+  Future<OperationResult<ConsoleValue>> consoleCapacity(
+    ConsoleCaller caller,
+    String profileId,
+  ) => gate.submit(
+    caller.actor,
+    (context) => context.read(() {
+      _checkCaller(caller);
+      _sanitizeSessions();
+      if (repository.read((r) => r.profile(profileId)) == null) {
+        throw const OperationFailure(FailureCode.profileNotFound);
+      }
+      for (final session in _sessions.values.toList()) {
+        if (!_retireIfChannelAborted(session)) _expireTask(session);
+      }
+      final ssh = connections.bindConsole(caller.actor, profileId).capacity();
+      return ConsoleValue(
+        ConsoleCapacityValue(
+          profileUsed: _sessions.values
+              .where((s) => s.profileId == profileId)
+              .length,
+          profileLimit: _perProfileLimit,
+          appUsed: _sessions.length,
+          appLimit: _globalLimit,
+          sshUsed: ssh.used,
+          sshLocalLimit: ssh.limit,
+          cleanupPending: ssh.closing,
+        ),
+      );
+    }),
+  );
+
+  @override
+  Future<OperationResult<ConsoleValue>> heartbeat(
+    ConsoleCaller caller,
+    String profileId,
+    String sessionId, {
+    required int generation,
+    required String leaseToken,
+    required String ownerEpoch,
+    required int operationSequence,
+  }) => _mutation(
+    caller,
+    ownerEpoch,
+    operationSequence,
+    {
+      'kind': 'heartbeat',
+      'profileId': profileId,
+      'sessionId': sessionId,
+      'generation': generation,
+      'leaseToken': leaseToken,
+    },
+    () {
+      final session = _target(profileId, sessionId, generation);
+      _checkBase(session);
+      final task = session.task;
+      if (task == null || session.pendingDone)
+        throw const OperationFailure(FailureCode.consoleInactive);
+      final lease = _requireLease(session, caller, leaseToken);
+      _renew(session, lease);
+      return ConsoleHeartbeatValue(
+        DateTime.fromMillisecondsSinceEpoch(
+          _utcNow() + task.options.idleTimeoutMs,
+          isUtc: true,
+        ).toIso8601String(),
+      );
+    },
+  );
+
+  @override
+  Future<OperationResult<ConsoleValue>> cleanup(
+    ConsoleCaller caller,
+    String profileId,
+    String taskId, {
+    required String ownerEpoch,
+    required int operationSequence,
+  }) => _mutation(caller, ownerEpoch, operationSequence, {
+    'kind': 'cleanup',
+    'profileId': profileId,
+    'taskId': taskId,
+  }, () => _cleanupTask(caller, profileId, taskId));
+
+  @override
   Future<OperationResult<ConsoleValue>> openConsole(
     ConsoleCaller caller,
     String profileId, {
     String? shellProfileId,
+    ConsoleTask? task,
     String? ownerEpoch,
     int? operationSequence,
   }) => _mutation(
     caller,
     ownerEpoch,
     operationSequence,
-    {'kind': 'open', 'profileId': profileId, 'shellProfileId': shellProfileId},
+    {
+      'kind': 'open',
+      'profileId': profileId,
+      'shellProfileId': shellProfileId,
+      if (task != null) ...task.toJson(),
+    },
     () {
       _sanitizeSessions();
       if (!isCanonicalUuid(profileId))
@@ -271,6 +367,16 @@ final class ConsoleOwner
       final shell = settings.profile(shellProfileId ?? settings.defaultId);
       if (shell == null)
         throw const OperationFailure(FailureCode.invalidArgument);
+      if (task != null) {
+        final reused = _reuseTask(
+          caller,
+          profileId,
+          shell,
+          task,
+          operationSequence ?? 0,
+        );
+        if (reused != null) return reused;
+      }
       final binding = connections.bindConsole(caller.actor, profileId);
       final sessionId = newId();
       final model = ConsoleTerminalEngine(
@@ -284,6 +390,10 @@ final class ConsoleOwner
         creator: caller,
         engine: model,
       );
+      if (caller.actor case final McpActor actor)
+        session.diagnosticOwner = actor;
+      if (task != null)
+        session.task = _ManagedTask(caller.actor as McpActor, task);
       _sessions[sessionId] = session;
       final activity = updateActivity;
       if (activity != null) {
@@ -294,10 +404,12 @@ final class ConsoleOwner
       session.deadline = _schedule(const Duration(seconds: 15), () {
         if (session.state == 'opening') _terminate(session, 'error', 'timeout');
       });
-      session.offCreator = caller.binding?.disconnected.listen(() {
-        if (session.state == 'opening')
-          _terminate(session, 'error', 'cancelled');
-      });
+      if (task == null) {
+        session.offCreator = caller.binding?.disconnected.listen(() {
+          if (session.state == 'opening' && identical(session.creator, caller))
+            _terminate(session, 'error', 'cancelled');
+        });
+      }
       _track(Future<void>.microtask(() => _start(session)));
       _notify();
       return ConsoleActionValue(
@@ -327,6 +439,7 @@ final class ConsoleOwner
       );
       if (session.state == 'opening') {
         session.opening = opening;
+        session.physical = opening;
       } else {
         opening.cancel();
       }
@@ -338,7 +451,7 @@ final class ConsoleOwner
         return;
       }
       _checkBase(session);
-      _checkCaller(creator);
+      _checkCaller(session.creator!);
       session.opening = null;
       session.creator = null;
       session.channel = channel;
@@ -369,7 +482,7 @@ final class ConsoleOwner
     } catch (error) {
       if (session.state == 'opening' && !_retireIfTransportClosed(session))
         _terminate(session, 'error', switch (error) {
-          ConsoleOpenFailure(:final code) => code.name,
+          ConsoleOpenFailure(:final code) => code.wire,
           TimeoutException() => 'timeout',
           OperationFailure(code: FailureCode.authRequired) ||
           WorkCancelled() => 'cancelled',
@@ -387,7 +500,7 @@ final class ConsoleOwner
       return;
     }
     if (bytes.length > 1048576 - session.rawBytes) {
-      _terminate(session, 'error', 'outputLimit');
+      _terminate(session, 'error', 'OUTPUT_BUFFER_FULL');
       return;
     }
     session.raw.addLast(Uint8List.fromList(bytes));
@@ -403,25 +516,39 @@ final class ConsoleOwner
     if (!session.acceptsOutput || _retireIfChannelAborted(session)) return;
     try {
       _checkBase(session);
-      var budget = 16384;
-      while (session.raw.isNotEmpty && budget > 0) {
-        final data = session.raw.removeFirst();
-        final take = data.length < budget ? data.length : budget;
-        session.engine.feed(Uint8List.sublistView(data, 0, take));
-        session.rawBytes -= take;
-        budget -= take;
-        if (take < data.length)
-          session.raw.addFirst(Uint8List.sublistView(data, take));
-      }
-      if (session.raw.isNotEmpty) {
-        session.outputScheduled = true;
-        _track(Future<void>.microtask(() => _drainOutput(session)));
-      } else
-        _finishOutput(session);
-      _notify();
     } catch (_) {
-      _terminate(session, 'error', 'outputLimit');
+      if (!_retireIfTransportClosed(session)) {
+        _terminate(
+          session,
+          'disconnected',
+          'contextChanged',
+          keepHistory: false,
+        );
+      }
+      return;
     }
+    var budget = 16384;
+    while (session.raw.isNotEmpty && budget > 0) {
+      final data = session.raw.removeFirst();
+      final take = data.length < budget ? data.length : budget;
+      try {
+        session.engine.feed(Uint8List.sublistView(data, 0, take));
+      } catch (_) {
+        _terminate(session, 'error', 'TERMINAL_PARSE_ERROR');
+        return;
+      }
+      session.rawBytes -= take;
+      budget -= take;
+      if (take < data.length)
+        session.raw.addFirst(Uint8List.sublistView(data, take));
+    }
+    if (session.raw.isNotEmpty) {
+      session.outputScheduled = true;
+      _track(Future<void>.microtask(() => _drainOutput(session)));
+    } else {
+      _finishOutput(session);
+    }
+    _notify();
   }
 
   void _finishOutput(_ConsoleSession session) {
@@ -430,7 +557,7 @@ final class ConsoleOwner
     try {
       session.engine.finish();
     } catch (_) {
-      session.reason = 'outputLimit';
+      session.reason = 'TERMINAL_PARSE_ERROR';
     }
     session.state = session.reason == null ? 'ended' : 'error';
     session.partial |= session.reason != null;
@@ -462,8 +589,27 @@ final class ConsoleOwner
     required bool keepHistory,
     required bool abort,
   }) {
+    final principal = session.diagnosticOwner;
+    session.diagnosticOwner = null;
     _sessions.remove(session.id);
-    _updateSessions.remove(session.id)?.call();
+    if (principal != null &&
+        session.opening?.channelConfirmed == false &&
+        const {'connectionLost', 'networkError'}.contains(session.reason)) {
+      onFault?.call(principal, 'SSH_CHANNEL_OPEN_FAILED');
+    } else if (principal != null &&
+        const {
+          'SSH_CHANNEL_OPEN_FAILED',
+          'SSH_CHANNEL_LIMIT',
+          'SSH_CHANNEL_OPEN_TIMEOUT',
+          'SSH_LOCAL_CAPACITY',
+          'OUTPUT_BUFFER_FULL',
+          'TERMINAL_PARSE_ERROR',
+        }.contains(session.reason)) {
+      onFault?.call(principal, session.reason!);
+    }
+    session.managedDeadline?.call();
+    session.managedDeadline = null;
+    final unblock = _updateSessions.remove(session.id);
     _visible.remove(session.id);
     if (!session.ready.isCompleted)
       session.ready.completeError(const WorkCancelled());
@@ -489,6 +635,9 @@ final class ConsoleOwner
       opening?.cancel();
       channel?.abort();
     }
+    _observeClose(session, unblock, principal);
+    session.task = null;
+    session.claimedTask = null;
     if (!keepHistory) {
       _forget(session);
       return;
@@ -513,7 +662,7 @@ final class ConsoleOwner
   }
 
   String? _channelFailure(_ConsoleSession session) =>
-      session.channel?.failure ?? session.opening?.failure?.name;
+      session.channel?.failure ?? session.opening?.failure?.wire;
 
   bool _retireIfChannelAborted(_ConsoleSession session) {
     if (_retireIfTransportClosed(session)) return true;
@@ -713,6 +862,12 @@ final class ConsoleOwner
       if (!session.active && session.state != 'opening')
         throw const OperationFailure(FailureCode.consoleInactive);
       var lease = _lease(session);
+      if (session.task != null) {
+        if (caller.actor is McpActor &&
+            !identical(lease?.binding, caller.binding)) {
+          throw const OperationFailure(FailureCode.consoleOwnedByOtherClient);
+        }
+      }
       if (lease != null &&
           !identical(lease.binding, caller.binding) &&
           caller.actor is! UiActor) {
@@ -723,7 +878,7 @@ final class ConsoleOwner
       _notify();
       return ConsoleActionValue(
         sessionId: sessionId,
-        generation: generation,
+        generation: session.generation,
         state: session.state,
         leaseToken: lease.token,
         operationSequence: operationSequence ?? 0,
@@ -757,12 +912,17 @@ final class ConsoleOwner
         throw const OperationFailure(FailureCode.consoleInactive);
       }
       _requireLease(session, caller, leaseToken);
-      _release(session);
-      _notify();
+      final close = session.task?.options.autoClose == true;
+      if (close) {
+        _terminate(session, 'ended', 'closed');
+      } else {
+        _release(session);
+        _notify();
+      }
       return ConsoleActionValue(
         sessionId: sessionId,
         generation: generation,
-        state: session.state,
+        state: close ? 'closed' : session.state,
         status: 'complete',
         operationSequence: operationSequence ?? 0,
       );
@@ -786,8 +946,9 @@ final class ConsoleOwner
   @override
   void invalidateClient(String clientId) {
     for (final session in _sessions.values.toList()) {
-      if (session.state == 'opening' &&
-          session.creator?.binding?.actor.clientId == clientId) {
+      if (session.task?.clientId == clientId ||
+          (session.state == 'opening' &&
+              session.creator?.binding?.actor.clientId == clientId)) {
         _terminate(session, 'error', 'cancelled');
       } else if (session.lease?.binding?.actor.clientId == clientId) {
         _release(session);
@@ -803,21 +964,23 @@ final class ConsoleOwner
     return lease?.binding == null ? lease?.token : null;
   }
 
-  Future<String> claimUiInput(String sessionId) => gate.prepare(
-    actors.ui,
-    (context) => context.read(() {
-      final caller = ConsoleCaller.ui(actors.ui);
-      _checkCaller(caller);
-      final session = _sessions[sessionId];
-      if (session == null ||
-          !session.active ||
-          !_visible.contains(sessionId) ||
-          !_keyboardActive) {
-        throw const OperationFailure(FailureCode.consoleInactive);
-      }
-      return _requireLease(session, caller, null, keyboard: true).token;
-    }),
-  );
+  Future<({String token, int generation})> claimUiInput(String sessionId) =>
+      gate.prepare(
+        actors.ui,
+        (context) => context.read(() {
+          final caller = ConsoleCaller.ui(actors.ui);
+          _checkCaller(caller);
+          final session = _sessions[sessionId];
+          if (session == null ||
+              !session.active ||
+              !_visible.contains(sessionId) ||
+              !_keyboardActive) {
+            throw const OperationFailure(FailureCode.consoleInactive);
+          }
+          final lease = _requireLease(session, caller, null, keyboard: true);
+          return (token: lease.token, generation: session.generation);
+        }),
+      );
 
   Future<OperationResult<ConsoleValue>> closeConsole(
     ConsoleCaller caller,
@@ -862,6 +1025,8 @@ final class ConsoleOwner
     final session = _session(sessionId);
     if (session == null || session.profileId != profileId)
       throw const OperationFailure(FailureCode.consoleNotFound);
+    if (_expireTask(session))
+      throw const OperationFailure(FailureCode.consoleInactive);
     if (session.generation != generation)
       throw const OperationFailure(FailureCode.conflict);
     return session;
@@ -1027,6 +1192,10 @@ final class ConsoleOwner
     await cancelPending();
     await closeSessions();
     await drain();
+    for (final closing in _closing.values) {
+      closing.finish();
+    }
+    _closing.clear();
     await _subscription?.cancel();
     _disposed = true;
     _notifier.dispose();

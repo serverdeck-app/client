@@ -648,6 +648,21 @@ class _SoftwareViewState extends State<SoftwareView> {
           selectable: true,
         ),
         _timestamp(card.updatedAt),
+        if (card.currentTarget && widget.owner.latestCheck != null)
+          _LatestCheck(
+            key: ValueKey((
+              widget.owner,
+              widget.actor,
+              card.profileId,
+              card.softwareId,
+              card.revision,
+            )),
+            owner: widget.owner,
+            actor: widget.actor,
+            profile: card.profileId,
+            card: card.softwareId,
+            revision: card.revision,
+          ),
         DeckActions(
           children: [
             DeckButton(
@@ -1036,6 +1051,31 @@ class _SoftwareViewState extends State<SoftwareView> {
               onPageChanged: (p) => _page(false, p),
             ),
         ] else ...[
+          if (_historySoftwareId == null && widget.owner.latestCheck != null)
+            _LatestCheck(
+              key: ValueKey((
+                widget.owner,
+                widget.actor,
+                widget.profile.profileId,
+              )),
+              owner: widget.owner,
+              actor: widget.actor,
+              profile: widget.profile.profileId,
+            ),
+          if (widget.owner.checkHistory != null)
+            _CheckHistory(
+              key: ValueKey((
+                widget.owner,
+                widget.actor,
+                widget.profile.profileId,
+                _historySoftwareId,
+                'checks',
+              )),
+              owner: widget.owner,
+              actor: widget.actor,
+              profile: widget.profile.profileId,
+              card: _historySoftwareId,
+            ),
           DeckSectionHeader(
             title: _historySoftwareId == null
                 ? 'История хоста'
@@ -1087,6 +1127,249 @@ class _SoftwareViewState extends State<SoftwareView> {
               onPageChanged: (p) => _page(true, p),
             ),
         ],
+      ],
+    );
+  }
+}
+
+class _LatestCheck extends StatefulWidget {
+  const _LatestCheck({
+    super.key,
+    required this.owner,
+    required this.actor,
+    required this.profile,
+    this.card,
+    this.revision,
+  });
+  final SoftwareOwner owner;
+  final UiActor actor;
+  final String profile;
+  final String? card;
+  final int? revision;
+  @override
+  State<_LatestCheck> createState() => _LatestCheckState();
+}
+
+class _LatestCheckState extends State<_LatestCheck> {
+  late final StreamSubscription<void> _changes;
+  Map<String, dynamic>? facts;
+  int request = 0;
+  bool failed = false;
+  @override
+  void initState() {
+    super.initState();
+    _changes = widget.owner.repository.observationChanges.listen(
+      (_) => _load(),
+    );
+    _load();
+  }
+
+  Future<void> _load() async {
+    final id = ++request;
+    if (facts != null) setState(() => facts = null);
+    try {
+      final value = await widget.owner.latestCheck!(
+        widget.actor,
+        widget.profile,
+        widget.card,
+        widget.revision,
+      );
+      if (mounted && id == request)
+        setState(() {
+          facts = value;
+          failed = false;
+        });
+    } catch (_) {
+      if (mounted && id == request) setState(() => failed = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _changes.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (failed)
+      return const Text('Не удалось прочитать результат проверки обновлений');
+    final f = facts;
+    if (f == null) return const SizedBox.shrink();
+    return _checkFacts(
+      f,
+      widget.card == null ? 'Проверка обновлений ОС' : 'Проверка обновлений ПО',
+    );
+  }
+}
+
+Widget _checkFacts(Map<String, dynamic> f, String title) {
+  const labels = {
+    'checking': 'Проверка',
+    'detected': 'Обновление найдено',
+    'verified': 'Источник проверен',
+    'planned': 'Установка запланирована',
+    'installing': 'Установка',
+    'installed': 'Установлено',
+    'healthy': 'Работоспособность подтверждена',
+    'recorded': 'Результат сохранён',
+    'unchanged': 'Обновлений нет',
+    'blocked': 'Проверка остановлена',
+    'unhealthy': 'Обнаружена неисправность',
+    'unknown': 'Неизвестно',
+    'notApplicable': 'Не применимо',
+  };
+  String display(String key) {
+    final v = f[key];
+    if (v == null) return 'Неизвестно';
+    if (v is bool) return v ? 'Да' : 'Нет';
+    if (key == 'updateState' || key == 'healthStatus')
+      return labels[v] ?? v.toString();
+    if (key == 'lastCheckedAt' || key == 'lastUpdatedAt')
+      return DateTime.parse(v as String).toLocal().toString().split('.').first;
+    return v.toString();
+  }
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      DeckSectionHeader(title: title, description: 'Сведения внешнего агента'),
+      for (final entry in {
+        'updateState': 'Этап',
+        if (f['blockedReason'] != null) 'blockedReason': 'Причина остановки',
+        'lastCheckedAt': 'Проверено',
+        'installedVersion': 'Установленная версия',
+        'runningVersion': 'Версия процесса',
+        'availableVersion': 'Доступная версия',
+        'releaseSource': 'Источник',
+        'installationMethod': 'Способ установки',
+        'healthStatus': 'Работоспособность',
+        'restartRequired': 'Требуется перезапуск',
+        'lastUpdatedAt': 'Последняя установка',
+      }.entries)
+        DeckKeyValue(
+          label: entry.value,
+          value: display(entry.key),
+          selectable: true,
+        ),
+    ],
+  );
+}
+
+class _CheckHistory extends StatefulWidget {
+  const _CheckHistory({
+    super.key,
+    required this.owner,
+    required this.actor,
+    required this.profile,
+    required this.card,
+  });
+  final SoftwareOwner owner;
+  final UiActor actor;
+  final String profile;
+  final String? card;
+  @override
+  State<_CheckHistory> createState() => _CheckHistoryState();
+}
+
+class _CheckHistoryState extends State<_CheckHistory> {
+  final cursors = <String?>[null];
+  late final StreamSubscription<void> changes;
+  int request = 0, page = 0;
+  String? next;
+  List<Map<String, dynamic>> items = [];
+  bool failed = false, loading = false;
+  @override
+  void initState() {
+    super.initState();
+    changes = widget.owner.repository.observationChanges.listen((_) => load(0));
+    load(0);
+  }
+
+  @override
+  void dispose() {
+    changes.cancel();
+    super.dispose();
+  }
+
+  Future<void> load(int index) async {
+    final id = ++request;
+    if (index == cursors.length) cursors.add(next);
+    final cursor = cursors[index];
+    setState(() {
+      loading = true;
+      failed = false;
+      items = [];
+    });
+    try {
+      final result = await widget.owner.checkHistory!(
+        widget.actor,
+        widget.profile,
+        widget.card,
+        cursor,
+      );
+      if (!mounted || id != request) return;
+      setState(() {
+        page = index;
+        cursors.length = index + 1;
+        items = (result['items'] as List).cast<Map<String, dynamic>>();
+        next = result['nextCursor'] as String?;
+        loading = false;
+      });
+    } catch (_) {
+      if (mounted && id == request)
+        setState(() {
+          loading = false;
+          failed = true;
+        });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (failed)
+      return DeckButton(
+        onPressed: () => load(0),
+        child: const Text('Повторить загрузку проверок'),
+      );
+    if (items.isEmpty && page == 0) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const DeckSectionHeader(
+          title: 'История проверок обновлений',
+          description: 'Все агенты за последние 30 дней',
+        ),
+        for (final item in items)
+          DeckSurface(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _checkFacts(
+                  item['observation'] as Map<String, dynamic>,
+                  '${item['cardId'] ?? 'ОС'} · ${item['at']}',
+                ),
+                DeckKeyValue(
+                  label: 'Проверка',
+                  value: item['checkId'] as String,
+                  selectable: true,
+                ),
+                if (item['operationId'] != null)
+                  DeckKeyValue(
+                    label: 'Операция',
+                    value: item['operationId'] as String,
+                    selectable: true,
+                  ),
+              ],
+            ),
+          ),
+        if (page > 0 || next != null)
+          DeckPagination(
+            page: page,
+            hasMore: next != null,
+            pending: loading,
+            onPageChanged: load,
+          ),
       ],
     );
   }

@@ -108,6 +108,7 @@ void main() {
       grants: h.grants,
       schemas: ToolSchemas(registry),
       release: 'fixture',
+      storageReady: () => false,
     );
     session = router.session(
       h.actors.mcp(clientId: grant.clientId, grantVersion: 1),
@@ -130,19 +131,236 @@ void main() {
     });
   }
 
-  test(
-    'runtime registry is byte-identical to the authoritative twenty-one tools',
-    () {
+  test('system projections expose current support and bounded failures without arguments', () async {
+    await initialize();
+    int id = 0;
+    Future<Map> invoke(
+      String name, [
+      Map<String, dynamic> args = const {},
+    ]) async {
+      final reply = await session.handle(
+        rpc(++id, 'tools/call', {'name': name, 'arguments': args}),
+      );
+      expect(reply!['error'], isNull, reason: reply.toString());
+      return (reply['result'] as Map)['structuredContent'] as Map;
+    }
+
+    final status = (await invoke('system.status'))['value'];
+    expect(status['version'], 'fixture');
+    expect(status['storageReady'], isFalse);
+    expect(status['sshConnectedCount'], 0);
+    expect(status['ownerEpoch'], h.actors.ownerEpoch);
+    final capabilities = (await invoke('system.capabilities'))['value'];
+    expect(capabilities['tools'], unorderedEquals(ToolSchemas.names));
+    expect(capabilities['requirements']['console.open'], ['ssh']);
+    expect(capabilities['requirements']['console.capacity'], ['ssh']);
+    expect(capabilities['requirements']['system.sessions'], isEmpty);
+    expect((await invoke('system.sessions'))['value']['limit'], 16);
+    final error = (await invoke('profiles.get', {
+      'profileId': featureId(870),
+    }))['error'];
+    expect(error['stage'], 'admission');
+    expect(error['reason'], 'PROFILE_NOT_FOUND');
+    expect(error['suggestedAction'], 'inspect');
+    final items =
+        (await invoke('system.diagnostics', {'limit': 1}))['value']['items']
+            as List;
+    expect(
+      (items.single as Map).keys,
+      unorderedEquals(['at', 'code', 'stage', 'reason']),
+    );
+    expect(items.single['code'], 'PROFILE_NOT_FOUND');
+    expect(jsonEncode(items), isNot(contains(featureId(870))));
+    await h.grants.revoke(h.actors.ui, session.actor.clientId, confirmed: true);
+    expect(
+      h.grants.diagnostics.recent((session.actor.clientId, 1), 20),
+      isEmpty,
+    );
+  });
+
+  test('large tool registry pages contain whole schemas with session-bound cursors', () async {
+    await initialize();
+    final tool = router.schemas.tools.last;
+    final original = tool['description'];
+    try {
+      tool['description'] = 'Я' * 480000;
+      final first = await session.handle(rpc(1, 'tools/list', {}));
+      expect(utf8.encode(jsonEncode(first)).length, lessThanOrEqualTo(1048576));
+      final result = first!['result'] as Map;
+      final cursor = result['nextCursor'] as String;
+      final second = await session.handle(
+        rpc(2, 'tools/list', {'cursor': cursor}),
+      );
+      expect([
+        ...(result['tools'] as List),
+        ...((second!['result'] as Map)['tools'] as List),
+      ], router.schemas.tools);
+      session = router.session(session.actor);
+      await initialize();
+      final denied = await session.handle(
+        rpc(1, 'tools/list', {'cursor': cursor}),
+      );
+      expect((denied!['error'] as Map)['code'], -32602);
+    } finally {
+      tool['description'] = original;
+    }
+  });
+
+  test('v6 enumerates every complete schema and rejects extra input and output keys', () async {
+    await initialize();
+    final p = featureId(1), m = featureId(2);
+    final profile = {'profileId': p};
+    final owner = {'ownerEpoch': h.actors.ownerEpoch, 'operationSequence': 1};
+    final console = {...profile, 'sessionId': m, 'generation': 1};
+    final lease = {...console, ...owner, 'leaseToken': featureId(3)};
+    final key = {'idempotencyKey': 'unit'};
+    Map<String, dynamic> example(String name) => switch (name) {
+      'console.profiles' ||
+      'system.status' ||
+      'system.sessions' ||
+      'system.diagnostics' ||
+      'system.capabilities' ||
+      'commands.list' ||
+      'fleet.snapshot' => {},
+      'console.list' ||
+      'console.capacity' ||
+      'software.list' ||
+      'software.history.list' ||
+      'logs.read' ||
+      'metrics.current' ||
+      'services.list' ||
+      'updates.history' => profile,
+      'console.open' => {...profile, ...owner},
+      'console.read' => console,
+      'console.acquire' || 'console.close' => {...console, ...owner},
+      'console.release' || 'console.heartbeat' => lease,
+      'console.write' => {...lease, 'text': 'test'},
+      'console.cleanup' => {...profile, ...owner, 'taskId': 'unit'},
+      'software.get' => {'softwareId': m},
+      'software.save' => {
+        ...profile,
+        'mutationId': m,
+        'card': {
+          'name': 'Fixture',
+          'version': null,
+          'service': null,
+          'configPaths': [],
+          'dataPaths': [],
+          'updateInstructions': null,
+        },
+      },
+      'software.delete' => {
+        ...profile,
+        'mutationId': m,
+        'softwareId': featureId(3),
+        'expectedRevision': 1,
+      },
+      'software.history.add' => {
+        ...profile,
+        'mutationId': m,
+        'action': 'status',
+        'summary': 'Fixture',
+        'outcome': 'unknown',
+      },
+      'software.updates.check' => {
+        ...profile,
+        'kind': 'software',
+        'softwareId': m,
+      },
+      'commands.execute' => {...profile, 'command': 'true'},
+      'commands.get' ||
+      'commands.wait' ||
+      'commands.output' ||
+      'commands.cancel' => {'operationId': m},
+      'fleet.execute' => {
+        'profileIds': [p],
+        'command': 'true',
+        ...key,
+      },
+      'services.restart' => {...profile, ...key, 'unit': 'fixture.service'},
+      'updates.report' => {
+        ...profile,
+        'checkId': m,
+        'state': 'checking',
+        'sequence': 1,
+      },
+      'events.wait' => {'changedSince': 'fixture'},
+      'files.read' => {...profile, 'path': '/fixture'},
+      'files.write' => {
+        ...profile,
+        ...key,
+        'path': '/fixture',
+        'data': '',
+        'expectedTag': null,
+      },
+      _ => arguments(name),
+    };
+    expect(router.schemas.contractVersion, 6);
+    final tools = <dynamic>[];
+    var id = 0;
+    String? cursor;
+    do {
+      final frame = await session.handle(
+        rpc(++id, 'tools/list', {if (cursor != null) 'cursor': cursor}),
+      );
+      expect(utf8.encode(jsonEncode(frame)).length, lessThanOrEqualTo(1048576));
+      final page = frame!['result'] as Map;
+      expect(page['tools'], isNotEmpty);
+      tools.addAll(page['tools'] as List);
+      expect(tools.length, lessThanOrEqualTo(52));
+      cursor = page['nextCursor'] as String?;
+    } while (cursor != null);
+    expect(tools, hasLength(52));
+    expect(tools, router.schemas.tools);
+    for (final tool in tools) {
+      final name = tool['name'] as String;
+      final input = example(name);
       expect(
-        File('assets/mcp/tools.json').readAsBytesSync(),
-        File('test/fixtures/mcp-tools.json').readAsBytesSync(),
+        () => router.schemas.arguments(name, input),
+        returnsNormally,
+        reason: name,
+      );
+      final rejected = await session.handle(
+        rpc(++id, 'tools/call', {
+          'name': name,
+          'arguments': {...input, 'unexpected': true},
+        }),
+      );
+      expect((rejected!['error'] as Map)['code'], -32602, reason: name);
+      final failure = {
+        'ok': false,
+        'error': {
+          'code': 'UNSUPPORTED',
+          'messageKey': 'UNSUPPORTED',
+          'retryable': false,
+          'reason': 'UNSUPPORTED',
+          'stage': 'admission',
+          'suggestedAction': 'inspect',
+        },
+      };
+      expect(
+        () => router.schemas.output(name, failure),
+        returnsNormally,
+        reason: name,
       );
       expect(
-        router.schemas.tools.map((t) => t['name']).toSet(),
-        ToolSchemas.names,
+        () => router.schemas.output(name, {...failure, 'unexpected': true}),
+        throwsA(isA<SchemaFailure>()),
+        reason: name,
       );
-    },
-  );
+    }
+    expect(operations.calls, isEmpty);
+  });
+  test('runtime registry is byte-identical to the authoritative registry', () {
+    expect(
+      File('assets/mcp/tools.json').readAsBytesSync(),
+      File('test/fixtures/mcp-tools.json').readAsBytesSync(),
+    );
+    expect(
+      router.schemas.tools.map((t) => t['name']).toSet(),
+      ToolSchemas.names,
+    );
+  });
   test(
     'connection output schema accepts only bounded optional reconnect status',
     () {
@@ -175,7 +393,10 @@ void main() {
       expect((denied!['error'] as Map)['code'], -32002);
       await initialize();
       final result = await session.handle(rpc(2, 'tools/list', {}));
-      expect(((result!['result'] as Map)['tools'] as List).length, 28);
+      expect(
+        ((result!['result'] as Map)['tools'] as List).length,
+        ToolSchemas.names.length,
+      );
       expect(operations.calls, isEmpty);
     },
   );
@@ -224,7 +445,10 @@ void main() {
         final result = await session.handle(
           rpc(id++, 'tools/list', {'_meta': metadata}),
         );
-        expect(((result!['result'] as Map)['tools'] as List).length, 28);
+        expect(
+          ((result!['result'] as Map)['tools'] as List).length,
+          ToolSchemas.names.length,
+        );
       }
       for (final params in [
         {'cursor': 'unknown'},
@@ -301,7 +525,18 @@ void main() {
     },
   );
   for (final name in ToolSchemas.names.where(
-    (name) => !name.startsWith('console.') && !name.startsWith('software.'),
+    (name) =>
+        !name.startsWith('console.') &&
+        !name.startsWith('software.') &&
+        !name.startsWith('system.') &&
+        !name.startsWith('commands.') &&
+        !name.startsWith('files.') &&
+        !name.startsWith('services.') &&
+        name != 'logs.read' &&
+        name != 'metrics.current' &&
+        !name.startsWith('events.') &&
+        !name.startsWith('updates.') &&
+        !name.startsWith('fleet.'),
   )) {
     test(
       '$name validates, invokes the typed method once and returns structured domain failure',

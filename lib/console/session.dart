@@ -18,7 +18,12 @@ final class _ConsoleSession {
   final VersionFence fence;
   final ConsoleShellProfile shell;
   ConsoleCaller? creator;
-  final int generation = 1;
+  McpActor? diagnosticOwner;
+  int generation = 1;
+  _ManagedTask? task, claimedTask;
+  Duration? idleAt;
+  VoidCallback? managedDeadline;
+  ConsoleOpening? physical;
   final ConsoleTerminalEngine engine;
   String state = 'opening';
   String? reason;

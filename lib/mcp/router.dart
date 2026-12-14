@@ -7,6 +7,13 @@ import '../console/console_operations.dart';
 import '../domain/actor.dart';
 import '../domain/app_operations.dart';
 import '../domain/models.dart';
+import '../operations/models.dart';
+import '../operations/admin_tools.dart';
+import '../operations/fleet_owner.dart';
+import '../operations/operation_owner.dart';
+import '../operations/command_queries.dart';
+import '../operations/operation_store.dart';
+import '../runtime/owned_work.dart';
 import '../software/software_models.dart';
 import '../software/software_owner.dart';
 import 'grant_owner.dart';
@@ -20,6 +27,9 @@ final class McpRouter {
     required this.release,
     this.consoles,
     this.software,
+    this.storageReady,
+    this.commands,
+    this.admin,
   });
   final AppOperations operations;
   final GrantOwner grants;
@@ -27,11 +37,53 @@ final class McpRouter {
   final String release;
   final ConsoleOperations? consoles;
   final SoftwareOwner? software;
+  final OperationOwner? commands;
+  final AdminTools? admin;
+  final bool Function()? storageReady;
   McpSession session(McpActor actor) => McpSession._(this, actor);
 }
 
+/// Per-frame, never serialized. A prepared answer can outlive a change of
+/// SSH target while the asynchronous grant clock guard is committing.
+final class McpResponseScope {
+  final _operations = <String>{};
+  bool _fleet = false;
+  String? _checkProfile;
+  int? _fleetPosition;
+  void Function()? _adminGuard;
+  void _capture(
+    String name,
+    Map<String, dynamic> args,
+    Map<String, Object?> response,
+  ) {
+    if (response['ok'] != true) return;
+    if (name == 'fleet.execute') {
+      _fleet = true;
+      return;
+    }
+    if (name.startsWith('updates.'))
+      _checkProfile = args['profileId'] as String;
+    if (!name.startsWith('commands.') &&
+        name != 'files.write' &&
+        name != 'services.restart')
+      return;
+    final value = response['value'] as Map;
+    if (name == 'commands.list') {
+      for (final item in value['items'] as List) {
+        _operations.add((item as Map)['operationId'] as String);
+      }
+    } else {
+      _operations.add(
+        (name == 'commands.output' ? args['operationId'] : value['operationId'])
+            as String,
+      );
+    }
+  }
+}
+
 final class _Request {
-  bool cancelled = false;
+  final signal = WorkCancellation();
+  bool get cancelled => signal.isCancelled;
 }
 
 final class McpSession {
@@ -47,6 +99,9 @@ final class McpSession {
   set closed(bool value) {
     if (!value || _closed) return;
     _closed = true;
+    for (final request in _active.values) {
+      request.signal.cancel();
+    }
     _consoleBinding.close();
     router.consoles?.disconnectBinding(_consoleBinding);
   }
@@ -71,7 +126,73 @@ final class McpSession {
     'id': id,
     'result': value,
   };
-  Future<Map<String, Object?>?> handle(Map<String, dynamic> frame) async {
+  Map<String, Object?> checkResponse(
+    McpResponseScope scope,
+    Map<String, Object?> result,
+  ) {
+    if (!result.containsKey('result')) return result;
+    try {
+      scope._adminGuard?.call();
+      if (scope._fleetPosition != null &&
+          scope._fleetPosition != router.commands!.feed.position) {
+        final envelope = {
+          'ok': false,
+          'error': McpFault.enrich('fleet.snapshot', {
+            'code': 'HISTORY_GAP',
+            'messageKey': 'HISTORY_GAP',
+            'retryable': false,
+          }),
+        };
+        return _result(result['id'] as Object, {
+          'isError': true,
+          'structuredContent': envelope,
+          'content': [
+            {'type': 'text', 'text': jsonEncode(envelope)},
+          ],
+        });
+      }
+      if (scope._fleet) {
+        // Redact only the changed target in both representations. The
+        // caller can still recover every other admitted child.
+        final payload = result['result'] as Map;
+        final envelope = payload['structuredContent'] as Map;
+        if (envelope['ok'] == true) {
+          final items = (envelope['value'] as Map)['items'] as List;
+          var changed = false;
+          for (var i = 0; i < items.length; i++) {
+            final item = items[i] as Map;
+            final id = item['operationId'] as String?;
+            if (id == null) continue;
+            try {
+              router.commands!.read(actor, id);
+            } on OperationException catch (e) {
+              items[i] = FleetOwner.errorItem(
+                item['profileId'] as String,
+                e.code,
+              );
+              changed = true;
+            }
+          }
+          if (changed)
+            (payload['content'] as List).first['text'] = jsonEncode(envelope);
+        }
+      }
+      if (scope._checkProfile != null)
+        router.commands!.checks!.guard(actor, scope._checkProfile!);
+      for (final id in scope._operations) {
+        router.commands!.read(actor, id);
+      }
+      return result;
+    } catch (_) {
+      return _error(result['id'], -32001, 'ACCESS_DENIED');
+    }
+  }
+
+  Future<Map<String, Object?>?> handle(
+    Map<String, dynamic> frame, {
+    McpResponseScope? responseScope,
+  }) async {
+    final scope = responseScope ?? McpResponseScope();
     if (closed) return null;
     if (frame['jsonrpc'] != '2.0' ||
         frame['method'] is! String ||
@@ -89,7 +210,7 @@ final class McpSession {
       if (method == 'notifications/initialized' && _phase == 1) _phase = 2;
       if (method == 'notifications/cancelled') {
         final key = _id(params['requestId']);
-        if (key != null) _active[key]?.cancelled = true;
+        if (key != null) _active[key]?.signal.cancel();
       }
       return null;
     }
@@ -132,6 +253,9 @@ final class McpSession {
         result = {
           'protocolVersion': '2025-11-25',
           'serverInfo': {'name': 'ServerDeck', 'version': router.release},
+          '_meta': {
+            'serverdeck/contractVersion': router.schemas.contractVersion,
+          },
           'capabilities': {
             'tools': {'listChanged': false},
           },
@@ -143,8 +267,10 @@ final class McpSession {
             if (params.isNotEmpty) return _error(id, -32602, 'INVALID_PARAMS');
             result = <String, Object>{};
           case 'tools/list':
-            if (params.isNotEmpty) return _error(id, -32602, 'INVALID_PARAMS');
-            result = {'tools': router.schemas.tools};
+            if (params.keys.any((key) => key != 'cursor') ||
+                (params.containsKey('cursor') && params['cursor'] is! String))
+              return _error(id, -32602, 'INVALID_PARAMS cursor');
+            result = _toolPage(id, params['cursor'] as String?);
           case 'tools/call':
             if (params.keys.any((k) => !['name', 'arguments'].contains(k)) ||
                 params['name'] is! String ||
@@ -157,14 +283,25 @@ final class McpSession {
               name,
               params['arguments'] as Map<String, dynamic>,
             );
-            var value = await _dispatch(scoped, name, arguments);
+            var value = await _dispatch(
+              scoped,
+              name,
+              arguments,
+              request.signal,
+              scope,
+            );
             if (utf8.encode(jsonEncode(value)).length > 1024 * 1024)
               value = {
                 'ok': false,
                 'error': const OperationFailure(FailureCode.resourceExhausted)
                     .toJson(),
               };
+            if (value['ok'] != true) value = _failure(name, value);
             router.schemas.output(name, value);
+            if (value['ok'] == true &&
+                (name == 'fleet.snapshot' || name == 'events.wait'))
+              scope._fleetPosition = router.commands!.feed.position;
+            scope._capture(name, arguments, value);
             result = {
               'content': [
                 {'type': 'text', 'text': jsonEncode(value)},
@@ -179,6 +316,8 @@ final class McpSession {
                 'error': const OperationFailure(FailureCode.resourceExhausted)
                     .toJson(),
               };
+              value = _failure(name, value);
+              router.schemas.output(name, value);
               result = {
                 'content': [
                   {'type': 'text', 'text': jsonEncode(value)},
@@ -193,9 +332,11 @@ final class McpSession {
       }
       if (request.cancelled) return _error(id, -32800, 'REQUEST_CANCELLED');
       await router.grants.authorize(scoped, AuthorizationPoint.response);
-      return _result(id, result);
+      return checkResponse(scope, _result(id, result));
     } on SchemaFailure catch (e) {
       return _error(id, -32602, 'INVALID_PARAMS ${e.path}');
+    } on WorkCancelled {
+      return _error(id, -32800, 'REQUEST_CANCELLED');
     } on OperationFailure {
       return _error(
         id,
@@ -240,13 +381,309 @@ final class McpSession {
     mutationId: a['mutationId'] as String,
     confirmed: a['confirmed'] as bool,
   );
+  // Page tokens are opaque, stable for re-reads, and die with this session.
+  final _toolOffsets = <String, int>{};
+  final _toolTokens = <int, String>{};
+  Map<String, Object?> _toolPage(Object id, String? cursor) {
+    final start = cursor == null ? 0 : _toolOffsets[cursor];
+    if (start == null) throw const SchemaFailure(r'$.cursor');
+    final all = router.schemas.tools;
+    final page = <Map<String, dynamic>>[];
+    final result = <String, Object?>{'tools': page};
+    var bytes = utf8.encode(jsonEncode(_result(id, result))).length;
+    for (var i = start; i < all.length; i++) {
+      final size =
+          utf8.encode(jsonEncode(all[i])).length + (page.isEmpty ? 0 : 1);
+      if (bytes + size + (i + 1 < all.length ? 80 : 0) > 1048576) {
+        if (page.isEmpty) throw StateError('Tool schema exceeds page budget');
+        final token = _toolTokens.putIfAbsent(
+          i,
+          () => '${router.schemas.contractVersion}.${router.grants.newId()}',
+        );
+        _toolOffsets[token] = i;
+        result['nextCursor'] = token;
+        break;
+      }
+      bytes += size;
+      page.add(all[i]);
+    }
+    return result;
+  }
+
+  Map<String, Object?> _failure(String name, Map<String, Object?> value) {
+    final details = McpFault.enrich(
+      name,
+      value['error'] as Map<String, Object?>,
+    );
+    router.grants.recordFault(
+      actor,
+      McpFault.classify(name, details['code'] as String),
+    );
+    return {'ok': false, 'error': details};
+  }
+
+  Map<String, Object?> _system(
+    McpActor actor,
+    String name,
+    Map<String, dynamic> args,
+  ) {
+    final grants = router.grants;
+    final key = grantOf(actor);
+    final counts = grants.sessionCounts(key);
+    final tools = [
+      for (final entry in router.schemas.tools) entry['name'] as String,
+    ];
+    final settings = grants.repository.read((r) => r.settings);
+    final value = switch (name) {
+      'system.status' => {
+        'version': router.release,
+        'ownerEpoch': actor.ownerEpoch,
+        'mcpEnabled': settings.mcpEnabled,
+        'sshConnectedCount': grants.connections.connectedCount,
+        'storageReady': router.storageReady?.call() ?? true,
+        'activeOperations': router.commands?.activeCount ?? 0,
+      },
+      'system.sessions' => {
+        'active': counts.active,
+        'own': counts.own,
+        'limit': 16,
+        'available': 16 - counts.active,
+        'idleTimeoutMs': 300000,
+      },
+      'system.diagnostics' => {
+        'items': grants.diagnostics.recent(key, args['limit'] as int? ?? 20),
+      },
+      'system.capabilities' => {
+        'contractVersion': router.schemas.contractVersion,
+        'protocolVersion': '2025-11-25',
+        'tools': tools,
+        'limits': const {
+          'maxJournalIdBytes': 4096,
+          'maxJournalSourceCount': 16,
+          'metricRetentionMs': 3600000,
+          'maxChangeEvents': 4096,
+          'maxChangeBytes': 16777216,
+          'changeRetentionMs': 600000,
+          'maxProfileIds': 32,
+          'fleetWaitMs': 0,
+          'maxCommandBytes': 32768,
+          'minTimeoutMs': 100,
+          'maxTimeoutMs': 3600000,
+          'timeoutMs': 60000,
+          'maxWaitMs': 25000,
+          'waitMs': 15000,
+          'maxOperations': 32,
+          'maxProfileOperations': 4,
+          'maxRunning': 8,
+          'maxProfileRunning': 2,
+          'maxBytes': 65536,
+          'maxLines': 1000,
+          'outputRetentionMs': 600000,
+          'maxOutputStreamBytes': 262144,
+          'maxOutputPoolBytes': 33554432,
+          'maxOperationsHistory': 10000,
+          'maxChecks': 10000,
+          'checkRetentionMs': 2592000000,
+          'checkTimeoutMs': 7200000,
+          'fileReadTimeoutMs': 15000,
+          'maxFileBytes': 65536,
+          'maxPathBytes': 4096,
+          'serviceReadTimeoutMs': 15000,
+          'serviceOutputBytes': 1048576,
+          'operationRetentionMs': 2592000000,
+          'maxLimit': 100,
+          'mcpSessions': 16,
+          'mcpIdleTimeoutMs': 300000,
+          'sshChannels': 10,
+          'sshOpenTimeoutMs': 5000,
+          'sshCloseTimeoutMs': 5000,
+          'diagnostics': 100,
+          'idleTimeoutMs': 300000,
+          'minIdleTimeoutMs': 30000,
+          'maxIdleTimeoutMs': 1800000,
+          'maxResponseBytes': 1048576,
+          'maxPipeBytes': 2097152,
+        },
+        'requirements': {
+          for (final tool in tools)
+            tool: [
+              if (const {
+                'files.read',
+                'files.write',
+                'services.list',
+                'services.restart',
+                'fleet.execute',
+                'commands.execute',
+                'connections.connect',
+                'connections.provide_passphrase',
+                'console.open',
+                'console.capacity',
+                'console.write',
+              }.contains(tool))
+                'ssh',
+              if (tool == 'commands.execute' ||
+                  tool == 'fleet.execute' ||
+                  tool.startsWith('services.'))
+                'exec',
+              if (tool.startsWith('services.')) 'systemd',
+              if (tool.startsWith('files.')) 'sftp',
+            ],
+        },
+      },
+      _ => throw const SchemaFailure(r'$.name'),
+    };
+    return {
+      'ok': true,
+      'value': value,
+      'meta': OperationMeta(
+        dataRevision: settings.dataRevision,
+        ownerEpoch: actor.ownerEpoch,
+      ).toJson(),
+    };
+  }
+
+  Future<Map<String, Object?>> _commandDispatch(
+    McpActor actor,
+    String name,
+    Map<String, dynamic> a,
+    WorkCancellation signal,
+    McpResponseScope scope,
+  ) async {
+    try {
+      final owner = router.commands;
+      if (owner == null || !owner.store.ready)
+        throw const OperationException('STORAGE_UNAVAILABLE');
+      final profile = a['profileId'] as String?,
+          key = a['idempotencyKey'] as String?;
+      final wait = a['waitMs'] as int? ?? 15000;
+      String? id = a['operationId'] as String?;
+      final Map<String, Object?> value;
+      switch (name) {
+        case 'files.read':
+          final admin = router.admin;
+          if (admin == null) throw const OperationException('UNSUPPORTED');
+          value = await admin.file(
+            actor,
+            a,
+            signal,
+            (guard) => scope._adminGuard = guard,
+          );
+        case 'files.write':
+          id = await owner.writeFile(actor, profile!, a, key!);
+          await owner.wait(actor, id, wait, signal);
+          value = await owner.describe(actor, id);
+        case 'services.list':
+          final admin = router.admin;
+          if (admin == null) throw const OperationException('UNSUPPORTED');
+          value = await admin.services(
+            actor,
+            a,
+            signal,
+            (guard) => scope._adminGuard = guard,
+          );
+        case 'services.restart':
+          id = await owner.restart(actor, profile!, a['unit'] as String, key!);
+          await owner.wait(actor, id, wait, signal);
+          value = await owner.describe(actor, id);
+        case 'logs.read':
+        case 'metrics.current':
+          final admin = router.admin;
+          if (admin == null) throw const OperationException('UNSUPPORTED');
+          final guard = admin.fence(actor, profile!, a['sourceId'] as String?);
+          value = await admin.read(actor, name, a, signal, guard);
+          guard();
+          scope._adminGuard = guard;
+        case 'updates.report':
+        case 'updates.history':
+          final checks = owner.checks;
+          if (checks == null)
+            throw const OperationException('STORAGE_UNAVAILABLE');
+          value = name == 'updates.report'
+              ? await checks.report(actor, a)
+              : await checks.history(actor, a);
+        case 'fleet.snapshot':
+        case 'events.wait':
+          value = await FleetOwner(owner)
+              .snapshot(actor, a, signal, wait: name == 'events.wait');
+        case 'fleet.execute':
+          value = await FleetOwner(owner).execute(actor, a, signal);
+        case 'commands.execute':
+          id = await owner.execute(
+            actor,
+            profileId: profile!,
+            command: a['command'] as String,
+            key: key,
+            taskId: a['taskId'] as String?,
+            checkId: a['checkId'] as String?,
+            timeoutMs: a['timeoutMs'] as int? ?? 60000,
+          );
+          await owner.wait(actor, id, wait, signal);
+          value = await owner.describe(actor, id, firstPage: true);
+        case 'commands.get':
+          id ??= owner.store
+              .lookup(grantOf(actor), profile!, key!)
+              ?.operationId;
+          if (id == null) throw const OperationException('OPERATION_NOT_FOUND');
+          value = await owner.describe(actor, id);
+        case 'commands.wait':
+          await owner.wait(actor, id!, wait, signal);
+          value = await owner.describe(actor, id, onTerminal: true);
+        case 'commands.output':
+          value = owner
+              .output(
+                actor,
+                id!,
+                cursor: a['cursor'] as String?,
+                maxBytes: a['maxBytes'] as int? ?? 16384,
+                maxLines: a['maxLines'] as int? ?? 200,
+                plain: a['plain'] as bool? ?? true,
+              )
+              .toJson();
+        case 'commands.cancel':
+          await owner.cancel(actor, id!);
+          value = await owner.describe(actor, id);
+        case 'commands.list':
+          value = await owner.history(actor, a);
+        default:
+          throw const SchemaFailure(r'$.name');
+      }
+      return {
+        'ok': true,
+        'value': value,
+        'meta': OperationMeta(
+          dataRevision: owner.state.dataRevision,
+          ownerEpoch: actor.ownerEpoch,
+        ).toJson(),
+      };
+    } on OperationException catch (e) {
+      return {
+        'ok': false,
+        'error': {'code': e.code, 'messageKey': e.code, 'retryable': false},
+      };
+    } on OperationFailure catch (e) {
+      return {'ok': false, 'error': e.toJson()};
+    }
+  }
+
   Future<Map<String, Object?>> _dispatch(
     McpActor actor,
     String name,
     Map<String, dynamic> a,
+    WorkCancellation signal,
+    McpResponseScope scope,
   ) async {
+    if (name.startsWith('files.') ||
+        name.startsWith('services.') ||
+        name == 'logs.read' ||
+        name == 'metrics.current' ||
+        name.startsWith('updates.') ||
+        name.startsWith('commands.') ||
+        name.startsWith('fleet.') ||
+        name == 'events.wait')
+      return _commandDispatch(actor, name, a, signal, scope);
     final op = router.operations;
     final p = a['profileId'] as String?;
+    if (name.startsWith('system.')) return _system(actor, name, a);
     if (name.startsWith('console.')) return _consoleDispatch(actor, name, a);
     if (name.startsWith('software.')) return _softwareDispatch(actor, name, a);
     switch (name) {
@@ -471,10 +908,35 @@ final class McpSession {
     final result = switch (name) {
       'console.profiles' => await op.consoleProfiles(caller),
       'console.list' => await op.listConsoles(caller, profile!),
+      'console.capacity' => await op.consoleCapacity(caller, profile!),
+      'console.heartbeat' => await op.heartbeat(
+        caller,
+        profile!,
+        session!,
+        generation: generation!,
+        leaseToken: a['leaseToken'] as String,
+        ownerEpoch: epoch!,
+        operationSequence: sequence!,
+      ),
+      'console.cleanup' => await op.cleanup(
+        caller,
+        profile!,
+        a['taskId'] as String,
+        ownerEpoch: epoch!,
+        operationSequence: sequence!,
+      ),
       'console.open' => await op.openConsole(
         caller,
         profile!,
         shellProfileId: a['shellProfileId'] as String?,
+        task: a['taskId'] == null
+            ? null
+            : ConsoleTask(
+                a['taskId'] as String,
+                reuse: a['reuse'] as bool? ?? true,
+                autoClose: a['autoClose'] as bool? ?? true,
+                idleTimeoutMs: a['idleTimeoutMs'] as int? ?? 300000,
+              ),
         ownerEpoch: epoch,
         operationSequence: sequence,
       ),

@@ -34,6 +34,12 @@ final class OperationPresentation {
         'Консоль не принимает ввод.',
         'Прочитайте доступный вывод; новый запуск выполняется отдельно.',
       ),
+      FailureCode.consoleCleanupPending => const OperationPresentation(
+        'Закрытие SSH-канала ещё не подтверждено.',
+        'Дождитесь ответа сервера или проверьте состояние подключения.',
+      ),
+      FailureCode.consoleOwnedByUser ||
+      FailureCode.consoleOwnedByOtherClient ||
       FailureCode.consoleInputBusy => const OperationPresentation(
         'Вводом управляет другой участник.',
         'В интерфейсе можно взять управление; MCP может повторно запросить его после освобождения.',

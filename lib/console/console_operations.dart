@@ -11,8 +11,29 @@ abstract interface class ConsoleOperations {
     ConsoleCaller caller,
     String profileId, {
     String? shellProfileId,
+    ConsoleTask? task,
     String? ownerEpoch,
     int? operationSequence,
+  });
+  Future<OperationResult<ConsoleValue>> consoleCapacity(
+    ConsoleCaller caller,
+    String profileId,
+  );
+  Future<OperationResult<ConsoleValue>> heartbeat(
+    ConsoleCaller caller,
+    String profileId,
+    String sessionId, {
+    required int generation,
+    required String leaseToken,
+    required String ownerEpoch,
+    required int operationSequence,
+  });
+  Future<OperationResult<ConsoleValue>> cleanup(
+    ConsoleCaller caller,
+    String profileId,
+    String taskId, {
+    required String ownerEpoch,
+    required int operationSequence,
   });
   Future<OperationResult<ConsoleValue>> readConsole(
     ConsoleCaller caller,

@@ -538,11 +538,26 @@ final class SyncApply implements RuntimeCapability {
         targets.add(next.after.endpointId);
       }
       _guard(authority, work);
+      void checkRemovals(DomainRead r) {
+        if (r
+                .operations(activeOnly: true)
+                .any((op) => !profiles.containsKey(op.profileId)) ||
+            r
+                .updateChecks(activeOnly: true)
+                .any((check) => !profiles.containsKey(check.profileId))) {
+          throw const OperationFailure(FailureCode.conflict);
+        }
+      }
+
+      _domain.read(checkRemovals);
       batch = await connections.reserveProfileBatch(
         actor,
         expectedProfiles: affected,
         targetEndpoints: targets,
-        guard: () => _guard(authority, work),
+        guard: () {
+          _guard(authority, work);
+          _domain.read(checkRemovals);
+        },
       );
       _guard(authority, work);
       await batch.close();
@@ -590,6 +605,7 @@ final class SyncApply implements RuntimeCapability {
                 content.dispose();
               }
             }
+            checkRemovals(r);
             transition.commit(r);
             EndpointReferences.reconcile(r, before: before, after: after);
             for (final old in before) {

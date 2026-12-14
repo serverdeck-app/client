@@ -1,82 +1,55 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
+
+import 'package:serverdeck/operations/operation_owner.dart';
+import 'package:serverdeck/operations/operation_store.dart';
+
+import '../fixtures/command_port.dart';
+
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/mcp/pipe_adapter.dart';
 import 'package:serverdeck/mcp/router.dart';
 import 'package:serverdeck/mcp/tool_schemas.dart';
-import 'package:serverdeck/runtime/native_platform.dart';
 
 import '../fixtures/feature_harness.dart';
 
-final class PipePort implements McpPipePort {
-  final controller = StreamController<PlatformEvent>.broadcast();
-  final output = <String, List<Map<String, dynamic>>>{}, closed = <String>[];
-  Completer<void>? holdClose;
-  bool published = false;
-  int sequence = 0;
-  @override
-  Stream<PlatformEvent> get events => controller.stream;
-  void event(
-    String epoch,
-    String type,
-    String id, [
-    Map<String, Object?> extra = const {},
-  ]) => controller.add(
-    PlatformEvent(epoch, ++sequence, type, {'channelId': id, ...extra}),
-  );
-  @override
-  Future<void> publish() async {
-    published = true;
-  }
-
-  @override
-  Future<void> remove() async {
-    published = false;
-  }
-
-  @override
-  Future<void> send(String id, String frame) async {
-    output
-        .putIfAbsent(id, () => [])
-        .add(jsonDecode(frame) as Map<String, dynamic>);
-  }
-
-  @override
-  Future<void> close(String id) async {
-    closed.add(id);
-    await holdClose?.future;
-  }
-
-  @override
-  Future<void> acknowledge(String id) async {}
-
-  @override
-  Future<void> writeGrant(String id, int version, Uint8List bytes) async {}
-  @override
-  Future<void> deleteGrant(String id) async {}
-}
+import '../fixtures/operation_ports.dart';
 
 void main() {
   late FeatureHarness h;
   late PipePort port;
+  late OperationOwner owner;
+  late FakeCommands commands;
+  Future<Uint8List> mask(Uint8List data, String _) async =>
+      Uint8List.fromList(data);
   late McpPipeAdapter adapter;
   late String client;
-  final registry = jsonDecode(
-    File('assets/mcp/tools.json').readAsStringSync(),
-  ) as Map<String, dynamic>;
+  final registry = operationRegistry();
   setUp(() async {
     h = FeatureHarness();
     port = PipePort();
-    client = (await h.grants.issue(
-      h.actors.ui,
-      'Fixture',
-      confirmed: true,
-    )).clientId;
-    await h.grants.setEnabled(h.actors.ui, true);
+    client = await issueOperationGrant(h);
+    final store = OperationStore(
+      repository: h.repository,
+      utcNow: h.clock.now,
+      newId: h.newId,
+      protect: mask,
+      unprotect: mask,
+    );
+    await store.initialize();
+    commands = FakeCommands();
+    owner = OperationOwner(
+      store: store,
+      port: commands,
+      state: h.state,
+      actors: h.actors,
+      now: h.clock.monotonic,
+      schedule: h.clock.schedule,
+    );
     final router = McpRouter(
+      commands: owner,
       operations: h.operations,
       grants: h.grants,
       schemas: ToolSchemas(registry),
@@ -98,6 +71,11 @@ void main() {
       port.holdClose!.complete();
     await adapter.dispose();
     await port.controller.close();
+    await owner.stopAdmission();
+    await owner.cancelPending();
+    await owner.drain();
+    await owner.dispose();
+    owner.store.dispose();
     await h.dispose();
   });
   String getEpoch() => h.actors.ownerEpoch;
@@ -141,6 +119,55 @@ void main() {
     await featureTurns();
   }
 
+  for (final name in ['output', 'list']) {
+    for (final boundary in [3, 4]) {
+      test(
+        'target changed during $name response guard $boundary hides prepared data',
+        () async {
+          final profile = await h.create();
+          final actor = h.actors.mcp(clientId: client, grantVersion: 1);
+          final id = await owner.execute(
+            actor,
+            profileId: profile,
+            command: 'test',
+            key: 'private-key',
+          );
+          await featureTurns();
+          commands.channels.single.sink(utf8.encode('private-output'), false);
+          commands.channels.single.finish(exit: 0);
+          await featureTurns();
+          final channel = featureId(700);
+          await authenticate(channel);
+          await initialize(channel);
+          var writes = 0;
+          h.repository.beforeWrite = () async {
+            // Outer and inner admission, then inner and outer response.
+            if (++writes == boundary)
+              h.repository.state.operations[id]!.targetChanged = true;
+          };
+          frame(channel, {
+            'kind': 'mcp',
+            'payload': {
+              'jsonrpc': '2.0',
+              'id': 1,
+              'method': 'tools/call',
+              'params': {
+                'name': 'commands.$name',
+                'arguments': {if (name == 'output') 'operationId': id},
+              },
+            },
+          });
+          await featureTurns(50);
+          h.repository.beforeWrite = null;
+          final dynamic answer = port.output[channel]!.last['payload'];
+          expect(writes, 4);
+          expect(answer['error']['code'], -32001);
+          expect(jsonEncode(answer), isNot(contains('private')));
+          expect(jsonEncode(answer), isNot(contains(id)));
+        },
+      );
+    }
+  }
   test('verified peer and grant proof precede domain dispatch; response has no secret', () async {
     final id = featureId(700);
     await authenticate(id);
@@ -189,8 +216,49 @@ void main() {
       expect(h.repository.state.profiles, isEmpty);
     },
   );
-  test('one grant supports eight independent MCP sessions', () async {
-    for (var i = 701; i <= 708; i++) {
+  test('one stalled response cannot block nine sibling reads', () async {
+    final ids = List.generate(10, (index) => featureId(701 + index));
+    for (final id in ids) {
+      await authenticate(id);
+      await initialize(id);
+      final init = (port.output[id]!.last['payload'] as Map)['result'] as Map;
+      expect(
+        (init['_meta'] as Map)['serverdeck/contractVersion'],
+        registry['contractVersion'],
+      );
+    }
+    final hold = port.heldWrites[ids.first] = Completer<void>();
+    try {
+      for (final id in ids) {
+        frame(id, {
+          'kind': 'mcp',
+          'payload': {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': {
+              'name': 'profiles.list',
+              'arguments': <String, Object?>{},
+            },
+          },
+        });
+      }
+      await featureTurns(120);
+      expect((port.output[ids.first]!.last['payload'] as Map)['id'], 0);
+      for (final id in ids.skip(1)) {
+        final response = port.output[id]!.last['payload'] as Map;
+        expect(response['id'], 1);
+        expect((response['result'] as Map)['isError'], false);
+      }
+    } finally {
+      hold.complete();
+    }
+    await featureTurns();
+    expect((port.output[ids.first]!.last['payload'] as Map)['id'], 1);
+  });
+
+  test('one grant supports sixteen independent MCP sessions', () async {
+    for (var i = 701; i <= 716; i++) {
       final id = featureId(i);
       await authenticate(id);
       expect(port.output[id]!.first['kind'], 'authorized');
@@ -207,7 +275,7 @@ void main() {
     }
     await featureTurns(70);
     expect(port.closed, isEmpty);
-    for (var i = 701; i <= 708; i++) {
+    for (var i = 701; i <= 716; i++) {
       final response = port.output[featureId(i)]!.last['payload'] as Map;
       expect(response['id'], 1);
       expect((response['result'] as Map)['tools'], isNotEmpty);
@@ -215,23 +283,45 @@ void main() {
     }
     await adapter.closeClient(client);
     expect(port.closed.toSet(), {
-      for (var i = 701; i <= 708; i++) featureId(i),
+      for (var i = 701; i <= 716; i++) featureId(i),
     });
   });
   test(
+    'native capacity denials are counted once without a channel or identity',
+    () async {
+      port.event(getEpoch(), 'mcpCapacityDenied', '', {'frame': '1'});
+      await featureTurns();
+      expect(h.grants.diagnostics.rejections, {'MCP_SESSION_LIMIT': 1});
+      port.event(getEpoch(), 'mcpCapacityDenied', '', {'frame': '3'});
+      port.event(getEpoch(), 'mcpCapacityDenied', '', {'frame': 'private'});
+      await featureTurns();
+      expect(h.grants.diagnostics.rejections, {'MCP_SESSION_LIMIT': 4});
+      expect(port.output, isEmpty);
+      expect(port.closed, isEmpty);
+      expect(adapter.countSessions(null).active, 0);
+    },
+  );
+
+  test(
     'global channel limit preserves sessions and a released slot is reusable',
     () async {
-      for (var i = 701; i <= 708; i++) {
+      for (var i = 701; i <= 716; i++) {
         await authenticate(featureId(i));
       }
-      final rejected = featureId(709);
+      expect(adapter.countSessions((client, 1)), (active: 16, own: 16));
+      expect(adapter.countSessions((client, 2)), (active: 16, own: 0));
+      final rejected = featureId(717);
       await authenticate(rejected);
       expect(port.closed, [rejected]);
-      expect(port.output[rejected], isNull);
+      expect(port.output[rejected]!.single, {
+        'kind': 'error',
+        'code': 'MCP_SESSION_LIMIT',
+      });
+      expect(h.grants.diagnostics.rejections, {'MCP_SESSION_LIMIT': 1});
 
       port.event(getEpoch(), 'mcpChannelClosed', featureId(701));
       await featureTurns();
-      final replacement = featureId(710);
+      final replacement = featureId(718);
       await authenticate(replacement);
       expect(port.output[replacement]!.first['kind'], 'authorized');
       await initialize(featureId(702));
