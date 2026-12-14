@@ -14,6 +14,7 @@ class OwnedSettingsRoute {
   Future<void> show(
     BuildContext context, {
     required Widget child,
+    bool fullscreen = false,
     String title = 'Настройки приложения',
     required VoidCallback onChanged,
     UpdateActivity? updateActivity,
@@ -22,31 +23,50 @@ class OwnedSettingsRoute {
     final navigator = Navigator.of(context, rootNavigator: true);
     final dialogs = UpdateDialogObserver(updateActivity);
     late final DialogRoute<void> route;
+    final nested = GlobalKey<NavigatorState>();
+    final content = Navigator(
+      key: nested,
+      observers: [dialogs],
+      onGenerateRoute: (_) => MaterialPageRoute<void>(builder: (_) => child),
+    );
+    void close() {
+      if (route.isActive) navigator.removeRoute(route);
+    }
+
     route = DialogRoute<void>(
       context: context,
-      builder: (dialogContext) => DeckDialogLayout(
-        title: title,
-        maxWidth: 960,
-        child: SizedBox(
-          height: (MediaQuery.sizeOf(dialogContext).height - 224).clamp(
-            240.0,
-            590.0,
-          ),
-          child: Navigator(
-            observers: [dialogs],
-            onGenerateRoute: (_) =>
-                MaterialPageRoute<void>(builder: (_) => child),
-          ),
-        ),
-        actions: [
-          DeckButton(
-            onPressed: () {
-              if (route.isActive) navigator.removeRoute(route);
-            },
-            child: const Text('Закрыть'),
-          ),
-        ],
-      ),
+      builder: (dialogContext) => fullscreen
+          ? Dialog.fullscreen(
+              child: Scaffold(
+                appBar: AppBar(
+                  leading: BackButton(onPressed: close),
+                  title: Text(title),
+                ),
+                body: SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: NavigatorPopHandler<void>(
+                      onPopWithResult: (_) => nested.currentState?.maybePop(),
+                      child: content,
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : DeckDialogLayout(
+              title: title,
+              maxWidth: 960,
+              child: SizedBox(
+                height: (MediaQuery.sizeOf(dialogContext).height - 224).clamp(
+                  240.0,
+                  590.0,
+                ),
+                child: content,
+              ),
+              actions: [
+                DeckButton(onPressed: close, child: const Text('Закрыть')),
+              ],
+            ),
     );
     _route = route;
     _navigator = navigator;
@@ -73,5 +93,6 @@ class OwnedSettingsRoute {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (navigator.mounted && route.isActive) navigator.removeRoute(route);
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 }

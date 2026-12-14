@@ -76,6 +76,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
       if (!mounted || cancel.cancelled) return;
       final accepted = await showDialog<bool>(
         context: context,
+        useRootNavigator: false,
         builder: (context) => AlertDialog(
           title: Text(
             deleting ? 'Удалить аккаунт ServerDeck?' : 'Подтвердить личность?',
@@ -165,6 +166,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
   Future<bool> _confirmDiscard() async =>
       await showDialog<bool>(
         context: context,
+        useRootNavigator: false,
         builder: (context) => AlertDialog(
           title: const Text('Удалить предыдущую отсоединённую копию?'),
           content: const Text(
@@ -196,6 +198,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
       if (!mounted) return;
       final accepted = await showDialog<bool>(
         context: context,
+        useRootNavigator: false,
         builder: (context) => AlertDialog(
           title: const Text('Отвязать только это устройство?'),
           content: Text(

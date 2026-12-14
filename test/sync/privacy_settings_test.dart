@@ -1,4 +1,5 @@
 import 'package:serverdeck/domain/models.dart';
+import 'package:serverdeck/runtime/owned_settings_route.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +18,55 @@ void main() {
     await h.lifecycle.disconnect(await h.lifecycle.preview());
   });
   tearDown(() => h.dispose());
+
+  testWidgets(
+    'retiring Android settings dismisses private account consent without erasing',
+    (tester) async {
+      final session = OwnedSettingsRoute();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => session.show(
+                  context,
+                  fullscreen: true,
+                  child: PrivacySettings(owner: h.owner),
+                  onChanged: () {},
+                ),
+                child: const Text('Settings'),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String label) async {
+        final button = find.text(label).last;
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Settings');
+      await tap('Получить код удаления');
+      await tap('Открыть сервис');
+      final account = wire.id(1);
+      await tester.enterText(
+        find.byType(TextField).last,
+        '$account.${wire.token(1)}',
+      );
+      await tap('Удалить аккаунт ServerDeck');
+      expect(find.textContaining('Аккаунт $account'), findsOneWidget);
+      session.retire();
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.byType(PrivacySettings), findsNothing);
+      expect(find.textContaining(account), findsNothing);
+      expect(find.text('Удалить аккаунт'), findsNothing);
+      expect(h.count('/v1/account/delete'), 0);
+    },
+  );
 
   testWidgets(
     'policy before login, browser failure and explicit retry on chosen origin',

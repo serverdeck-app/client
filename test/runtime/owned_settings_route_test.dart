@@ -89,6 +89,43 @@ class _NestedSettings extends StatelessWidget {
 }
 
 void main() {
+  testWidgets('Android back dismisses nested prompt before settings', (
+    tester,
+  ) async {
+    final session = OwnedSettingsRoute();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: BrandTheme.dark,
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => session.show(
+                context,
+                fullscreen: true,
+                child: _NestedSettings(
+                  dispatch: () => fail('unexpected dispatch'),
+                ),
+                onChanged: () {},
+              ),
+              child: const Text('Open settings'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Nested action'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nested confirmation'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Nested confirmation'), findsNothing);
+    expect(session.isOpen, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(session.isOpen, isFalse);
+  });
   for (final retirement in [
     'owner replacement',
     'admission loss',

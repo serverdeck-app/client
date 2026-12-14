@@ -6,18 +6,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/sync/account_view.dart';
 import 'package:serverdeck/sync/sync_http.dart';
 import 'package:serverdeck/sync/sync_owner.dart';
-import 'package:serverdeck/sync/sync_wire.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/ui/deck_components.dart';
 
 import 'device_auth_test.dart' as auth;
 import 'transport_test.dart' as wire;
 
-Future<void> show(
-  WidgetTester tester,
-  auth.Harness h, {
-  SyncOriginNormalizer? normalize,
-}) async {
+Future<void> show(WidgetTester tester, auth.Harness h) async {
   await tester.pumpWidget(
     MaterialApp(
       theme: BrandTheme.dark,
@@ -27,7 +22,6 @@ Future<void> show(
             owner: h.owner,
             platform: 'windows',
             defaultDeviceName: 'Рабочий компьютер',
-            normalizeOrigin: normalize ?? SyncServiceOrigin.new,
           ),
         ),
       ),
@@ -43,12 +37,6 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> draft(WidgetTester tester) async {
-  await tester.enterText(key('sync-service-origin'), wire.origin.value);
-  await tester.pump();
-  await tap(tester, key('sync-enable-consent'));
-}
-
 Future<void> finish(WidgetTester tester, auth.Harness h) async {
   await tester.pumpWidget(const SizedBox.shrink());
   h.owner.dispose();
@@ -56,40 +44,50 @@ Future<void> finish(WidgetTester tester, auth.Harness h) async {
 }
 
 void main() {
-  testWidgets(
-    'disabled account remains local; editing address starts no requests',
-    (tester) async {
+  for (final saved in [null, 'https://serverdeck.ru/path']) {
+    testWidgets('invalid active binding stays local ($saved)', (tester) async {
       final h = auth.Harness(FakeAsync());
+      h.domain.state.syncState
+        ..enabled = true
+        ..serviceOrigin = saved;
+      await show(tester, h);
+      expect(find.textContaining('Вход заблокирован'), findsOneWidget);
+      expect(key('sync-login'), findsNothing);
+      expect(h.domain.state.syncState.enabled, isTrue);
+      expect(h.domain.state.syncState.serviceOrigin, saved);
+      expect(h.browser.pages, isEmpty);
+      expect(h.http.requests, isEmpty);
+      await finish(tester, h);
+    });
+  }
+
+  testWidgets(
+    'disabled account remains local; ServerDeck login needs no address or checkbox',
+    (tester) async {
+      final h = auth.Harness(
+        FakeAsync(),
+        expectedOrigin: 'https://serverdeck.ru',
+      );
       await show(tester, h);
       expect(find.textContaining('Синхронизация выключена'), findsOneWidget);
-      expect(tester.widget<DeckButton>(key('sync-login')).onPressed, isNull);
-      await tester.enterText(key('sync-service-origin'), wire.origin.value);
-      await tester.pump();
-      expect(h.http.requests, isEmpty);
+      expect(key('sync-service-origin'), findsNothing);
+      expect(key('sync-enable-consent'), findsNothing);
+      expect(find.text('https://serverdeck.ru'), findsOneWidget);
       expect(h.browser.pages, isEmpty);
-      expect(tester.widget<DeckButton>(key('sync-login')).onPressed, isNull);
-      await tap(tester, key('sync-enable-consent'));
       expect(tester.widget<DeckButton>(key('sync-login')).onPressed, isNotNull);
       expect(h.http.requests, isEmpty);
       await finish(tester, h);
     },
   );
 
-  testWidgets('invalid origin and device name reject before browser or HTTP', (
+  testWidgets('invalid device names reject before browser or HTTP', (
     tester,
   ) async {
-    final h = auth.Harness(FakeAsync());
+    final h = auth.Harness(
+      FakeAsync(),
+      expectedOrigin: 'https://serverdeck.ru',
+    );
     await show(tester, h);
-    await tap(tester, key('sync-enable-consent'));
-    for (final value in [
-      'http://sync.example.test',
-      'https://sync.example.test/path',
-    ]) {
-      await tester.enterText(key('sync-service-origin'), value);
-      await tester.pump();
-      expect(tester.widget<DeckButton>(key('sync-login')).onPressed, isNull);
-    }
-    await tester.enterText(key('sync-service-origin'), wire.origin.value);
     await tester.enterText(key('sync-device-name'), 'name\u200bhidden');
     await tester.pump();
     expect(tester.widget<DeckButton>(key('sync-login')).onPressed, isNull);
@@ -101,57 +99,49 @@ void main() {
     await finish(tester, h);
   });
 
-  testWidgets(
-    'login consumes normalized origin and shows only public approval code',
-    (tester) async {
-      final h = auth.Harness(FakeAsync());
-      await show(
-        tester,
-        h,
-        normalize: (value) {
-          if (value == 'HTTPS://SYNC.EXAMPLE.TEST/') return wire.origin;
-          return SyncServiceOrigin(value);
-        },
-      );
-      await tester.enterText(
-        key('sync-service-origin'),
-        'HTTPS://SYNC.EXAMPLE.TEST/',
-      );
-      await tap(tester, key('sync-enable-consent'));
-      await tap(tester, key('sync-login'));
-      expect(h.owner.view.phase, SyncAuthPhase.awaitingApproval);
-      expect(
-        find.text(wire.authorization()['user_code']! as String),
-        findsOneWidget,
-      );
-      expect(h.browser.pages.single.origin, wire.origin.value);
-      expect(h.http.requests.single.uri.origin, wire.origin.value);
-      expect(find.textContaining(wire.token(1)), findsNothing);
-      expect(find.textContaining(wire.token(2)), findsNothing);
-      expect(find.textContaining('SD1-'), findsNothing);
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpAndSettle();
-      expect(h.owner.view.phase, SyncAuthPhase.signedIn);
-      expect(find.text('Шифрование и восстановление'), findsOneWidget);
-      expect(
-        find.text(wire.authorization()['user_code']! as String),
-        findsNothing,
-      );
-      expect(find.textContaining(wire.token(1)), findsNothing);
-      expect(h.count('/v1/vault/uploads'), 0);
-      await finish(tester, h);
-    },
-  );
+  testWidgets('login uses ServerDeck and shows only public approval code', (
+    tester,
+  ) async {
+    final h = auth.Harness(
+      FakeAsync(),
+      expectedOrigin: 'https://serverdeck.ru',
+    );
+    await show(tester, h);
+    await tap(tester, key('sync-login'));
+    expect(h.owner.view.phase, SyncAuthPhase.awaitingApproval);
+    expect(
+      find.text(wire.authorization()['user_code']! as String),
+      findsOneWidget,
+    );
+    expect(h.browser.pages.single.origin, 'https://serverdeck.ru');
+    expect(h.http.requests.single.uri.origin, 'https://serverdeck.ru');
+    expect(find.textContaining(wire.token(1)), findsNothing);
+    expect(find.textContaining(wire.token(2)), findsNothing);
+    expect(find.textContaining('SD1-'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(h.owner.view.phase, SyncAuthPhase.signedIn);
+    expect(find.text('Шифрование и восстановление'), findsOneWidget);
+    expect(
+      find.text(wire.authorization()['user_code']! as String),
+      findsNothing,
+    );
+    expect(find.textContaining(wire.token(1)), findsNothing);
+    expect(h.count('/v1/vault/uploads'), 0);
+    await finish(tester, h);
+  });
 
   testWidgets('explicit cancel invalidates polling and late token response', (
     tester,
   ) async {
-    final h = auth.Harness(FakeAsync());
+    final h = auth.Harness(
+      FakeAsync(),
+      expectedOrigin: 'https://serverdeck.ru',
+    );
     final response = Completer<SyncHttpResponse?>();
     h.handler = (request) async =>
         request.uri.path == '/v1/device-token' ? response.future : null;
     await show(tester, h);
-    await draft(tester);
     await tap(tester, key('sync-login'));
     await tester.pump(const Duration(seconds: 5));
     await tester.pump();
@@ -170,18 +160,22 @@ void main() {
   testWidgets(
     'unmount and owner replacement cancel only its unfinished login',
     (tester) async {
-      final h = auth.Harness(FakeAsync());
+      final h = auth.Harness(
+        FakeAsync(),
+        expectedOrigin: 'https://serverdeck.ru',
+      );
       await show(tester, h);
-      await draft(tester);
       await tap(tester, key('sync-login'));
-      final next = auth.Harness(FakeAsync());
+      final next = auth.Harness(
+        FakeAsync(),
+        expectedOrigin: 'https://serverdeck.ru',
+      );
       await show(tester, next);
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
       expect(h.count('/v1/device-token'), 0);
       expect(h.domain.state.syncState.enabled, isFalse);
       expect(find.textContaining('Синхронизация выключена'), findsOneWidget);
-      await draft(tester);
       await tap(tester, key('sync-login'));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 5));
@@ -195,10 +189,12 @@ void main() {
   testWidgets(
     'browser failure has safe local-data message without raw exception',
     (tester) async {
-      final h = auth.Harness(FakeAsync());
+      final h = auth.Harness(
+        FakeAsync(),
+        expectedOrigin: 'https://serverdeck.ru',
+      );
       h.browser.fail = true;
       await show(tester, h);
-      await draft(tester);
       await tap(tester, key('sync-login'));
       expect(h.owner.view.phase, SyncAuthPhase.loginRequired);
       expect(find.textContaining('Локальные данные сохранены'), findsWidgets);
@@ -211,9 +207,11 @@ void main() {
   testWidgets('closing during protected persistence cannot bind a late login', (
     tester,
   ) async {
-    final h = auth.Harness(FakeAsync());
+    final h = auth.Harness(
+      FakeAsync(),
+      expectedOrigin: 'https://serverdeck.ru',
+    );
     await show(tester, h);
-    await draft(tester);
     await tap(tester, key('sync-login'));
     h.secrets.protecting = Completer<void>();
     await tester.pump(const Duration(seconds: 5));
@@ -231,12 +229,17 @@ void main() {
   testWidgets(
     'synchronous owner replacement cancels login before its first native continuation',
     (tester) async {
-      final h = auth.Harness(FakeAsync());
+      final h = auth.Harness(
+        FakeAsync(),
+        expectedOrigin: 'https://serverdeck.ru',
+      );
       await show(tester, h);
-      await draft(tester);
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
-      final next = auth.Harness(FakeAsync());
+      final next = auth.Harness(
+        FakeAsync(),
+        expectedOrigin: 'https://serverdeck.ru',
+      );
       final action = tester.widget<DeckButton>(key('sync-login')).onPressed!();
       expect(h.owner.view.phase, SyncAuthPhase.disabled);
       // Exercise the framework owner-update boundary synchronously, before pumping
@@ -250,7 +253,6 @@ void main() {
             owner: next.owner,
             platform: 'windows',
             defaultDeviceName: 'Другое устройство',
-            normalizeOrigin: SyncServiceOrigin.new,
           ),
         ),
       );
@@ -273,9 +275,11 @@ void main() {
   testWidgets(
     'completed login survives view close and bound service is read-only on reauthorization',
     (tester) async {
-      final h = auth.Harness(FakeAsync());
+      final h = auth.Harness(
+        FakeAsync(),
+        expectedOrigin: 'https://serverdeck.ru',
+      );
       await show(tester, h);
-      await draft(tester);
       await tap(tester, key('sync-login'));
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
@@ -292,17 +296,8 @@ void main() {
       await expectLater(h.owner.accessToken(), throwsA(anything));
       await show(tester, h);
       expect(h.owner.view.phase, SyncAuthPhase.loginRequired);
-      expect(
-        tester.widget<DeckTextField>(key('sync-service-origin')).enabled,
-        isFalse,
-      );
-      expect(
-        tester
-            .widget<DeckTextField>(key('sync-service-origin'))
-            .controller!
-            .text,
-        wire.origin.value,
-      );
+      expect(key('sync-service-origin'), findsNothing);
+      expect(find.text('https://serverdeck.ru'), findsOneWidget);
       expect(find.textContaining('private-refresh-sentinel'), findsNothing);
       await finish(tester, h);
     },

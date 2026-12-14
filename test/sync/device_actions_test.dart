@@ -489,17 +489,7 @@ void main() {
           .protectedAccess!
           .toList();
       await show(t, h);
-      await tap(t, 'sync-change-service');
-      await t.enterText(
-        key('sync-next-origin'),
-        'HTTPS://SYNC.EXAMPLE.TEST:443/',
-      );
-      await t.pump();
-      expect(enabled(t, 'sync-rebind-preview'), isFalse);
-      await t.enterText(key('sync-next-origin'), 'https://ПРИМЕР.РФ:8443/');
-      await t.pump();
-      expect(find.text('https://xn--e1afmkfd.xn--p1ai:8443'), findsOneWidget);
-      expect(h.http.requests, isEmpty);
+      expect(key('sync-next-origin'), findsNothing);
       await tap(t, 'sync-rebind-preview');
       expect(find.text('Смена сервиса синхронизации'), findsOneWidget);
       expect(enabled(t, 'sync-disconnect-confirm'), isFalse);
@@ -520,10 +510,7 @@ void main() {
       await tap(t, 'sync-disconnect-confirm');
       final state = h.local.feature.repository.state;
       expect(state.syncState.enabled, isFalse);
-      expect(
-        state.syncState.serviceOrigin,
-        'https://xn--e1afmkfd.xn--p1ai:8443',
-      );
+      expect(state.syncState.serviceOrigin, 'https://serverdeck.ru');
       expect(state.syncSecrets.protectedAccess, isNull);
       expect(state.syncSecrets.protectedRefresh, isNull);
       expect(state.syncSecrets.protectedVaultRootKey, isNull);
@@ -540,7 +527,7 @@ void main() {
   );
 
   testWidgets(
-    'account login adopts new saved origin after rebind with unchecked enable consent',
+    'legacy rebind offers explicit ServerDeck login without automatic requests',
     (t) async {
       final h = await harness(t);
       await t.pumpWidget(
@@ -558,39 +545,18 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      await tap(t, 'sync-change-service');
-      await t.enterText(
-        key('sync-next-origin'),
-        'HTTPS://B.EXAMPLE.TEST:8443/',
-      );
-      await t.pump();
+      expect(key('sync-next-origin'), findsNothing);
       await tap(t, 'sync-rebind-preview');
       await tap(t, 'sync-disconnect-consent');
       await tap(t, 'sync-disconnect-confirm');
+      expect(key('sync-service-origin'), findsNothing);
+      expect(key('sync-enable-consent'), findsNothing);
+      expect(enabled(t, 'sync-login'), isTrue);
       expect(
-        t.widget<DeckTextField>(key('sync-service-origin')).controller!.text,
-        'https://b.example.test:8443',
-      );
-      expect(
-        t.widget<CheckboxListTile>(key('sync-enable-consent')).value,
-        isFalse,
-      );
-      expect(enabled(t, 'sync-login'), isFalse);
-      expect(
-        find.widgetWithText(DeckKeyValue, 'https://b.example.test:8443'),
+        find.widgetWithText(DeckKeyValue, 'https://serverdeck.ru'),
         findsOneWidget,
       );
-      final requests = h.http.requests.length;
-      await tap(t, 'sync-enable-consent');
-      expect(enabled(t, 'sync-login'), isTrue);
-      await t.enterText(key('sync-service-origin'), 'https://другой.рф');
-      await t.pump();
-      expect(
-        t.widget<CheckboxListTile>(key('sync-enable-consent')).value,
-        isFalse,
-      );
-      expect(enabled(t, 'sync-login'), isFalse);
-      expect(h.http.requests.length, requests);
+      expect(h.count('/v1/device-authorizations'), 0);
       await finish(t, h);
     },
   );
@@ -604,9 +570,7 @@ void main() {
         h.local.feature.repository.failCommit = true;
       };
       await show(t, h);
-      await tap(t, 'sync-change-service');
-      await t.enterText(key('sync-next-origin'), 'https://b.example.test');
-      await t.pump();
+      expect(key('sync-next-origin'), findsNothing);
       await tap(t, 'sync-rebind-preview');
       await tap(t, 'sync-clear-local');
       await tap(t, 'sync-disconnect-consent');
@@ -629,7 +593,7 @@ void main() {
       await tap(t, 'sync-disconnect-confirm');
       expect(
         h.local.feature.repository.state.syncState.serviceOrigin,
-        'https://b.example.test',
+        'https://serverdeck.ru',
       );
       expect(h.local.feature.repository.state.profiles, isNotEmpty);
       expect(h.count('/v1/device-authorizations'), 0);

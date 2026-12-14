@@ -28,20 +28,13 @@ String _seen(int seconds) {
 /// C02/C03/C07/C10/C11/C12/C13/C14/C17/C18/C24/C25 lifecycle actions.
 /// Owns only presentation/unchecked consent; native capabilities own authority.
 class SyncDeviceView extends StatefulWidget {
-  const SyncDeviceView({
-    super.key,
-    required this.owner,
-    this.normalizeOrigin = normalizeSyncServiceOrigin,
-  });
+  const SyncDeviceView({super.key, required this.owner});
   final SyncOwner owner;
-  final SyncOriginNormalizer normalizeOrigin;
   @override
   State<SyncDeviceView> createState() => _SyncDeviceViewState();
 }
 
 class _SyncDeviceViewState extends State<SyncDeviceView> {
-  final _nextOrigin = TextEditingController();
-  bool _editingOrigin = false;
   StreamSubscription<SyncAuthView>? _subscription;
   List<SyncRemoteDevice>? _devices;
   SyncDisconnectPreview? _preview;
@@ -72,8 +65,6 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
 
   void _bind() {
     _work++;
-    _editingOrigin = false;
-    _nextOrigin.clear();
     _busy = false;
     _devices = null;
     _preview = null;
@@ -115,7 +106,6 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
   void dispose() {
     _work++;
     unawaited(_subscription?.cancel());
-    _nextOrigin.dispose();
     super.dispose();
   }
 
@@ -173,14 +163,6 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
   Future<void> _web({SyncServiceOrigin? origin}) => _run((owner, work) async {
     await owner.openDeviceManagement(service: origin);
   });
-  SyncServiceOrigin? _validatedNextOrigin() {
-    try {
-      return widget.normalizeOrigin(_nextOrigin.text);
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<void> _leave(_LeaveIntent intent, {SyncServiceOrigin? nextOrigin}) =>
       _run((owner, work) async {
         final binding = _identity();
@@ -228,8 +210,6 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
           _devices = null;
           if (ownCompletion) {
             _binding = _identity();
-            _editingOrigin = false;
-            _nextOrigin.clear();
             _result = result;
             _leftOrigin = SyncServiceOrigin(preview.identity.serviceOrigin);
           }
@@ -289,7 +269,6 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
     final currentDevice = owner.repository.domain.read(
       (r) => r.syncState.deviceId,
     );
-    final nextOrigin = _validatedNextOrigin();
     final currentOrigin = owner.repository.domain.read(
       (r) => r.syncState.serviceOrigin,
     );
@@ -394,64 +373,18 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
                 ),
             ],
           ),
-        if (bound && life != null && preview == null) ...[
+        if (bound &&
+            life != null &&
+            preview == null &&
+            currentOrigin != serverDeckOrigin.value)
           DeckButton(
-            key: const ValueKey('sync-change-service'),
+            key: const ValueKey('sync-rebind-preview'),
             onPressed: ready
-                ? () => setState(() {
-                    _editingOrigin = true;
-                    _error = null;
-                  })
+                ? () =>
+                      _leave(_LeaveIntent.rebind, nextOrigin: serverDeckOrigin)
                 : null,
-            child: const Text('Сменить сервис синхронизации'),
+            child: const Text('Перейти на ServerDeck'),
           ),
-          if (_editingOrigin) ...[
-            DeckTextField(
-              key: const ValueKey('sync-next-origin'),
-              label: 'Адрес нового сервиса',
-              controller: _nextOrigin,
-              enabled: ready,
-              keyboardType: TextInputType.url,
-              onChanged: (_) => setState(() {
-                _consent = false;
-                _error = null;
-              }),
-              error: _nextOrigin.text.isNotEmpty && nextOrigin == null
-                  ? 'Нужен HTTPS-адрес без пути, логина и параметров.'
-                  : null,
-            ),
-            if (nextOrigin != null)
-              DeckKeyValue(label: 'Новый сервис', value: nextOrigin.value),
-            const Text(
-              'Ввод адреса не передаёт данные. Перед подключением к новому сервису нужно завершить старую привязку; выбор локальной копии будет показан отдельно.',
-            ),
-            DeckActions(
-              children: [
-                DeckButton(
-                  key: const ValueKey('sync-rebind-preview'),
-                  onPressed:
-                      ready &&
-                          nextOrigin != null &&
-                          nextOrigin.value != currentOrigin
-                      ? () =>
-                            _leave(_LeaveIntent.rebind, nextOrigin: nextOrigin)
-                      : null,
-                  child: const Text('Проверить смену сервиса'),
-                ),
-                DeckButton(
-                  key: const ValueKey('sync-rebind-cancel'),
-                  onPressed: ready
-                      ? () => setState(() {
-                          _editingOrigin = false;
-                          _nextOrigin.clear();
-                        })
-                      : null,
-                  child: const Text('Отменить смену сервиса'),
-                ),
-              ],
-            ),
-          ],
-        ],
         if (preview != null)
           DeckPlanSummary.content(
             children: [

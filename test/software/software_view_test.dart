@@ -128,6 +128,7 @@ void main() {
     ProfileView? target,
     UpdateActivity? updateActivity,
     bool settle = true,
+    bool mobile = false,
   }) async {
     final projection = target ?? h.profile;
     await tester.pumpWidget(
@@ -139,6 +140,7 @@ void main() {
         home: Scaffold(
           body: SingleChildScrollView(
             child: SoftwareView(
+              mobilePage: mobile ? (body, page, back) => body : null,
               owner: owner,
               actor: h.actors.ui,
               profile: projection,
@@ -894,6 +896,113 @@ void main() {
       } finally {
         semantics.dispose();
       }
+    },
+  );
+
+  testSoftwareWidgets('mobile deletion keeps details open until refusal', (
+    tester,
+  ) async {
+    final id = await seed(tester);
+    await show(tester, mobile: true);
+    await toggle(tester, id);
+    await click(tester, 'Удалить карточку');
+    final blocked = Completer<void>();
+    h.authorizationWait = blocked.future;
+    final close = action(id, 'Закрыть подробности');
+    try {
+      await click(tester, 'Удалить карточку', dialog: true);
+      expect(tester.widget<DeckButton>(close).onPressed, isNull);
+      h.failure = const OperationFailure(FailureCode.authRequired);
+    } finally {
+      h.authorizationWait = null;
+      blocked.complete();
+      await tester.runAsync(() => featureTurns());
+      await tester.pumpAndSettle();
+    }
+    expect(h.repository.state.softwareCards, contains(id));
+    expect(find.byType(DeckNotice), findsWidgets);
+    expect(tester.widget<DeckButton>(close).onPressed, isNotNull);
+  });
+
+  testSoftwareWidgets(
+    'mobile reread cannot replace a new draft after cancellation',
+    (tester) async {
+      final id = await seed(tester);
+      await show(tester, mobile: true);
+      await toggle(tester, id);
+      await click(tester, 'Изменить карточку');
+      h.repository.state.softwareCards[id]!.revision++;
+      await click(tester, 'Сохранить карточку');
+      final blocked = Completer<void>();
+      h.authorizationWait = blocked.future;
+      final name = find.byKey(const ValueKey('software-name'));
+      try {
+        tester
+            .widget<DeckButton>(
+              find.widgetWithText(DeckButton, 'Перечитать карточку'),
+            )
+            .onPressed!();
+        await tester.pump();
+        await click(tester, 'Отмена');
+        await click(tester, 'Закрыть подробности');
+        await click(tester, 'Добавить ПО');
+        await tester.enterText(name, 'New draft');
+      } finally {
+        h.authorizationWait = null;
+        blocked.complete();
+        await tester.runAsync(() => featureTurns());
+        await tester.pumpAndSettle();
+      }
+      expect(tester.widget<DeckTextField>(name).controller!.text, 'New draft');
+      expect(find.text('Новая карточка ПО'), findsOneWidget);
+    },
+  );
+
+  testSoftwareWidgets(
+    'mobile note defaults reset on connection revision change',
+    (tester) async {
+      await show(tester, mobile: true);
+      await click(tester, 'История');
+      await click(tester, 'Написать сообщение');
+      final fields = find.byType(DropdownButtonFormField<String>);
+      tester.widget<DropdownButtonFormField<String>>(fields.first).onChanged!(
+        'install',
+      );
+      tester.widget<DropdownButtonFormField<String>>(fields.last).onChanged!(
+        'success',
+      );
+      await tester.pump();
+      final p = h.profile;
+      await show(
+        tester,
+        mobile: true,
+        target: ProfileView(
+          profileId: p.profileId,
+          revision: p.revision + 1,
+          connectionRevision: p.connectionRevision + 1,
+          displayName: p.displayName,
+          host: p.host,
+          port: p.port,
+          username: p.username,
+          authKind: p.authKind,
+          hasCredential: p.hasCredential,
+          endpointId: p.endpointId,
+        ),
+      );
+      await click(tester, 'История');
+      await click(tester, 'Написать сообщение');
+      expect(
+        tester
+            .widget<DropdownButtonFormField<String>>(fields.first)
+            .initialValue,
+        'other',
+      );
+      expect(
+        tester
+            .widget<DropdownButtonFormField<String>>(fields.last)
+            .initialValue,
+        'unknown',
+      );
     },
   );
 

@@ -8,6 +8,34 @@ import 'package:serverdeck/theme/brand_theme.dart';
 import '../support/component_cases.dart';
 
 void main() {
+  testWidgets(
+    'C06 embedded list delegates scrolling to its page and keeps actions',
+    (tester) async {
+      String? opened;
+      await tester.pumpWidget(
+        componentHarness(
+          SingleChildScrollView(
+            child: DeckCollection<ComponentRow>(
+              layout: DeckCollectionLayout.embeddedList,
+              rows: componentRows,
+              idOf: (r) => r.id,
+              columns: componentColumns,
+              onOpen: (r) => opened = r.id,
+            ),
+          ),
+        ),
+      );
+      final scroll = tester.widget<CustomScrollView>(
+        find.byType(CustomScrollView),
+      );
+      expect(scroll.shrinkWrap, isTrue);
+      expect(scroll.physics, isA<NeverScrollableScrollPhysics>());
+      expect(find.text('atlas-db'), findsOneWidget);
+      await tester.tap(find.text('Открыть').first);
+      await tester.pumpAndSettle();
+      expect(opened, 'web');
+    },
+  );
   for (final width in [1100.0, 360.0]) {
     for (final state in [
       DeckDataState.data,

@@ -50,6 +50,7 @@ final class SecretPort implements PlatformSecretPort {
 }
 
 final class Browser implements PlatformBrowserPort {
+  String expectedOrigin = wire.origin.value;
   final pages = <Uri>[];
   bool fail = false;
   @override
@@ -57,14 +58,15 @@ final class Browser implements PlatformBrowserPort {
     required Uri serviceOrigin,
     required Uri page,
   }) async {
-    expectSync(serviceOrigin.toString(), wire.origin.value);
+    expectSync(serviceOrigin.toString(), expectedOrigin);
     pages.add(page);
     if (fail) throw StateError('synthetic secret sentinel');
   }
 }
 
 final class Harness {
-  Harness(this.clock) {
+  Harness(this.clock, {String? expectedOrigin}) {
+    if (expectedOrigin != null) browser.expectedOrigin = expectedOrigin;
     repository = SyncRepository(
       domain,
       availableStorageBytes: () async => 100 * 1024 * 1024 * 1024,
@@ -77,7 +79,7 @@ final class Harness {
       }
       return switch (request.uri.path) {
         '/v1/device-authorizations' => wire.jsonResponse(
-          wire.authorization(),
+          wire.authorization(origin: browser.expectedOrigin),
           status: 201,
         ),
         '/v1/device-token' => wire.jsonResponse(wire.session()),

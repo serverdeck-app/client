@@ -13,6 +13,7 @@ class FoundationShell extends StatelessWidget {
     required this.state,
     required this.sidebar,
     required this.child,
+    this.singlePane = false,
     this.status,
     this.recoveryAction,
     this.onRetry,
@@ -24,11 +25,32 @@ class FoundationShell extends StatelessWidget {
   final VoidCallback? onRetry;
   final bool retryInProgress;
 
+  /// The owner provides one complete page in child, including its scrollable
+  /// status. Never mount an inactive sidebar or expose private slots on failure.
+  final bool singlePane;
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) {
+          if (singlePane) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: state == ReadinessState.ready
+                  ? child
+                  : ListView(
+                      children: [
+                        DeckCollectionState(
+                          state: DeckDataState.unavailable,
+                          onRetry: retryInProgress ? null : onRetry,
+                        ),
+                        ?status,
+                        ?recoveryAction,
+                      ],
+                    ),
+            );
+          }
           final colors = Theme.of(context).extension<BrandColors>()!;
           final width = constraints.maxWidth < 700
               ? constraints.maxWidth * .34

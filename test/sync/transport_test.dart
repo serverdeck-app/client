@@ -32,12 +32,11 @@ final invalid = throwsA(
     FailureCode.invalidArgument,
   ),
 );
-Map<String, Object?> authorization() => {
+Map<String, Object?> authorization({String origin = 'https://sync.test'}) => {
   'device_code': token(2),
   'user_code': 'ABCDEFGHJK',
-  'verification_uri': 'https://sync.test/activate',
-  'verification_uri_complete':
-      'https://sync.test/activate?user_code=ABCDEFGHJK',
+  'verification_uri': '$origin/activate',
+  'verification_uri_complete': '$origin/activate?user_code=ABCDEFGHJK',
   'expires_in': 600,
   'interval': 5,
 };

@@ -37,7 +37,6 @@ Future<void> show(WidgetTester t, LifecycleHarness h) async {
 
 Future<void> begin(WidgetTester t, LifecycleHarness h) async {
   await show(t, h);
-  await ui.tap(t, 'sync-enable-consent');
   await ui.tap(t, 'sync-login');
   expect(h.owner.view.phase, SyncAuthPhase.paused);
   expect(h.owner.hasPendingLogin, isTrue);
@@ -106,7 +105,7 @@ void main() {
     },
   );
   testWidgets(
-    'owner replacement invalidates suspended flow and its old UI consent',
+    'owner replacement invalidates suspended flow without starting another login',
     (t) async {
       final a = await prepare(t);
       final b = await prepare(t);
@@ -122,7 +121,7 @@ void main() {
       expect(a.count('/v1/device-token'), 0);
       expect(b.count('/v1/device-authorizations'), 0);
       expect(b.owner.hasPendingLogin, isFalse);
-      expect(ui.enabled(t, 'sync-login'), isFalse);
+      expect(ui.enabled(t, 'sync-login'), isTrue);
       await t.runAsync(a.dispose);
       await ui.finish(t, b);
     },

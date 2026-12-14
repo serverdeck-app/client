@@ -5,6 +5,35 @@ import 'package:serverdeck/shell/foundation_shell.dart';
 import '../support/component_cases.dart';
 
 void main() {
+  testWidgets('C17 single pane mounts one page and guards unavailable slots', (
+    tester,
+  ) async {
+    for (final state in ReadinessState.values) {
+      await tester.pumpWidget(
+        componentHarness(
+          SizedBox(
+            height: 500,
+            child: FoundationShell(
+              singlePane: true,
+              state: state,
+              sidebar: const Text('Inactive'),
+              child: const Text('Page'),
+              status: const Text('Recovery'),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Inactive'), findsNothing);
+      expect(
+        find.text('Page'),
+        state == ReadinessState.ready ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.text('Recovery'),
+        state == ReadinessState.ready ? findsNothing : findsOneWidget,
+      );
+    }
+  });
   testWidgets('C17 unavailable suppresses both private content slots', (
     tester,
   ) async {

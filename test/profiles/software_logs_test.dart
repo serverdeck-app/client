@@ -168,6 +168,61 @@ void main() {
               .onPressed,
           isNull,
         );
+        Future<void> press(String label) async {
+          final button = find.widgetWithText(DeckButton, label);
+          tester.widget<DeckButton>(button).onPressed!();
+          await tester.runAsync(() => featureTurns());
+          await tester.pumpAndSettle();
+        }
+
+        Future<void> back() async {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        }
+
+        expect(find.text('Добавить ПО'), findsNothing);
+        await press('История карточки');
+        expect(find.text('История: Redis'), findsOneWidget);
+        await press('Написать сообщение');
+        expect(find.text('Сообщение о работе'), findsOneWidget);
+        final fields = find.byType(DropdownButtonFormField<String>);
+        String? value(Finder field) =>
+            tester.widget<DropdownButtonFormField<String>>(field).initialValue;
+        tester.widget<DropdownButtonFormField<String>>(fields.first).onChanged!(
+          'install',
+        );
+        tester.widget<DropdownButtonFormField<String>>(fields.last).onChanged!(
+          'success',
+        );
+        await tester.pump();
+        await back();
+        await press('Продолжить ввод');
+        expect(value(fields.first), 'install');
+        expect(value(fields.last), 'success');
+        expect(find.text('Сообщение о работе'), findsOneWidget);
+        await back();
+        await press('Выйти без сохранения');
+        await press('Написать сообщение');
+        expect(value(fields.first), 'other');
+        expect(value(fields.last), 'unknown');
+        await press('Отменить сообщение');
+        expect(find.text('История: Redis'), findsOneWidget);
+        await back();
+        expect(find.text('Подробности: Redis'), findsOneWidget);
+        await back();
+        expect(find.text('Добавить ПО'), findsOneWidget);
+        await press('Добавить ПО');
+        expect(find.text('Новая карточка ПО'), findsOneWidget);
+        await back();
+        await press('Выйти без сохранения');
+        await press('История');
+        expect(find.text('История хоста'), findsOneWidget);
+        await back();
+        await tester.tap(find.byType(BackButton));
+        await tester.runAsync(() => featureTurns());
+        await tester.pumpAndSettle();
+        expect(controller.selected, isNull);
+        expect(find.text('Добавить сервер'), findsOneWidget);
       } finally {
         await tester.pumpWidget(const SizedBox());
         controller.dispose();

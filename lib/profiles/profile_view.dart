@@ -13,6 +13,7 @@ import '../software/software_view.dart';
 import '../journals/journal_owner.dart';
 import '../journals/journal_view.dart';
 import '../shell/foundation_shell.dart';
+import '../theme/brand_assets.dart';
 import '../domain/error_presentation.dart';
 import '../ui/deck_components.dart';
 import '../monitoring/monitoring_owner.dart';
@@ -714,7 +715,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         error: status.tone == DeckTone.error,
         title: p.displayName,
         description: '${p.username}@${p.host}:${p.port}',
-        statusLabel: status.text ? status.label : null,
+        statusLabel: _mobile || status.text ? status.label : null,
         leading: const Icon(Icons.dns_outlined, size: 18),
         trailing: DeckStatus(
           label: status.label,
@@ -728,12 +729,91 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     );
   }
 
+  bool get _mobile => widget.capabilities == PlatformCapabilities.android;
+
+  Widget _mobileServers(ProfileController c, Iterable<ProfileView> visible) {
+    final rows = visible.toList();
+    return CustomScrollView(
+      key: const PageStorageKey('mobile-servers'),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Image.asset(
+                        BrandAssets.logo(Theme.of(context).brightness),
+                        height: 32,
+                        semanticLabel: 'ServerDeck',
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Настройки приложения',
+                    onPressed: widget.onApplicationSettings == null
+                        ? null
+                        : _applicationSettings,
+                    icon: const Icon(Icons.settings_outlined),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              DeckSectionHeader(
+                title: 'Серверы',
+                trailing: DeckButton(
+                  kind: DeckButtonKind.primary,
+                  onPressed: c.pending ? null : () => _edit(),
+                  child: const Text('Добавить сервер'),
+                ),
+              ),
+              const SizedBox(height: 16),
+              DeckSearch(
+                controller: _search,
+                label: 'Имя, хост или пользователь',
+                onChanged: (v) => setState(() => _query = v),
+              ),
+              const SizedBox(height: 12),
+              ?widget.runtimeNotice,
+              if (c.error != null) _error(c),
+              if (c.loading && c.items.isEmpty)
+                const DeckStatus(label: 'Загружаем серверы', pending: true)
+              else if (!c.loading && c.error == null && c.items.isEmpty)
+                const DeckNotice(
+                  title: 'Серверов пока нет',
+                  message: 'Добавьте SSH-профиль. Список программ можно вести без подключения.',
+                )
+              else if (!c.loading && rows.isEmpty && c.items.isNotEmpty)
+                const Text('Серверы не найдены'),
+            ],
+          ),
+        ),
+        SliverList.builder(
+          itemCount: rows.length,
+          itemBuilder: (_, i) => _server(rows[i], c),
+        ),
+        if (widget.applicationStatus != null)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: widget.applicationStatus,
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _sidebar(ProfileController c) {
     final visible = c.items.where(
       (p) => '${p.displayName} ${p.host} ${p.username}'.toLowerCase().contains(
         _query.toLowerCase(),
       ),
     );
+    if (_mobile) return _mobileServers(c, visible);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -785,6 +865,62 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     );
   }
 
+  Widget _error(ProfileController c) => DeckNotice(
+    title: 'Операция не выполнена',
+    message: OperationPresentation.of(c.error!).message,
+    nextStep: OperationPresentation.of(c.error!).nextStep,
+    tone: DeckTone.error,
+    actions: [DeckButton(onPressed: c.refresh, child: const Text('Обновить'))],
+  );
+
+  Widget _mobilePage(
+    Widget body, {
+    VoidCallback? back,
+    required String title,
+    required Object page,
+  }) {
+    void goBack() {
+      FocusManager.instance.primaryFocus?.unfocus();
+      if (back != null) {
+        back();
+      } else {
+        unawaited(_clearSelection());
+      }
+    }
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) goBack();
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              BackButton(onPressed: goBack),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              key: PageStorageKey((widget.controller.selected, page)),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.only(bottom: 24),
+              child: body,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _workspace(ProfileController c) {
     final d = c.details;
     final visibleSections = _visibleSections;
@@ -797,16 +933,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         if (widget.runtimeNotice != null) widget.runtimeNotice!,
         if (widget.monitoring != null)
           MonitoringControls(owner: widget.monitoring!),
-        if (c.error != null)
-          DeckNotice(
-            title: 'Операция не выполнена',
-            message: OperationPresentation.of(c.error!).message,
-            nextStep: OperationPresentation.of(c.error!).nextStep,
-            tone: DeckTone.error,
-            actions: [
-              DeckButton(onPressed: c.refresh, child: const Text('Обновить')),
-            ],
-          ),
+        if (c.error != null) _error(c),
         if (c.selected == null)
           const DeckNotice(
             title: 'Выберите сервер',
@@ -856,11 +983,12 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
                           ),
                         ],
                       ),
-                      IconButton(
-                        tooltip: 'Снять выбор сервера',
-                        icon: const Icon(Icons.close),
-                        onPressed: _clearSelection,
-                      ),
+                      if (!_mobile)
+                        IconButton(
+                          tooltip: 'Снять выбор сервера',
+                          icon: const Icon(Icons.close),
+                          onPressed: _clearSelection,
+                        ),
                     ],
                   ),
                 ),
@@ -903,95 +1031,124 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         username: d.profile.username,
       );
     }
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          header,
-          if (hasProfile) ...[
-            if (section == _ServerSection.software && widget.software != null)
-              SoftwareView(
-                key: ValueKey('software-${d.profile.profileId}'),
-                owner: widget.software!,
-                actor: widget.controller.actor,
-                profile: d.profile,
-                newId: widget.controller.newId,
-                onLogs:
-                    !widget.capabilities.supportsJournals ||
-                        widget.journals == null
-                    ? null
-                    : (unit) {
-                        final current = widget.controller.details?.profile;
-                        if (!mounted ||
-                            current?.profileId != d.profile.profileId ||
-                            current?.connectionRevision !=
-                                d.profile.connectionRevision)
-                          return;
-                        setState(() {
-                          _journalIntent = (
-                            d.profile.profileId,
-                            d.profile.connectionRevision,
-                            unit,
-                          );
-                          _section = _ServerSection.journals;
-                        });
-                      },
-                onConsole:
-                    !widget.capabilities.supportsConsole ||
-                        widget.consoles == null
-                    ? null
-                    : () => setState(() => _section = _ServerSection.console),
-              )
-            else if (section == _ServerSection.settings)
-              _details(d)
-            else if (section == _ServerSection.operations)
-              OperationView(
-                key: ValueKey(
-                  'operations-${d.profile.profileId}-${d.profile.connectionRevision}',
+    if (_mobile &&
+        hasProfile &&
+        section == _ServerSection.software &&
+        widget.software != null) {
+      return SoftwareView(
+        key: ValueKey('software-${d.profile.profileId}'),
+        owner: widget.software!,
+        actor: c.actor,
+        profile: d.profile,
+        newId: c.newId,
+        mobilePage: (body, page, back) => _mobilePage(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (back == null)
+                header
+              else
+                Text(
+                  '${d.profile.username}@${d.profile.host}:${d.profile.port}',
                 ),
-                owner: widget.commands!,
-                actor: c.actor,
-                profileId: d.profile.profileId,
-                serverLabel: d.profile.displayName,
-                onRevoke: widget.onRevokeOperationGrant!,
-                onReconcile: () {
-                  if (c.selected == d.profile.profileId &&
-                      c.details?.profile.connectionRevision ==
-                          d.profile.connectionRevision)
-                    unawaited(_selectServer(d.profile.profileId));
-                },
-              )
-            else if (section == _ServerSection.journals &&
-                widget.journals != null)
-              JournalView(
-                key: ValueKey('journals-${d.profile.profileId}'),
-                owner: widget.journals!,
-                profileId: d.profile.profileId,
-                connectionRevision: d.profile.connectionRevision,
-                initialService:
-                    _journalIntent?.$1 == d.profile.profileId &&
-                        _journalIntent?.$2 == d.profile.connectionRevision
-                    ? _journalIntent?.$3
-                    : null,
-              )
-            else if (section == _ServerSection.monitoring &&
-                widget.monitoring != null)
-              MonitoringHistoryPanel(
-                key: ValueKey('history-${d.profile.profileId}'),
-                owner: widget.monitoring!,
-                profileId: d.profile.profileId,
-                connectionRevision: d.profile.connectionRevision,
-              )
-            else
-              DeckNotice(
-                title: section.label,
-                message:
-                    'Раздел пока недоступен для сервера «${d.profile.displayName}».',
+              body,
+            ],
+          ),
+          title: back == null ? 'Серверы' : d.profile.displayName,
+          page: page,
+          back: back,
+        ),
+      );
+    }
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header,
+        if (hasProfile) ...[
+          if (section == _ServerSection.software && widget.software != null)
+            SoftwareView(
+              key: ValueKey('software-${d.profile.profileId}'),
+              owner: widget.software!,
+              actor: widget.controller.actor,
+              profile: d.profile,
+              newId: widget.controller.newId,
+              onLogs:
+                  !widget.capabilities.supportsJournals ||
+                      widget.journals == null
+                  ? null
+                  : (unit) {
+                      final current = widget.controller.details?.profile;
+                      if (!mounted ||
+                          current?.profileId != d.profile.profileId ||
+                          current?.connectionRevision !=
+                              d.profile.connectionRevision)
+                        return;
+                      setState(() {
+                        _journalIntent = (
+                          d.profile.profileId,
+                          d.profile.connectionRevision,
+                          unit,
+                        );
+                        _section = _ServerSection.journals;
+                      });
+                    },
+              onConsole:
+                  !widget.capabilities.supportsConsole ||
+                      widget.consoles == null
+                  ? null
+                  : () => setState(() => _section = _ServerSection.console),
+            )
+          else if (section == _ServerSection.operations)
+            OperationView(
+              key: ValueKey(
+                'operations-${d.profile.profileId}-${d.profile.connectionRevision}',
               ),
-          ],
+              owner: widget.commands!,
+              actor: c.actor,
+              profileId: d.profile.profileId,
+              serverLabel: d.profile.displayName,
+              onRevoke: widget.onRevokeOperationGrant!,
+              onReconcile: () {
+                if (c.selected == d.profile.profileId &&
+                    c.details?.profile.connectionRevision ==
+                        d.profile.connectionRevision)
+                  unawaited(_selectServer(d.profile.profileId));
+              },
+            )
+          else if (section == _ServerSection.settings)
+            _details(d)
+          else if (section == _ServerSection.journals &&
+              widget.journals != null)
+            JournalView(
+              key: ValueKey('journals-${d.profile.profileId}'),
+              owner: widget.journals!,
+              profileId: d.profile.profileId,
+              connectionRevision: d.profile.connectionRevision,
+              initialService:
+                  _journalIntent?.$1 == d.profile.profileId &&
+                      _journalIntent?.$2 == d.profile.connectionRevision
+                  ? _journalIntent?.$3
+                  : null,
+            )
+          else if (section == _ServerSection.monitoring &&
+              widget.monitoring != null)
+            MonitoringHistoryPanel(
+              key: ValueKey('history-${d.profile.profileId}'),
+              owner: widget.monitoring!,
+              profileId: d.profile.profileId,
+              connectionRevision: d.profile.connectionRevision,
+            )
+          else
+            DeckNotice(
+              title: section.label,
+              message:
+                  'Раздел пока недоступен для сервера «${d.profile.displayName}».',
+            ),
         ],
-      ),
+      ],
     );
+    if (_mobile) return _mobilePage(content, title: 'Серверы', page: section);
+    return SingleChildScrollView(child: content);
   }
 
   @override
@@ -1006,8 +1163,9 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         final c = widget.controller;
         return FoundationShell(
           state: ReadinessState.ready,
-          sidebar: _sidebar(c),
-          child: _workspace(c),
+          singlePane: _mobile,
+          sidebar: _mobile ? const SizedBox.shrink() : _sidebar(c),
+          child: _mobile && c.selected == null ? _sidebar(c) : _workspace(c),
           status: widget.applicationStatus,
         );
       },

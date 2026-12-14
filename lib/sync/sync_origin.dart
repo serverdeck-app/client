@@ -6,7 +6,7 @@ import '../domain/models.dart';
 import 'sync_models.dart' show normalizeSyncHost;
 import 'sync_wire.dart';
 
-typedef SyncOriginNormalizer = SyncServiceOrigin Function(String input);
+final serverDeckOrigin = SyncServiceOrigin('https://serverdeck.ru');
 
 /// Pure setting boundary. IDNA-2003/nameprep, shared on Windows and Android;
 /// the canonical ASCII target must be displayed before any user consent.

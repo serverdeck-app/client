@@ -41,7 +41,7 @@ class _Harness {
     http = wire.FakeHttp(
       (request, _) async => switch (request.uri.path) {
         '/v1/device-authorizations' => wire.jsonResponse(
-          wire.authorization(),
+          wire.authorization(origin: 'https://serverdeck.ru'),
           status: 201,
         ),
         '/v1/device-token' => wire.jsonResponse(wire.session()),
@@ -105,11 +105,7 @@ void main() {
       await show(t, h);
       expect(find.text('Обновления'), findsNothing);
       expect(find.text('MCP'), findsNothing);
-      await t.enterText(
-        find.byKey(const ValueKey('sync-service-origin')),
-        'https://sync.test',
-      );
-      await ui.tap(t, 'sync-enable-consent');
+      expect(find.text('https://serverdeck.ru'), findsOneWidget);
       h.browser.onOpen = () => h.life.emit(PlatformLifecyclePhase.paused);
       await ui.tap(t, 'sync-login');
       expect(h.runtime.owner.hasPendingLogin, isTrue);

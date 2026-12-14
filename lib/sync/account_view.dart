@@ -7,7 +7,6 @@ import 'sync_owner.dart';
 import 'privacy_policy_link.dart';
 import 'device_view.dart';
 import 'sync_origin.dart';
-export 'sync_origin.dart' show SyncOriginNormalizer, normalizeSyncServiceOrigin;
 import 'sync_cycle.dart';
 import 'sync_merge.dart';
 import 'sync_wire.dart';
@@ -277,7 +276,7 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
                 view.phase == SyncVaultPhase.ready)
               DeckButton(
                 onPressed: _busy ? null : () => _qr(scan: false),
-                child: const Text('Показать QR для Android'),
+                child: const Text('Показать QR-код'),
               ),
             if (widget.platform == 'android' &&
                 (view.phase == SyncVaultPhase.locked ||
@@ -475,26 +474,20 @@ class SyncAccountView extends StatefulWidget {
     super.key,
     required this.owner,
     required this.platform,
-    this.normalizeOrigin = normalizeSyncServiceOrigin,
     required this.defaultDeviceName,
   });
   final SyncOwner owner;
   final String platform, defaultDeviceName;
-  final SyncOriginNormalizer normalizeOrigin;
   @override
   State<SyncAccountView> createState() => _SyncAccountViewState();
 }
 
 class _SyncAccountViewState extends State<SyncAccountView> {
-  final _origin = TextEditingController(), _name = TextEditingController();
+  final _name = TextEditingController();
   StreamSubscription<SyncAuthView>? _subscription;
-  bool _consent = false,
-      _busy = false,
-      _restoring = true,
-      _startedLogin = false;
+  bool _busy = false, _restoring = true, _startedLogin = false;
   String? _error;
   int _generation = 0;
-  int? _bindingGeneration;
   @override
   void initState() {
     super.initState();
@@ -503,27 +496,14 @@ class _SyncAccountViewState extends State<SyncAccountView> {
 
   void _bind() {
     _generation++;
-    _consent = false;
     _busy = false;
     _restoring = true;
     _error = null;
     _startedLogin = false;
-    _origin.text =
-        widget.owner.repository.domain.read((r) => r.syncState.serviceOrigin) ??
-        '';
     _name.text = widget.defaultDeviceName;
     final owner = widget.owner;
-    _bindingGeneration = owner.repository.domain.read(
-      (r) => r.syncState.identityGeneration,
-    );
     _subscription = owner.changes.listen((view) {
       if (!mounted || owner != widget.owner) return;
-      final state = owner.repository.domain.read((r) => r.syncState);
-      if (state.identityGeneration != _bindingGeneration) {
-        _bindingGeneration = state.identityGeneration;
-        _consent = false;
-        if (state.serviceOrigin != null) _origin.text = state.serviceOrigin!;
-      }
       if (!_loginInProgress(owner.view.phase) &&
           !owner.hasPendingLogin &&
           !_busy)
@@ -570,18 +550,22 @@ class _SyncAccountViewState extends State<SyncAccountView> {
     _generation++;
     unawaited(_subscription?.cancel());
     _cancelOwnedLogin(widget.owner);
-    _origin.dispose();
     _name.dispose();
     super.dispose();
   }
 
-  SyncServiceOrigin? _validatedOrigin() {
-    try {
-      return widget.normalizeOrigin(_origin.text);
-    } catch (_) {
-      return null;
-    }
-  }
+  SyncServiceOrigin? get _loginOrigin =>
+      widget.owner.repository.domain.read((r) {
+        final state = r.syncState;
+        if (!state.enabled) return serverDeckOrigin;
+        final saved = state.serviceOrigin;
+        if (saved == null) return null;
+        try {
+          return SyncServiceOrigin(saved);
+        } on OperationFailure {
+          return null;
+        }
+      });
 
   bool get _validName {
     try {
@@ -593,11 +577,10 @@ class _SyncAccountViewState extends State<SyncAccountView> {
   }
 
   Future<void> _login() async {
-    final origin = _validatedOrigin();
-    if (_busy ||
+    final origin = _loginOrigin;
+    if (origin == null ||
+        _busy ||
         _restoring ||
-        !_consent ||
-        origin == null ||
         !_validName ||
         !{'windows', 'android'}.contains(widget.platform))
       return;
@@ -635,9 +618,6 @@ class _SyncAccountViewState extends State<SyncAccountView> {
   @override
   Widget build(BuildContext context) {
     final view = widget.owner.view;
-    final bound = widget.owner.repository.domain.read(
-      (r) => r.syncState.enabled,
-    );
     final inProgress =
         _loginInProgress(view.phase) ||
         view.phase == SyncAuthPhase.paused && widget.owner.hasPendingLogin;
@@ -651,7 +631,18 @@ class _SyncAccountViewState extends State<SyncAccountView> {
           SyncAuthPhase.error,
         }.contains(view.phase);
     final enabled = canLogin && !_busy;
-    final origin = _validatedOrigin();
+    final origin = _loginOrigin;
+    if (origin == null) {
+      return const DeckFormSection(
+        title: 'Аккаунт и синхронизация',
+        children: [
+          DeckNotice(
+            message: 'Не удалось прочитать адрес связанного сервиса. Вход заблокирован. Локальные данные сохранены.',
+            tone: DeckTone.error,
+          ),
+        ],
+      );
+    }
     final message = _restoring
         ? 'Проверяем состояние аккаунта…'
         : switch (view.phase) {
@@ -696,23 +687,6 @@ class _SyncAccountViewState extends State<SyncAccountView> {
           DeckKeyValue(label: 'Это устройство', value: view.deviceId!),
         if (canLogin || inProgress) ...[
           DeckTextField(
-            key: const ValueKey('sync-service-origin'),
-            label: 'Адрес сервиса',
-            controller: _origin,
-            keyboardType: TextInputType.url,
-            enabled: enabled && !bound,
-            helper: bound
-                ? 'Вход привязан к этому сервису.'
-                : 'HTTPS-адрес сервиса. Ввод адреса не передаёт ваши серверы.',
-            error: _origin.text.isNotEmpty && origin == null
-                ? 'Укажите HTTPS-адрес без пути, логина и параметров.'
-                : null,
-            onChanged: (_) => setState(() {
-              _error = null;
-              _consent = false;
-            }),
-          ),
-          DeckTextField(
             key: const ValueKey('sync-device-name'),
             label: 'Имя этого устройства',
             controller: _name,
@@ -722,25 +696,16 @@ class _SyncAccountViewState extends State<SyncAccountView> {
                 : null,
             onChanged: (_) => setState(() => _error = null),
           ),
-          if (origin != null)
-            DeckKeyValue(label: 'Сервис для входа', value: origin.value),
+          DeckKeyValue(label: 'Сервис для входа', value: origin.value),
           const Text(
             'Будут синхронизироваться SSH-профили, пароли, приватные ключи и карточки ПО в зашифрованном виде. Код восстановления, passphrase и доверие к SSH-ключам не передаются.',
           ),
-          if (widget.platform == 'android' && origin != null)
+          if (widget.platform == 'android')
             PrivacyPolicyLink(
               key: ValueKey(origin.value),
               owner: widget.owner,
               origin: origin.value,
             ),
-          CheckboxListTile(
-            key: const ValueKey('sync-enable-consent'),
-            value: _consent,
-            onChanged: enabled
-                ? (value) => setState(() => _consent = value ?? false)
-                : null,
-            title: const Text('Подключить синхронизацию между устройствами'),
-          ),
           if (view.userCode != null)
             DeckKeyValue(
               label: 'Код подключения',
@@ -759,14 +724,12 @@ class _SyncAccountViewState extends State<SyncAccountView> {
                   kind: DeckButtonKind.primary,
                   onPressed:
                       enabled &&
-                          _consent &&
-                          origin != null &&
                           _validName &&
                           {'windows', 'android'}.contains(widget.platform)
                       ? _login
                       : null,
                   pending: _busy,
-                  child: const Text('Войти через браузер'),
+                  child: const Text('Войти через браузер для синхронизации'),
                 ),
               if (inProgress)
                 DeckButton(
@@ -777,11 +740,7 @@ class _SyncAccountViewState extends State<SyncAccountView> {
             ],
           ),
         ],
-        if (widget.owner.lifecycle != null)
-          SyncDeviceView(
-            owner: widget.owner,
-            normalizeOrigin: widget.normalizeOrigin,
-          ),
+        if (widget.owner.lifecycle != null) SyncDeviceView(owner: widget.owner),
         if (view.phase == SyncAuthPhase.signedIn) ...[
           SyncRecoveryView(
             owner: widget.owner.vault,

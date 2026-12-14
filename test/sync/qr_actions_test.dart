@@ -69,7 +69,7 @@ void main() {
           await reply.future;
           return original(request);
         };
-        await tester.tap(find.text('Показать QR для Android'));
+        await tester.tap(find.text('Показать QR-код'));
         await tester.pump();
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.inactive,
@@ -85,7 +85,7 @@ void main() {
           AppLifecycleState.resumed,
         );
         h.handler = original;
-        await tester.tap(find.text('Показать QR для Android'));
+        await tester.tap(find.text('Показать QR-код'));
         await tester.pumpAndSettle();
         expect(find.byType(QrImageView), findsOneWidget);
         await tester.tap(find.text('Скрыть QR'));
@@ -103,7 +103,7 @@ void main() {
   ) async {
     final h = await prepare(tester, unlocked: true);
     expect(find.byType(QrImageView), findsNothing);
-    await tester.tap(find.text('Показать QR для Android'));
+    await tester.tap(find.text('Показать QR-код'));
     await tester.pumpAndSettle();
     expect(find.byType(QrImageView), findsOneWidget);
     expect(find.textContaining('SDQR1:'), findsNothing);
@@ -118,7 +118,7 @@ void main() {
     tester,
   ) async {
     final h = await prepare(tester, unlocked: true);
-    await tester.tap(find.text('Показать QR для Android'));
+    await tester.tap(find.text('Показать QR-код'));
     await tester.pumpAndSettle();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pumpAndSettle();
@@ -130,7 +130,7 @@ void main() {
     (tester) async {
       final camera = FakeQrCamera();
       final h = await prepare(tester, platform: 'android', camera: camera);
-      expect(find.text('Показать QR для Android'), findsNothing);
+      expect(find.text('Показать QR-код'), findsNothing);
       await tester.tap(find.text('Сканировать QR'));
       await tester.pumpAndSettle();
       final payload = qr(h);

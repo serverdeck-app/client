@@ -27,7 +27,12 @@ class SoftwareView extends StatefulWidget {
     this.onConsole,
     this.onLogs,
     this.copyText,
+    this.mobilePage,
   });
+
+  /// The server owner supplies navigation and the root SSH header.
+  final Widget Function(Widget body, Object page, VoidCallback? back)?
+  mobilePage;
   final SoftwareOwner owner;
   final UiActor actor;
   final ProfileView profile;
@@ -54,6 +59,7 @@ class _SoftwareViewState extends State<SoftwareView> {
     ])
       key: TextEditingController(),
   };
+  bool get _mobile => widget.mobilePage != null;
   SoftwarePage? _cards, _history;
   OperationFailure? _loadError, _actionError;
   final _cardCursors = <String?>[null], _historyCursors = <String?>[null];
@@ -67,7 +73,8 @@ class _SoftwareViewState extends State<SoftwareView> {
       _cardMutationId,
       _noteMutationId;
   int? _expectedRevision;
-  (DialogRoute<bool>, NavigatorState)? _deletePrompt;
+  int _editorGeneration = 0;
+  (DialogRoute<bool>, NavigatorState)? _prompt;
   bool _showHistory = false;
   bool _loading = true,
       _pending = false,
@@ -128,9 +135,9 @@ class _SoftwareViewState extends State<SoftwareView> {
       widget.owner.addListener(_changed);
       _epoch++;
       _showHistory = false;
-      _closeDeletePrompt();
+      _closePrompt();
       _form = false;
-      _note = false;
+      _clearNote();
       _analysis = false;
       _syncDraft();
       _pending = false;
@@ -138,7 +145,6 @@ class _SoftwareViewState extends State<SoftwareView> {
       _historySoftwareId = null;
       _historyName = null;
       _cardMutationId = null;
-      _noteMutationId = null;
       _cards = null;
       _history = null;
       _resetExpansion();
@@ -147,7 +153,6 @@ class _SoftwareViewState extends State<SoftwareView> {
       _query = '';
       _search.clear();
       _request.clear();
-      _summary.clear();
       for (final c in _fields.values) {
         c.clear();
       }
@@ -159,7 +164,7 @@ class _SoftwareViewState extends State<SoftwareView> {
   void dispose() {
     _releaseDraft?.call();
     _epoch++;
-    _closeDeletePrompt();
+    _closePrompt();
     widget.owner.removeListener(_changed);
     _search.dispose();
     _request.dispose();
@@ -221,6 +226,7 @@ class _SoftwareViewState extends State<SoftwareView> {
 
   void _start(SoftwareCardView? card) {
     _setDraftState(() {
+      _editorGeneration++;
       _form = true;
       _editConflict = false;
       _actionError = null;
@@ -291,6 +297,10 @@ class _SoftwareViewState extends State<SoftwareView> {
       } else {
         await Clipboard.setData(ClipboardData(text: check.prompt));
       }
+      if (mounted && _current(epoch) && _mobile) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Задание скопировано')));
+      }
     } on OperationFailure catch (error) {
       if (_current(epoch)) setState(() => _actionError = error);
     } catch (_) {
@@ -341,10 +351,15 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   Future<void> _reread() async {
-    if (_editing == null) return;
-    final epoch = _epoch;
-    final result = await widget.owner.get(widget.actor, _editing!);
-    if (!_current(epoch)) return;
+    final id = _editing;
+    if (id == null || !_form || !_editConflict || _pending) return;
+    final epoch = _epoch, generation = ++_editorGeneration;
+    final result = await widget.owner.get(widget.actor, id);
+    if (!_current(epoch) ||
+        !_form ||
+        generation != _editorGeneration ||
+        _prompt != null)
+      return;
     if (result.ok) {
       _start(result.value!.software as SoftwareCardView);
     } else {
@@ -352,9 +367,9 @@ class _SoftwareViewState extends State<SoftwareView> {
     }
   }
 
-  void _closeDeletePrompt() {
-    final prompt = _deletePrompt;
-    _deletePrompt = null;
+  void _closePrompt() {
+    final prompt = _prompt;
+    _prompt = null;
     if (prompt == null) return;
     final (route, navigator) = prompt;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -362,8 +377,68 @@ class _SoftwareViewState extends State<SoftwareView> {
     });
   }
 
+  Future<bool?> _confirm(
+    DialogRoute<bool> route,
+    NavigatorState navigator,
+  ) async {
+    final prompt = (route, navigator);
+    _prompt = prompt;
+    final bool? confirmed;
+    try {
+      confirmed = await navigator.push(route);
+    } finally {
+      if (_prompt == prompt) _prompt = null;
+    }
+    return confirmed;
+  }
+
+  Future<void> _back() async {
+    if (_pending || _prompt != null) return;
+    if (_form || _note || (_analysis && _request.text.isNotEmpty)) {
+      final epoch = _epoch;
+      final navigator = Navigator.of(context);
+      final discard = await _confirm(
+        DialogRoute<bool>(
+          context: context,
+          builder: (context) => DeckDialogLayout(
+            title: 'Выйти без сохранения?',
+            child: const Text('Введённые данные будут потеряны.'),
+            actions: [
+              DeckButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Продолжить ввод'),
+              ),
+              DeckButton(
+                kind: DeckButtonKind.danger,
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Выйти без сохранения'),
+              ),
+            ],
+          ),
+        ),
+        navigator,
+      );
+      if (discard != true || !_current(epoch)) return;
+    }
+    _setDraftState(() {
+      _actionError = null;
+      if (_note) {
+        _clearNote();
+      } else if (_form) {
+        _form = false;
+      } else if (_analysis) {
+        _analysis = false;
+        _request.clear();
+      } else if (_showHistory) {
+        _showHistory = false;
+      } else {
+        _selectedSoftwareId = null;
+      }
+    });
+  }
+
   Future<void> _delete(SoftwareCardView card) async {
-    if (_deletePrompt != null || _pending) return;
+    if (_prompt != null || _pending) return;
     final epoch = _epoch;
     final profile = widget.profile;
     final navigator = Navigator.of(context);
@@ -388,14 +463,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         ],
       ),
     );
-    final prompt = (route, navigator);
-    _deletePrompt = prompt;
-    final bool? confirmed;
-    try {
-      confirmed = await navigator.push(route);
-    } finally {
-      if (_deletePrompt == prompt) _deletePrompt = null;
-    }
+    final confirmed = await _confirm(route, navigator);
     if (confirmed != true ||
         !_current(epoch) ||
         _pending ||
@@ -435,6 +503,14 @@ class _SoftwareViewState extends State<SoftwareView> {
     });
   }
 
+  void _clearNote() {
+    _note = false;
+    _action = 'other';
+    _outcome = 'unknown';
+    _summary.clear();
+    _noteMutationId = null;
+  }
+
   Future<void> _addNote() async {
     final epoch = _epoch;
     try {
@@ -459,9 +535,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         _pending = false;
         _actionError = result.error;
         if (result.ok) {
-          _note = false;
-          _summary.clear();
-          _noteMutationId = null;
+          _clearNote();
         }
       });
     } on OperationFailure catch (error) {
@@ -552,6 +626,9 @@ class _SoftwareViewState extends State<SoftwareView> {
           widget.profile.connectionRevision,
           _cardPage,
         )),
+        layout: _mobile
+            ? DeckCollectionLayout.embeddedList
+            : DeckCollectionLayout.adaptive,
         rows: cards,
         idOf: (card) => card.softwareId,
         selectedIds: {if (_selectedSoftwareId != null) _selectedSoftwareId!},
@@ -707,7 +784,9 @@ class _SoftwareViewState extends State<SoftwareView> {
           ],
         ),
         DeckButton(
-          onPressed: () => setState(() => _selectedSoftwareId = null),
+          onPressed: _mobile
+              ? (_pending ? null : _back)
+              : () => setState(() => _selectedSoftwareId = null),
           child: const Text('Закрыть подробности'),
         ),
       ],
@@ -737,6 +816,26 @@ class _SoftwareViewState extends State<SoftwareView> {
     if (!_expandedEvents.remove(id)) _expandedEvents.add(id);
   });
 
+  String _term(String code) => !_mobile
+      ? code
+      : const {
+              'install': 'Установка',
+              'update': 'Обновление',
+              'remove': 'Удаление',
+              'configure': 'Настройка',
+              'analyze': 'Анализ',
+              'status': 'Проверка состояния',
+              'other': 'Другое',
+              'success': 'Успешно',
+              'failed': 'Ошибка',
+              'unknown': 'Неизвестно',
+              'created': 'Создание',
+              'updated': 'Изменение',
+              'deleted': 'Удаление',
+              'note': 'Сообщение',
+            }[code] ??
+            code;
+
   Widget _event(SoftwareEventView event) => Column(
     key: ValueKey('software-event-${event.eventId}'),
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -746,7 +845,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         title: _eventTitle(event),
         description: _eventPreview(event.summary),
         statusLabel:
-            '${_eventSource(event)} · ${_time(event.createdAt)}${event.outcome == null ? '' : ' · Сообщённый исход: ${event.outcome}'}',
+            '${_eventSource(event)} · ${_time(event.createdAt)}${event.outcome == null ? '' : ' · Сообщённый исход: ${_term(event.outcome!)}'}',
         selected: _expandedEvents.contains(event.eventId),
         onTap: () => _toggleEvent(event.eventId),
         trailing: MergeSemantics(
@@ -754,7 +853,14 @@ class _SoftwareViewState extends State<SoftwareView> {
             expanded: _expandedEvents.contains(event.eventId),
             child: DeckButton(
               onPressed: () => _toggleEvent(event.eventId),
-              child: const Text('Подробности события'),
+              child: _mobile
+                  ? Icon(
+                      _expandedEvents.contains(event.eventId)
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                      semanticLabel: 'Подробности события',
+                    )
+                  : const Text('Подробности события'),
             ),
           ),
         ),
@@ -765,7 +871,7 @@ class _SoftwareViewState extends State<SoftwareView> {
           children: [
             DeckKeyValue(
               label: 'Событие',
-              value: '${event.kind} · ${event.softwareName ?? 'Хост'}',
+              value: '${_term(event.kind)} · ${event.softwareName ?? 'Хост'}',
             ),
             DeckKeyValue(
               label: 'Цель',
@@ -773,9 +879,12 @@ class _SoftwareViewState extends State<SoftwareView> {
               selectable: true,
             ),
             if (event.action != null)
-              DeckKeyValue(label: 'Действие', value: event.action!),
+              DeckKeyValue(label: 'Действие', value: _term(event.action!)),
             if (event.outcome != null)
-              DeckKeyValue(label: 'Сообщённый исход', value: event.outcome!),
+              DeckKeyValue(
+                label: 'Сообщённый исход',
+                value: _term(event.outcome!),
+              ),
             if (event.changedFields.isNotEmpty)
               DeckKeyValue(
                 label: 'Изменённые поля',
@@ -818,7 +927,10 @@ class _SoftwareViewState extends State<SoftwareView> {
               entry.key.endsWith('Paths') || entry.key == 'updateInstructions'
               ? 3
               : 1,
-          onChanged: (_) => _cardMutationId = null,
+          onChanged: (_) {
+            _editorGeneration++;
+            _cardMutationId = null;
+          },
         ),
       if (_editConflict)
         const DeckNotice(
@@ -851,6 +963,7 @@ class _SoftwareViewState extends State<SoftwareView> {
     description: 'Исход сообщён автором и не проверяется автоматически.',
     children: [
       DropdownButtonFormField<String>(
+        isExpanded: _mobile,
         initialValue: _action,
         decoration: const InputDecoration(labelText: 'Действие'),
         items: [
@@ -863,7 +976,7 @@ class _SoftwareViewState extends State<SoftwareView> {
             'status',
             'other',
           ])
-            DropdownMenuItem(value: v, child: Text(v)),
+            DropdownMenuItem(value: v, child: Text(_term(v))),
         ],
         onChanged: _pending
             ? null
@@ -873,11 +986,12 @@ class _SoftwareViewState extends State<SoftwareView> {
               }),
       ),
       DropdownButtonFormField<String>(
+        isExpanded: _mobile,
         initialValue: _outcome,
         decoration: const InputDecoration(labelText: 'Сообщённый исход'),
         items: [
           for (final v in ['success', 'failed', 'unknown'])
-            DropdownMenuItem(value: v, child: Text(v)),
+            DropdownMenuItem(value: v, child: Text(_term(v))),
         ],
         onChanged: _pending
             ? null
@@ -904,9 +1018,7 @@ class _SoftwareViewState extends State<SoftwareView> {
             onPressed: _pending
                 ? null
                 : () => _setDraftState(() {
-                    _note = false;
-                    _summary.clear();
-                    _noteMutationId = null;
+                    _clearNote();
                   }),
             child: const Text('Отменить сообщение'),
           ),
@@ -932,46 +1044,105 @@ class _SoftwareViewState extends State<SoftwareView> {
     final canNote =
         _historySoftwareId == null ||
         cards.any((c) => c.softwareId == _historySoftwareId && c.currentTarget);
-    return Column(
+    final selected = visible
+        .where((c) => c.softwareId == _selectedSoftwareId)
+        .firstOrNull;
+    final nested =
+        _mobile && (_form || _analysis || _showHistory || selected != null);
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        DeckActions(
-          children: [
-            if (!_showHistory)
+        if (_mobile && !nested)
+          DeckActions(
+            children: [
               DeckButton(
                 kind: DeckButtonKind.primary,
                 onPressed: _pending ? null : () => _start(null),
                 child: const Text('Добавить ПО'),
               ),
-            DeckButton(
-              onPressed: _pending
-                  ? null
-                  : () => setState(() => _showHistory = !_showHistory),
-              child: Text(_showHistory ? 'К списку ПО' : 'История'),
-            ),
-            if (!_showHistory) ...[
               DeckButton(
-                onPressed: () => _setDraftState(() {
-                  _analysis = !_analysis;
-                  _copied = false;
-                }),
-                child: const Text('Анализ сервера'),
+                onPressed: _pending ? null : () => _historyFor(null),
+                child: const Text('История'),
               ),
-              DeckButton(
-                kind: DeckButtonKind.text,
-                onPressed: _pending || _loading || _loadError != null
-                    ? null
-                    : () => _copyUpdateCheck(null),
-                child: const Text('Скопировать задание проверки обновлений ОС'),
+              PopupMenuButton<String>(
+                tooltip: 'Действия с ПО',
+                enabled: !_pending,
+                onSelected: (action) {
+                  if (_pending) return;
+                  switch (action) {
+                    case 'analysis':
+                      _setDraftState(() {
+                        _analysis = true;
+                        _copied = false;
+                      });
+                    case 'updates':
+                      if (!_loading && _loadError == null)
+                        unawaited(_copyUpdateCheck(null));
+                    case 'refresh':
+                      if (!_loading) unawaited(_load(reset: true));
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: 'analysis',
+                    child: Text('Анализ сервера'),
+                  ),
+                  PopupMenuItem(
+                    value: 'updates',
+                    enabled: !_loading && _loadError == null,
+                    child: const Text(
+                      'Скопировать задание проверки обновлений ОС',
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'refresh',
+                    enabled: !_loading,
+                    child: const Text('Обновить список'),
+                  ),
+                ],
               ),
             ],
-            DeckButton(
-              kind: DeckButtonKind.text,
-              onPressed: _loading ? null : () => _load(reset: true),
-              child: const Text('Обновить список'),
-            ),
-          ],
-        ),
+          )
+        else if (!_mobile)
+          DeckActions(
+            children: [
+              if (!_showHistory)
+                DeckButton(
+                  kind: DeckButtonKind.primary,
+                  onPressed: _pending ? null : () => _start(null),
+                  child: const Text('Добавить ПО'),
+                ),
+              DeckButton(
+                onPressed: _pending
+                    ? null
+                    : () => setState(() => _showHistory = !_showHistory),
+                child: Text(_showHistory ? 'К списку ПО' : 'История'),
+              ),
+              if (!_showHistory) ...[
+                DeckButton(
+                  onPressed: () => _setDraftState(() {
+                    _analysis = !_analysis;
+                    _copied = false;
+                  }),
+                  child: const Text('Анализ сервера'),
+                ),
+                DeckButton(
+                  kind: DeckButtonKind.text,
+                  onPressed: _pending || _loading || _loadError != null
+                      ? null
+                      : () => _copyUpdateCheck(null),
+                  child: const Text(
+                    'Скопировать задание проверки обновлений ОС',
+                  ),
+                ),
+              ],
+              DeckButton(
+                kind: DeckButtonKind.text,
+                onPressed: _loading ? null : () => _load(reset: true),
+                child: const Text('Обновить список'),
+              ),
+            ],
+          ),
         const SizedBox(height: 12),
         if (_loading) const DeckCollectionState(state: DeckDataState.loading),
         if (error != null)
@@ -980,6 +1151,14 @@ class _SoftwareViewState extends State<SoftwareView> {
             message:
                 'Перечитайте список или исправьте ввод и повторите действие.',
             tone: DeckTone.error,
+            actions: _mobile && !_loading && _loadError != null
+                ? [
+                    DeckButton(
+                      onPressed: () => _load(),
+                      child: const Text('Обновить список'),
+                    ),
+                  ]
+                : const [],
           ),
         if (!_showHistory) ...[
           if (_analysis)
@@ -1022,34 +1201,39 @@ class _SoftwareViewState extends State<SoftwareView> {
               ],
             ),
           if (_form) _formWidget(),
-          DeckSearch(
-            controller: _search,
-            label: 'Поиск на странице — название, версия, служба, путь',
-            onChanged: (v) => setState(() {
-              _query = v.toLowerCase();
-              _resetExpansion();
-            }),
-          ),
-          const SizedBox(height: 8),
-          if (!_loading && _cards != null && cards.isEmpty)
-            const DeckNotice(
-              title: 'Карточек ПО нет',
-              message: 'Добавьте карточку или поручите анализ внешнему ИИ.',
+          if (!nested) ...[
+            DeckSearch(
+              controller: _search,
+              label: _mobile
+                  ? 'Поиск на странице'
+                  : 'Поиск на странице — название, версия, служба, путь',
+              onChanged: (v) => setState(() {
+                _query = v.toLowerCase();
+                _resetExpansion();
+              }),
             ),
-          if (!_loading && cards.isNotEmpty && visible.isEmpty)
-            const DeckCollectionState(state: DeckDataState.noResults),
-          if (visible.isNotEmpty) _softwareTable(visible),
-          for (final card in visible.where(
-            (card) => card.softwareId == _selectedSoftwareId,
-          ))
-            _softwareDetails(card),
-          if (_cardPage > 0 || _cards?.nextCursor != null)
-            DeckPagination(
-              page: _cardPage,
-              hasMore: _cards?.nextCursor != null,
-              pending: _loading,
-              onPageChanged: (p) => _page(false, p),
-            ),
+            const SizedBox(height: 8),
+            if (!_loading && _cards != null && cards.isEmpty)
+              const DeckNotice(
+                title: 'Карточек ПО нет',
+                message: 'Добавьте карточку или поручите анализ внешнему ИИ.',
+              ),
+            if (!_loading && cards.isNotEmpty && visible.isEmpty)
+              const DeckCollectionState(state: DeckDataState.noResults),
+            if (visible.isNotEmpty) _softwareTable(visible),
+            if (!_mobile && selected != null) _softwareDetails(selected),
+            if (_cardPage > 0 || _cards?.nextCursor != null)
+              DeckPagination(
+                page: _cardPage,
+                hasMore: _cards?.nextCursor != null,
+                pending: _loading,
+                onPageChanged: (p) => _page(false, p),
+              ),
+          ] else if (!_form && !_analysis && selected != null)
+            _softwareDetails(selected),
+        ] else if (_mobile && _note) ...[
+          DeckSectionHeader(title: _historyName ?? 'История хоста'),
+          _noteWidget(),
         ] else ...[
           if (_historySoftwareId == null && widget.owner.latestCheck != null)
             _LatestCheck(
@@ -1084,6 +1268,12 @@ class _SoftwareViewState extends State<SoftwareView> {
           ),
           DeckActions(
             children: [
+              if (_mobile)
+                IconButton(
+                  tooltip: 'Обновить список',
+                  onPressed: _loading ? null : () => _load(reset: true),
+                  icon: const Icon(Icons.refresh),
+                ),
               if (_historySoftwareId != null)
                 DeckButton(
                   onPressed: _pending || _note ? null : () => _historyFor(null),
@@ -1103,22 +1293,32 @@ class _SoftwareViewState extends State<SoftwareView> {
           if (_note) _noteWidget(),
           if (!_loading && _history?.items.isEmpty == true)
             const Text('Событий пока нет'),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 480),
-            child: SingleChildScrollView(
-              primary: false,
-              key: ValueKey((_historySoftwareId, _historyPage)),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final event
-                      in _history?.items.whereType<SoftwareEventView>() ??
-                          <SoftwareEventView>[])
-                    _event(event),
-                ],
+          if (_mobile)
+            for (final event
+                in _history?.items.whereType<SoftwareEventView>() ??
+                    <SoftwareEventView>[])
+              Padding(
+                key: ValueKey(event.eventId),
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _event(event),
+              )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 480),
+              child: SingleChildScrollView(
+                primary: false,
+                key: ValueKey((_historySoftwareId, _historyPage)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final event
+                        in _history?.items.whereType<SoftwareEventView>() ??
+                            <SoftwareEventView>[])
+                      _event(event),
+                  ],
+                ),
               ),
             ),
-          ),
           if (_historyPage > 0 || _history?.nextCursor != null)
             DeckPagination(
               page: _historyPage,
@@ -1129,6 +1329,20 @@ class _SoftwareViewState extends State<SoftwareView> {
         ],
       ],
     );
+    if (!_mobile) return content;
+    Object page() {
+      if (_form) return ('edit', _editing);
+      if (_analysis) return 'analysis';
+      if (_note) return ('note', _historySoftwareId);
+      if (_showHistory) return ('history', _historySoftwareId, _historyPage);
+      if (selected != null) return ('details', selected.softwareId);
+      return ('catalog', _cardPage);
+    }
+
+    return widget.mobilePage!(content, (
+      widget.profile.connectionRevision,
+      page(),
+    ), nested ? _back : null);
   }
 }
 

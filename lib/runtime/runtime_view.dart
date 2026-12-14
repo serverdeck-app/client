@@ -201,6 +201,7 @@ class _RuntimeViewState extends State<RuntimeView> {
     final session = _applicationSettings;
     await session.show(
       context,
+      fullscreen: widget.capabilities == PlatformCapabilities.android,
       updateActivity: widget.capabilities.supportsUpdates
           ? runtime.updateActivity
           : null,
@@ -384,12 +385,14 @@ class _RuntimeViewState extends State<RuntimeView> {
     }
     return FoundationShell(
       state: ReadinessState.ready,
+      singlePane: widget.capabilities == PlatformCapabilities.android,
       sidebar: const Text('Серверы'),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             body,
+            if (widget.capabilities == PlatformCapabilities.android) status,
             if (runtime.acceptsOperations &&
                 (_updates != null || widget.features?.sync != null))
               DeckButton(

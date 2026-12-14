@@ -167,6 +167,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Выберите сервер'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'Fixture');
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Fixture server'));
     await tester.pumpAndSettle();
     expect(tester.widget<DeckTabs>(find.byType(DeckTabs)).labels, [
@@ -177,6 +180,12 @@ void main() {
     for (final label in ['Журналы', 'Задания', 'Мониторинг', 'Консоль']) {
       expect(find.text(label), findsNothing);
     }
+    expect(find.text('Добавить сервер'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(controller.selected, isNull);
+    expect(find.text('Добавить сервер'), findsOneWidget);
+    expect(find.text('Fixture'), findsOneWidget);
     expect(operations.connects, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });

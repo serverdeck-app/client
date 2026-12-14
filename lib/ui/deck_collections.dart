@@ -21,7 +21,7 @@ enum DeckDataState {
 
 enum DeckSelection { none, single, multiple }
 
-enum DeckCollectionLayout { adaptive, list }
+enum DeckCollectionLayout { adaptive, list, embeddedList }
 
 enum DeckSortDirection { ascending, descending }
 
@@ -151,7 +151,9 @@ class DeckCollection<T> extends StatelessWidget {
             columns.fold<double>(0, (v, c) => v + c.minimumWidth) * textScale +
             (selection == DeckSelection.none ? 0 : 56) +
             _actionsWidth(context);
+        final embedded = layout == DeckCollectionLayout.embeddedList;
         final narrow =
+            embedded ||
             layout == DeckCollectionLayout.list ||
             constraints.maxWidth <= BrandGeometry.phoneBreakpoint ||
             constraints.maxWidth < minimumWidth;
@@ -180,8 +182,11 @@ class DeckCollection<T> extends StatelessWidget {
           desired,
         );
         return SizedBox(
-          height: height,
+          height: embedded ? null : height,
           child: CustomScrollView(
+            shrinkWrap: embedded,
+            primary: embedded ? false : null,
+            physics: embedded ? const NeverScrollableScrollPhysics() : null,
             slivers: [
               if (notices != null)
                 SliverToBoxAdapter(
