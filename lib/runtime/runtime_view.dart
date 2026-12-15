@@ -297,17 +297,25 @@ class _RuntimeViewState extends State<RuntimeView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (commands != null)
-          ListenableBuilder(
-            listenable: commands.revision,
-            builder: (context, _) {
-              final count = commands.activeCount;
-              return count == 0
-                  ? const SizedBox.shrink()
-                  : DeckStatus(
-                      label: 'Активные операции MCP · $count',
-                      tone: DeckTone.running,
-                    );
-            },
+          Stack(
+            fit: StackFit.passthrough,
+            children: [
+              // Reserve the same height for one and two digits at any text scale.
+              const Opacity(
+                opacity: 0,
+                child: DeckStatus(label: 'MCP · активно 88'),
+              ),
+              ListenableBuilder(
+                listenable: commands.revision,
+                builder: (context, _) {
+                  final count = commands.activeCount;
+                  return DeckStatus(
+                    label: 'MCP · активно $count',
+                    tone: count == 0 ? DeckTone.neutral : DeckTone.running,
+                  );
+                },
+              ),
+            ],
           ),
         if (widget.capabilities != PlatformCapabilities.android)
           ValueListenableBuilder<String?>(
