@@ -36,9 +36,8 @@ final class MobileSyncQrCameraDriver implements SyncQrCameraDriver {
       if (code != null) onCode(code);
     },
     onDetectError: (_, _) {},
-    errorBuilder: (_, _) => const Text(
-      'Камера недоступна. Можно ввести код восстановления вручную.',
-    ),
+    errorBuilder: (_, _) =>
+        const Text('Камера недоступна. Можно ввести ключ вручную.'),
   );
 }
 
@@ -126,7 +125,7 @@ class _SyncQrCameraState extends State<SyncQrCamera>
   @override
   Widget build(BuildContext context) => _failed
       ? const Text(
-          'Камера недоступна или доступ запрещён. Введите код восстановления вручную.',
+          'Камера недоступна или доступ запрещён. Введите ключ вручную.',
         )
       : SizedBox(
           height: 280,

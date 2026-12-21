@@ -85,10 +85,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(
-        find.textContaining('Введите код восстановления вручную'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('Введите ключ вручную'), findsOneWidget);
       expect(find.textContaining('synthetic private'), findsNothing);
       expect(camera.disposals, 1);
       await tester.pumpWidget(const SizedBox.shrink());

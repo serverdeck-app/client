@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../ui/deck_components.dart';
@@ -17,14 +18,14 @@ class SyncQrDialog extends StatefulWidget {
     this.capture,
     this.createCameraDriver,
     this.canDisplay,
-    required this.onManual,
+    this.manual = false,
   });
   final SyncVaultOwner owner;
   final SyncKeyTransfer? transfer;
   final SyncQrImportCapture? capture;
   final SyncQrCameraDriver Function()? createCameraDriver;
   final bool Function()? canDisplay;
-  final VoidCallback onManual;
+  final bool manual;
   @override
   State<SyncQrDialog> createState() => _SyncQrDialogState();
 }
@@ -38,6 +39,39 @@ class _SyncQrDialogState extends State<SyncQrDialog>
   Timer? _timer;
   bool _closed = false, _busy = false;
   String? _error;
+  late bool _manual = widget.manual;
+  final _input = TextEditingController();
+  String? _copyStatus;
+  Future<void> _copy() async {
+    if (_closed || !_display || !_current()) return;
+    String status;
+    try {
+      await Clipboard.setData(
+        ClipboardData(text: widget.transfer!.recoveryCode),
+      );
+      status = 'Ключ скопирован';
+    } catch (_) {
+      status = 'Не удалось скопировать ключ';
+    }
+    if (mounted && !_closed && _current()) setState(() => _copyStatus = status);
+  }
+
+  void _acceptText() {
+    if (_closed || _busy || !_current()) return;
+    try {
+      final key = SyncRecoveryCodec.decode(_input.text);
+      try {
+        _candidate = SyncKeyTransfer.fromKey(_capture!.identity, key);
+      } finally {
+        key.fillRange(0, key.length, 0);
+      }
+      _input.clear();
+      unawaited(_unlock());
+    } catch (_) {
+      setState(() => _error = 'Ключ не подходит. Скопируйте строку целиком.');
+    }
+  }
+
   bool get _display => widget.transfer != null;
   @override
   void initState() {
@@ -66,15 +100,21 @@ class _SyncQrDialogState extends State<SyncQrDialog>
     return owner.isQrImportCurrent(_capture!);
   }
 
-  void _close() {
+  bool get _ownsUnlock =>
+      _busy &&
+      widget.owner.actionGeneration == _capture!.generation + 1 &&
+      widget.owner.view.phase == SyncVaultPhase.unlocking;
+
+  void _close({bool popped = false}) {
     if (_closed || !mounted) return;
     _closed = true;
+    _input.clear();
     _candidate?.dispose();
     _candidate = null;
     widget.transfer?.dispose();
-    if (_busy && widget.owner.view.phase == SyncVaultPhase.unlocking)
-      widget.owner.lock();
+    if (_ownsUnlock) widget.owner.lock();
     setState(() {});
+    if (popped) return;
     final route = ModalRoute.of(context);
     if (route?.isCurrent == true) Navigator.of(context).pop();
   }
@@ -83,7 +123,10 @@ class _SyncQrDialogState extends State<SyncQrDialog>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // The camera adapter handles the bounded permission-related inactive state.
     if (state == AppLifecycleState.resumed) return;
-    if (!_display && state == AppLifecycleState.inactive && _candidate == null)
+    if (!_display &&
+        !_manual &&
+        state == AppLifecycleState.inactive &&
+        _candidate == null)
       return;
     _close();
   }
@@ -142,8 +185,8 @@ class _SyncQrDialogState extends State<SyncQrDialog>
     unawaited(_subscription?.cancel());
     _candidate?.dispose();
     widget.transfer?.dispose();
-    if (_busy && widget.owner.view.phase == SyncVaultPhase.unlocking)
-      widget.owner.lock();
+    if (_ownsUnlock) widget.owner.lock();
+    _input.dispose();
     super.dispose();
   }
 
@@ -154,30 +197,56 @@ class _SyncQrDialogState extends State<SyncQrDialog>
       WidgetsBinding.instance.addPostFrameCallback((_) => _close());
       return const SizedBox.shrink();
     }
+    // Back and barrier dismissal start a reverse transition before dispose.
+    return PopScope<void>(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _close(popped: true);
+      },
+      child: _dialog(),
+    );
+  }
+
+  Widget _dialog() {
     return DeckDialogLayout(
       title: _display
-          ? 'Перенос ключа на Android'
+          ? 'Передать ключ'
+          : _manual
+          ? 'Ввести ключ'
           : 'Сканировать ключ хранилища',
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (_display) ...[
             const Text(
-              'Этот QR содержит ключ расшифровки. Не фотографируйте и не отправляйте его другим. Он скроется через 60 секунд; сохранённая копия останется секретом.',
+              'QR и строка содержат один ключ расшифровки. Передавайте его только на свои устройства. Через 60 секунд окно закроется, но сохранённая копия в буфере обмена или переписке останется действительной.',
             ),
             ExcludeSemantics(
               child: QrImageView(
                 data: widget.transfer!.payload,
                 size: 300,
                 backgroundColor: Colors.white,
-                errorStateBuilder: (_, _) => const Text(
-                  'Не удалось показать QR. Используйте код восстановления.',
-                ),
+                errorStateBuilder: (_, _) =>
+                    const Text('Не удалось показать QR. Скопируйте ключ ниже.'),
               ),
             ),
+            ExcludeSemantics(child: Text(widget.transfer!.recoveryCode)),
+            if (_copyStatus != null) Text(_copyStatus!),
+          ] else if (_manual) ...[
+            const Text(
+              'Вставьте строку из окна «Передать ключ» на другом устройстве.',
+            ),
+            DeckTextField(
+              key: const ValueKey('vault-key-input'),
+              label: 'Ключ хранилища',
+              controller: _input,
+              secret: true,
+              enabled: !_busy,
+            ),
+            if (_error != null)
+              DeckNotice(message: _error!, tone: DeckTone.error),
           ] else ...[
             const Text(
-              'Войдите в тот же аккаунт VK. Наведите камеру на QR в Windows. Ключ не передаётся серверу.',
+              'Войдите в тот же аккаунт VK. Наведите камеру на QR на другом устройстве. Ключ не передаётся серверу.',
             ),
             if (_candidate == null && _error == null)
               SyncQrCamera(
@@ -197,15 +266,27 @@ class _SyncQrDialogState extends State<SyncQrDialog>
       actions: [
         DeckButton(
           onPressed: _close,
-          child: Text(_display ? 'Скрыть QR' : 'Отмена'),
+          child: Text(_display ? 'Скрыть ключ' : 'Отмена'),
         ),
-        if (!_display) ...[
+        if (_display)
+          DeckButton(onPressed: _copy, child: const Text('Копировать ключ'))
+        else if (_manual)
+          DeckButton(
+            onPressed: _busy ? null : _acceptText,
+            pending: _busy,
+            child: const Text('Разблокировать'),
+          )
+        else ...[
           DeckButton(
             onPressed: _busy
                 ? null
                 : () {
-                    widget.onManual();
-                    _close();
+                    _candidate?.dispose();
+                    _candidate = null;
+                    setState(() {
+                      _manual = true;
+                      _error = null;
+                    });
                   },
             child: const Text('Ввести вручную'),
           ),

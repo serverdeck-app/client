@@ -211,7 +211,7 @@ void main() {
           randomBytes: (_) => raw,
         );
         Object? error;
-        vault.beginInitialization().then<void>(
+        vault.inspect().then<void>(
           (_) => fail('unexpected'),
           onError: (Object e) {
             error = e;
@@ -395,86 +395,27 @@ void main() {
     );
   });
 
-  test('empty vault initialization requires saved acknowledgment and checksum before protection', () {
-    fakeAsync((clock) {
-      final h = auth.Harness(clock);
-      h.login();
-      complete(clock, h.owner.vault.inspect());
-      expect(h.owner.vault.view.phase, SyncVaultPhase.needsInitialization);
-      SyncRecoveryChallenge? challenge;
-      h.owner.vault.beginInitialization().then<void>((value) {
-        challenge = value;
-      });
-      clock.flushMicrotasks();
-      final draft = challenge!, code = draft.code;
-      expect(h.owner.vault.view.phase, SyncVaultPhase.awaitingConfirmation);
-      expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
-      fails(
-        clock,
-        h.owner.vault.confirmInitialization(
-          draft,
-          saved: false,
-          checksum: draft.checksum,
-        ),
-      );
-      fails(
-        clock,
-        h.owner.vault.confirmInitialization(
-          draft,
-          saved: true,
-          checksum: '00000000',
-        ),
-      );
-      expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
-      complete(
-        clock,
-        h.owner.vault.confirmInitialization(
-          draft,
-          saved: true,
-          checksum: ' ${draft.checksum} ',
-        ),
-      );
-      expect(h.owner.vault.view.phase, SyncVaultPhase.ready);
-      expect(draft.disposed, isTrue);
-      expect(h.domain.state.syncSecrets.protectedVaultRootKey, [4]);
-      final encoded = SyncRecoveryCodec.decode(code);
-      expect(h.secrets.entries[4]!.$2, encoded);
-      encoded.fillRange(0, 32, 0);
-      expect(h.count('/v1/vault/uploads'), 0);
-      expect(
-        h.secrets.inputs.every((bytes) => bytes.every((b) => b == 0)),
-        isTrue,
-      );
-      expect(
-        h.secrets.outputs.every((bytes) => bytes.every((b) => b == 0)),
-        isTrue,
-      );
-      h.close();
-    });
-  });
-
   test(
-    'cancel disposes draft; later initialization uses independent random key',
+    'empty vault automatically protects a new key once without publishing',
     () {
       fakeAsync((clock) {
         final h = auth.Harness(clock);
         h.login();
-        SyncRecoveryChallenge? draft;
-        h.owner.vault.beginInitialization().then<void>((value) {
-          draft = value;
-        });
-        clock.flushMicrotasks();
-        final first = draft!, code = first.code;
-        h.owner.vault.cancelInitialization(first);
-        expect(first.disposed, isTrue);
-        expect(() => first.code, throwsA(isA<OperationFailure>()));
-        expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
-        h.owner.vault.beginInitialization().then<void>((value) {
-          draft = value;
-        });
-        clock.flushMicrotasks();
-        expect(draft!.code, isNot(code));
-        h.owner.vault.cancelInitialization(draft!);
+        complete(clock, h.owner.vault.inspect());
+        expect(h.owner.vault.view.phase, SyncVaultPhase.ready);
+        expect(h.domain.state.syncSecrets.protectedVaultRootKey, [4]);
+        expect(h.secrets.entries[4]!.$2, hasLength(32));
+        complete(clock, h.owner.vault.inspect());
+        expect(h.domain.state.syncSecrets.protectedVaultRootKey, [4]);
+        expect(h.count('/v1/vault/uploads'), 0);
+        expect(
+          h.secrets.inputs.every((bytes) => bytes.every((b) => b == 0)),
+          isTrue,
+        );
+        expect(
+          h.secrets.outputs.every((bytes) => bytes.every((b) => b == 0)),
+          isTrue,
+        );
         h.close();
       });
     },
@@ -550,41 +491,27 @@ void main() {
       expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
       final root = encryptedRoot(h.repository.capture().identity);
       serveRoot(h, root);
-      Object? error;
-      h.owner.vault.beginInitialization().then<void>(
-        (_) => fail('unexpected'),
-        onError: (Object e) {
-          error = e;
-        },
-      );
-      clock.flushMicrotasks();
-      expect(error, isA<OperationFailure>());
+      complete(clock, h.owner.vault.inspect());
+      expect(h.owner.vault.view.phase, SyncVaultPhase.locked);
       expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
       h.close();
     });
   });
 
-  test('remote changed after code display prevents initialization instead of overwriting', () {
+  test('first publication during protection retires the losing key', () {
     fakeAsync((clock) {
       final h = auth.Harness(clock);
       h.login();
-      SyncRecoveryChallenge? challenge;
-      h.owner.vault.beginInitialization().then<void>((value) {
-        challenge = value;
-      });
+      final gate = Completer<void>();
+      h.secrets.protecting = gate;
+      final work = h.owner.vault.inspect();
       clock.flushMicrotasks();
       serveRoot(h, encryptedRoot(h.repository.capture().identity));
-      fails(
-        clock,
-        h.owner.vault.confirmInitialization(
-          challenge!,
-          saved: true,
-          checksum: challenge!.checksum,
-        ),
-      );
+      gate.complete();
+      complete(clock, work);
+      expect(h.owner.vault.view.phase, SyncVaultPhase.locked);
       expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
       expect(h.count('/v1/vault/uploads'), 0);
-      h.owner.vault.cancelInitialization(challenge!);
       h.close();
     });
   });
@@ -596,35 +523,23 @@ void main() {
         fakeAsync((clock) {
           final h = auth.Harness(clock);
           h.login();
-          SyncRecoveryChallenge? challenge;
-          h.owner.vault.beginInitialization().then<void>((value) {
-            challenge = value;
-          });
-          clock.flushMicrotasks();
           final gate = Completer<void>();
           if (protecting)
             h.secrets.protecting = gate;
           else
             h.domain.beforeWrite = () => gate.future;
           var failed = false;
-          h.owner.vault
-              .confirmInitialization(
-                challenge!,
-                saved: true,
-                checksum: challenge!.checksum,
-              )
-              .then<void>(
-                (_) => fail('unexpected'),
-                onError: (Object _) {
-                  failed = true;
-                },
-              );
+          h.owner.vault.inspect().then<void>(
+            (_) => fail('unexpected'),
+            onError: (Object _) {
+              failed = true;
+            },
+          );
           clock.flushMicrotasks();
           h.owner.pause();
           gate.complete();
           clock.flushMicrotasks();
           expect(failed, isTrue);
-          expect(challenge!.disposed, isTrue);
           expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
           expect(h.owner.vault.view.phase, SyncVaultPhase.unavailable);
           h.close();

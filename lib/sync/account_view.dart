@@ -17,8 +17,8 @@ import 'sync_qr_camera.dart';
 import 'sync_qr_view.dart';
 
 String _recoveryError(String? code) => switch (code) {
-  'INVALID_ARGUMENT' => 'Код не подходит или данные хранилища повреждены.',
-  'PROTECTION_UNAVAILABLE' => 'Локальная защита недоступна. Используйте код восстановления или повторите попытку.',
+  'INVALID_ARGUMENT' => 'Ключ не подходит или данные хранилища повреждены.',
+  'PROTECTION_UNAVAILABLE' => 'Локальная защита недоступна. Повторите попытку.',
   'AUTH_REQUIRED' => 'Сначала войдите в аккаунт.',
   'CONFLICT' => 'Хранилище изменилось. Проверьте его заново.',
   'CLEANUP_REQUIRED' => 'Ожидающие локальные данные используют другой ключ. Сначала выберите их сохранение или импорт в управлении аккаунтом.',
@@ -48,15 +48,7 @@ class SyncRecoveryView extends StatefulWidget {
 class _SyncRecoveryViewState extends State<SyncRecoveryView>
     with WidgetsBindingObserver {
   StreamSubscription<SyncVaultView>? _subscription;
-  final _routes =
-      <
-        (
-          SyncVaultOwner,
-          DialogRoute<void>,
-          NavigatorState,
-          SyncRecoveryChallenge?,
-        )
-      >{};
+  final _routes = <(SyncVaultOwner, DialogRoute<void>, NavigatorState)>{};
   bool _busy = false;
   bool _qrError = false;
   int _qrIntent = 0;
@@ -65,8 +57,7 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (widget.platform == 'windows' && state != AppLifecycleState.resumed)
-      _qrIntent++;
+    if (state != AppLifecycleState.resumed) _qrIntent++;
   }
 
   @override
@@ -90,15 +81,12 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
   void _closeRoutes() {
     final routes = List.of(_routes);
     _routes.clear();
-    for (final (owner, _, _, challenge) in routes) {
-      if (challenge != null)
-        owner.cancelInitialization(challenge);
-      else if (owner.view.phase == SyncVaultPhase.unlocking)
-        owner.lock();
+    for (final (owner, _, _) in routes) {
+      if (owner.view.phase == SyncVaultPhase.unlocking) owner.lock();
     }
     if (routes.isEmpty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      for (final (_, route, navigator, _) in routes) {
+      for (final (_, route, navigator) in routes) {
         if (route.isActive && navigator.mounted) navigator.removeRoute(route);
       }
     });
@@ -109,7 +97,6 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
         {
           SyncVaultPhase.checking,
           SyncVaultPhase.unlocking,
-          SyncVaultPhase.awaitingConfirmation,
         }.contains(owner.view.phase))
       owner.lock();
   }
@@ -150,40 +137,9 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
     }
   }
 
-  Future<void> _dialog({required bool initialize}) async {
+  Future<void> _qr({required bool scan, bool paste = false}) async {
     if (_busy) return;
-    final owner = widget.owner, navigator = Navigator.of(context);
-    setState(() => _busy = true);
-    SyncRecoveryChallenge? challenge;
-    try {
-      if (initialize) challenge = await owner.beginInitialization();
-      if (!mounted || owner != widget.owner || challenge?.disposed == true)
-        return;
-      final code = challenge?.code;
-      final draft = challenge;
-      final route = DialogRoute<void>(
-        context: context,
-        builder: (_) =>
-            _RecoveryDialog(owner: owner, challenge: draft, code: code),
-      );
-      final entry = (owner, route, navigator, challenge);
-      _routes.add(entry);
-      try {
-        await navigator.push(route);
-      } finally {
-        _routes.remove(entry);
-      }
-    } catch (_) {
-      /* No raw error or recovery code in ordinary projections. */
-    } finally {
-      if (challenge != null) owner.cancelInitialization(challenge);
-      if (mounted && owner == widget.owner) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _qr({required bool scan}) async {
-    if (_busy) return;
-    if (!scan && !_foreground) return;
+    if (!_foreground) return;
     final intent = ++_qrIntent;
     final owner = widget.owner, navigator = Navigator.of(context);
     final generation = owner.actionGeneration;
@@ -192,14 +148,14 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
       _qrError = false;
     });
     SyncKeyTransfer? transfer;
-    var manual = false;
+
     try {
-      final capture = scan ? owner.captureQrImport() : null;
-      if (!scan) transfer = await owner.exportQr();
+      final capture = scan || paste ? owner.captureQrImport() : null;
+      if (!scan && !paste) transfer = await owner.exportQr();
       if (!mounted ||
           owner != widget.owner ||
           owner.actionGeneration != generation ||
-          !scan && (intent != _qrIntent || !_foreground))
+          (intent != _qrIntent || !_foreground))
         return;
       final secret = transfer;
       final route = DialogRoute<void>(
@@ -208,7 +164,7 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
           owner: owner,
           transfer: secret,
           capture: capture,
-          canDisplay: scan
+          canDisplay: scan || paste
               ? null
               : () =>
                     mounted &&
@@ -216,10 +172,10 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
                     intent == _qrIntent &&
                     _foreground,
           createCameraDriver: widget.createCameraDriver,
-          onManual: () => manual = true,
+          manual: paste,
         ),
       );
-      final entry = (owner, route, navigator, null);
+      final entry = (owner, route, navigator);
       _routes.add(entry);
       try {
         await navigator.push(route);
@@ -232,8 +188,6 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
       transfer?.dispose();
       if (mounted && owner == widget.owner) setState(() => _busy = false);
     }
-    if (manual && mounted && owner == widget.owner)
-      await _dialog(initialize: false);
   }
 
   @override
@@ -242,17 +196,13 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
     final message = switch (view.phase) {
       SyncVaultPhase.unavailable => 'Хранилище ещё не проверено.',
       SyncVaultPhase.checking => 'Проверяем защищённое хранилище…',
-      SyncVaultPhase.needsInitialization =>
-        'В облаке пока нет данных. Создайте и сохраните код восстановления.',
-      SyncVaultPhase.awaitingConfirmation =>
-        'Сохраните код в отдельном окне и подтвердите контрольные символы.',
-      SyncVaultPhase.locked => 'Для разблокировки нужен код восстановления.',
+      SyncVaultPhase.locked => 'На подключённом устройстве откройте «Передать ключ». Войдите в тот же аккаунт на обоих устройствах.',
       SyncVaultPhase.unlocking => 'Разблокировка хранилища…',
       SyncVaultPhase.ready => 'Хранилище разблокировано.',
       SyncVaultPhase.error => _recoveryError(view.errorCode),
     };
     return DeckFormSection(
-      title: 'Шифрование и восстановление',
+      title: 'Ключ хранилища',
       children: [
         DeckStatus(
           label: message,
@@ -262,23 +212,20 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
               ? DeckTone.success
               : DeckTone.neutral,
         ),
-        Text(
-          widget.platform == 'android'
-              ? 'Код остаётся на устройстве. Синхронизацию нужно подтвердить отдельно.'
-              : 'Разблокировка не заменяет согласие на синхронизацию. Код восстановления не передаётся сервису.',
+        const Text(
+          'Ключ хранится на ваших устройствах. Если потерять все копии, вход через VK ID не восстановит данные. Синхронизацию нужно подтвердить отдельно.',
         ),
         if (_qrError)
           const DeckNotice(
-            message: 'Не удалось подготовить QR. Сначала синхронизируйте и проверьте хранилище.',
+            message: 'Не удалось подготовить передачу ключа. Завершите первую синхронизацию и проверьте хранилище.',
             tone: DeckTone.error,
           ),
         DeckActions(
           children: [
-            if (widget.platform == 'windows' &&
-                view.phase == SyncVaultPhase.ready)
+            if (view.phase == SyncVaultPhase.ready)
               DeckButton(
                 onPressed: _busy ? null : () => _qr(scan: false),
-                child: const Text('Показать QR-код'),
+                child: const Text('Передать ключ'),
               ),
             if (widget.platform == 'android' &&
                 (view.phase == SyncVaultPhase.locked ||
@@ -288,28 +235,23 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
                 onPressed: _busy ? null : () => _qr(scan: true),
                 child: const Text('Сканировать QR'),
               ),
-            if ({
-              SyncVaultPhase.unavailable,
-              SyncVaultPhase.error,
-            }.contains(view.phase))
+            if (view.phase == SyncVaultPhase.ready && view.revision == 0 ||
+                {
+                  SyncVaultPhase.unavailable,
+                  SyncVaultPhase.error,
+                }.contains(view.phase))
               DeckButton(
                 onPressed: _busy ? null : _inspect,
                 child: const Text('Проверить хранилище'),
               ),
-            if (view.phase == SyncVaultPhase.needsInitialization)
-              DeckButton(
-                onPressed: _busy ? null : () => _dialog(initialize: true),
-                child: const Text('Создать код восстановления'),
-              ),
             if (view.phase == SyncVaultPhase.locked ||
                 view.phase == SyncVaultPhase.error && (view.revision ?? 0) > 0)
               DeckButton(
-                onPressed: _busy ? null : () => _dialog(initialize: false),
-                child: const Text('Ввести код восстановления'),
+                onPressed: _busy ? null : () => _qr(scan: false, paste: true),
+                child: const Text('Ввести ключ'),
               ),
             if ({
               SyncVaultPhase.checking,
-              SyncVaultPhase.awaitingConfirmation,
               SyncVaultPhase.unlocking,
             }.contains(view.phase))
               DeckButton(
@@ -317,133 +259,6 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
                 child: const Text('Отменить'),
               ),
           ],
-        ),
-      ],
-    );
-  }
-}
-
-class _RecoveryDialog extends StatefulWidget {
-  const _RecoveryDialog({required this.owner, this.challenge, this.code});
-  final SyncVaultOwner owner;
-  final SyncRecoveryChallenge? challenge;
-  final String? code;
-  @override
-  State<_RecoveryDialog> createState() => _RecoveryDialogState();
-}
-
-class _RecoveryDialogState extends State<_RecoveryDialog> {
-  final _input = TextEditingController();
-  bool _saved = false, _busy = false;
-  String? _error;
-  void _cancelOperation() {
-    final challenge = widget.challenge;
-    if (challenge != null)
-      widget.owner.cancelInitialization(challenge);
-    else if (widget.owner.view.phase == SyncVaultPhase.unlocking)
-      widget.owner.lock();
-  }
-
-  @override
-  void dispose() {
-    _cancelOperation();
-    _input.clear();
-    _input.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    if (_busy) return;
-    final owner = widget.owner;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final challenge = widget.challenge;
-      if (challenge != null)
-        await owner.confirmInitialization(
-          challenge,
-          saved: _saved,
-          checksum: _input.text,
-        );
-      else
-        await owner.unlock(_input.text);
-      if (mounted) {
-        _input.clear();
-        Navigator.of(context).pop();
-      }
-    } catch (_) {
-      if (mounted)
-        setState(
-          () => _error =
-              widget.challenge != null &&
-                  owner.view.phase == SyncVaultPhase.awaitingConfirmation
-              ? 'Контрольные символы не совпали.'
-              : _recoveryError(owner.view.errorCode),
-        );
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final initialize = widget.challenge != null;
-    final canSubmit =
-        !_busy &&
-        (initialize
-            ? _saved && RegExp(r'^[0-9a-f]{8}$').hasMatch(_input.text.trim())
-            : _input.text.trim().isNotEmpty);
-    return DeckDialogLayout(
-      title: initialize
-          ? 'Сохраните код восстановления'
-          : 'Разблокировать хранилище',
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (initialize) ...[
-            const Text(
-              'Храните код в надёжном месте отдельно от устройства. Вход через VK не восстанавливает этот ключ.',
-            ),
-            SelectableText(widget.code!),
-            CheckboxListTile(
-              value: _saved,
-              onChanged: _busy
-                  ? null
-                  : (value) => setState(() => _saved = value ?? false),
-              title: const Text('Я сохранил код восстановления'),
-            ),
-          ],
-          DeckTextField(
-            key: const ValueKey('recovery-code-input'),
-            label: initialize
-                ? 'Последние 8 символов кода'
-                : 'Код восстановления',
-            controller: _input,
-            secret: !initialize,
-            enabled: !_busy,
-            onChanged: (_) => setState(() {
-              _error = null;
-            }),
-          ),
-          if (_error != null)
-            DeckNotice(message: _error!, tone: DeckTone.error),
-        ],
-      ),
-      actions: [
-        DeckButton(
-          onPressed: () {
-            _cancelOperation();
-            Navigator.of(context).pop();
-          },
-          child: const Text('Отмена'),
-        ),
-        DeckButton(
-          kind: DeckButtonKind.primary,
-          onPressed: canSubmit ? _submit : null,
-          child: Text(initialize ? 'Подтвердить сохранение' : 'Разблокировать'),
         ),
       ],
     );
@@ -731,8 +546,8 @@ class _SyncAccountViewState extends State<SyncAccountView> {
           DeckKeyValue(label: 'Сервис для входа', value: origin.value),
           Text(
             widget.platform == 'android'
-                ? 'Профили SSH, пароли, приватные ключи и карточки ПО шифруются. Код восстановления, парольная фраза и доверие к ключам остаются на устройстве.'
-                : 'Будут синхронизироваться SSH-профили, пароли, приватные ключи и карточки ПО в зашифрованном виде. Код восстановления, passphrase и доверие к SSH-ключам не передаются.',
+                ? 'Профили SSH, пароли, приватные ключи и карточки ПО шифруются. Ключ хранилища, парольная фраза и доверие к ключам остаются на устройстве.'
+                : 'Будут синхронизироваться SSH-профили, пароли, приватные ключи и карточки ПО в зашифрованном виде. Ключ хранилища, passphrase и доверие к SSH-ключам не передаются.',
           ),
           if (widget.platform == 'android')
             PrivacyPolicyLink(

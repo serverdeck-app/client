@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:serverdeck/sync/account_view.dart';
@@ -59,6 +60,82 @@ String qr(auth.Harness h) {
 }
 
 void main() {
+  for (final platform in ['android', 'windows']) {
+    testWidgets(
+      '$platform displays matching QR and text and only copies on request',
+      (tester) async {
+        final h = await prepare(tester, platform: platform, unlocked: true);
+        String? copied;
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData')
+            copied = (call.arguments as Map)['text'] as String;
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        await tester.tap(find.text('Передать ключ'));
+        await tester.pumpAndSettle();
+        expect(find.byType(QrImageView), findsOneWidget);
+        final key = SyncRecoveryCodec.encode(recovery.recoveryKey());
+        expect(find.text(key), findsOneWidget);
+        expect(copied, isNull);
+        final button = find.text('Копировать ключ');
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(copied, key);
+        await tester.pump(const Duration(seconds: 60));
+        await tester.pumpAndSettle();
+        expect(find.text(key), findsNothing);
+        await actions.finish(tester, h);
+      },
+    );
+  }
+
+  for (final scan in [false, true]) {
+    testWidgets('Back retires pending protection before disposal, scan=$scan', (
+      tester,
+    ) async {
+      final camera = FakeQrCamera();
+      final h = await prepare(
+        tester,
+        platform: scan ? 'android' : 'windows',
+        camera: camera,
+      );
+      await tester.tap(find.text(scan ? 'Сканировать QR' : 'Ввести ключ'));
+      await tester.pumpAndSettle();
+      if (scan) {
+        camera.send(qr(h));
+      } else {
+        await tester.enterText(
+          find.byKey(const ValueKey('vault-key-input')),
+          SyncRecoveryCodec.encode(recovery.recoveryKey()),
+        );
+      }
+      await tester.pumpAndSettle();
+      final gate = Completer<void>();
+      h.secrets.protecting = gate;
+      final inputs = h.secrets.inputs.length;
+      await tester.tap(find.text('Разблокировать'));
+      await tester.pump();
+      expect(h.secrets.inputs.length, greaterThan(inputs));
+      expect(h.owner.vault.view.phase, SyncVaultPhase.unlocking);
+      await tester.binding.handlePopRoute();
+      expect(h.owner.vault.view.phase, SyncVaultPhase.unavailable);
+      gate.complete();
+      await tester.pump();
+      expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
+      await tester.pumpAndSettle();
+      expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
+      await actions.finish(tester, h);
+    });
+  }
+
   for (final resumeBeforeReply in [false, true]) {
     testWidgets(
       'Windows late QR preparation is retired after focus loss; resume=$resumeBeforeReply',
@@ -69,7 +146,7 @@ void main() {
           await reply.future;
           return original(request);
         };
-        await tester.tap(find.text('Показать QR-код'));
+        await tester.tap(find.text('Передать ключ'));
         await tester.pump();
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.inactive,
@@ -85,10 +162,11 @@ void main() {
           AppLifecycleState.resumed,
         );
         h.handler = original;
-        await tester.tap(find.text('Показать QR-код'));
+        await tester.tap(find.text('Передать ключ'));
         await tester.pumpAndSettle();
         expect(find.byType(QrImageView), findsOneWidget);
-        await tester.tap(find.text('Скрыть QR'));
+        await tester.ensureVisible(find.text('Скрыть ключ'));
+        await tester.tap(find.text('Скрыть ключ'));
         await tester.pumpAndSettle();
         await actions.finish(tester, h);
       },
@@ -103,7 +181,7 @@ void main() {
   ) async {
     final h = await prepare(tester, unlocked: true);
     expect(find.byType(QrImageView), findsNothing);
-    await tester.tap(find.text('Показать QR-код'));
+    await tester.tap(find.text('Передать ключ'));
     await tester.pumpAndSettle();
     expect(find.byType(QrImageView), findsOneWidget);
     expect(find.textContaining('SDQR1:'), findsNothing);
@@ -118,7 +196,7 @@ void main() {
     tester,
   ) async {
     final h = await prepare(tester, unlocked: true);
-    await tester.tap(find.text('Показать QR-код'));
+    await tester.tap(find.text('Передать ключ'));
     await tester.pumpAndSettle();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pumpAndSettle();
@@ -130,7 +208,7 @@ void main() {
     (tester) async {
       final camera = FakeQrCamera();
       final h = await prepare(tester, platform: 'android', camera: camera);
-      expect(find.text('Показать QR-код'), findsNothing);
+      expect(find.text('Передать ключ'), findsNothing);
       await tester.tap(find.text('Сканировать QR'));
       await tester.pumpAndSettle();
       final payload = qr(h);
@@ -174,7 +252,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Ввести вручную'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('recovery-code-input')), findsOneWidget);
+      expect(find.byKey(const ValueKey('vault-key-input')), findsOneWidget);
       expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
       await actions.finish(tester, h);
     },

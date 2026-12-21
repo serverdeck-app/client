@@ -23,38 +23,7 @@ final class SyncQrImportCapture {
   SyncIdentity get identity => context.fence.identity;
 }
 
-/// Secret-only dialog payload; never part of ordinary state or public projection.
-final class SyncRecoveryChallenge {
-  SyncRecoveryChallenge._(this._key);
-  final Uint8List _key;
-  bool _disposed = false;
-  bool get disposed => _disposed;
-  String get code {
-    if (_disposed) throw _invalidRecovery;
-    return SyncRecoveryCodec.encode(_key);
-  }
-
-  String get checksum {
-    if (_disposed) throw _invalidRecovery;
-    return syncSha256(_key).substring(0, 8);
-  }
-
-  void dispose() {
-    _key.fillRange(0, _key.length, 0);
-    _disposed = true;
-  }
-}
-
-enum SyncVaultPhase {
-  unavailable,
-  checking,
-  needsInitialization,
-  awaitingConfirmation,
-  locked,
-  unlocking,
-  ready,
-  error,
-}
+enum SyncVaultPhase { unavailable, checking, locked, unlocking, ready, error }
 
 final class SyncVaultView {
   const SyncVaultView(this.phase, {this.revision, this.errorCode});
@@ -102,7 +71,6 @@ final class SyncVaultOwner {
   SyncVaultView get view => _view;
   Stream<SyncVaultView> get changes => _changes.stream;
   SyncCrypto? _crypto;
-  SyncRecoveryChallenge? _challenge;
   SyncVaultContext? _context;
   SyncHead? _head;
   SyncCancellation _cancel = SyncCancellation();
@@ -110,7 +78,7 @@ final class SyncVaultOwner {
 
   /// Root scheduling metadata only; never a key, grant or public wire projection.
   int get actionGeneration => _generation;
-  bool _disposed = false, _confirming = false;
+  bool _disposed = false;
 
   static Uint8List _secure(int length) {
     final random = Random.secure();
@@ -131,11 +99,8 @@ final class SyncVaultOwner {
     _cancel = SyncCancellation();
     _crypto?.dispose();
     _crypto = null;
-    _challenge?.dispose();
-    _challenge = null;
     _context = null;
     _head = null;
-    _confirming = false;
   }
 
   void lock() {
@@ -258,23 +223,52 @@ final class SyncVaultOwner {
       _guard(generation, context);
       _context = context;
       final head = await _readHead(generation, context);
+      _guard(generation, context);
       final wrapped = repository.domain.read(
         (r) => r.syncSecrets.protectedVaultRootKey,
       );
       if (wrapped == null) {
-        _emit(
-          head.revision == 0
-              ? SyncVaultPhase.needsInitialization
-              : SyncVaultPhase.locked,
-        );
-        return;
+        if (head.revision > 0) {
+          _emit(SyncVaultPhase.locked);
+          return;
+        }
+        final roots = _localRoots();
+        if (roots.isNotEmpty)
+          throw const OperationFailure(FailureCode.conflict);
+        key = _random(32);
+        if (key.length != 32)
+          throw const OperationFailure(FailureCode.protectionUnavailable);
+        candidate = SyncCrypto(identity: context.fence.identity, rootKey: key);
+        final sealed = await box.protectVaultKey(context.fence.identity, key);
+        try {
+          _guard(generation, context);
+          // Another device may have published while local protection was pending.
+          if ((await _readHead(generation, context)).revision != 0) {
+            _guard(generation, context);
+            _emit(SyncVaultPhase.locked);
+            return;
+          }
+          _guard(generation, context);
+          await repository.saveVaultKey(
+            context.fence,
+            sealed,
+            expectedKey: null,
+            expectedRoots: roots,
+            isCurrent: () =>
+                _current(generation) && access.isVaultContextCurrent(context),
+          );
+        } finally {
+          sealed.fillRange(0, sealed.length, 0);
+        }
+      } else {
+        key = await box.unprotectVaultKey(context.fence.identity, wrapped);
+        _guard(generation, context);
+        candidate = SyncCrypto(identity: context.fence.identity, rootKey: key);
+        await _verifyRemote(generation, context, head, candidate);
+        _guard(generation, context);
+        _verifyLocalRoots(candidate, context, _localRoots());
       }
-      key = await box.unprotectVaultKey(context.fence.identity, wrapped);
       _guard(generation, context);
-      candidate = SyncCrypto(identity: context.fence.identity, rootKey: key);
-      await _verifyRemote(generation, context, head, candidate);
-      _guard(generation, context);
-      _verifyLocalRoots(candidate, context, _localRoots());
       _crypto = candidate;
       candidate = null;
       _emit(SyncVaultPhase.ready);
@@ -285,96 +279,6 @@ final class SyncVaultOwner {
       key?.fillRange(0, key.length, 0);
       candidate?.dispose();
     }
-  }
-
-  Future<SyncRecoveryChallenge> beginInitialization() async {
-    final generation = _begin(SyncVaultPhase.checking);
-    Uint8List? key;
-    try {
-      final context = await access.vaultContext();
-      _guard(generation, context);
-      _context = context;
-      final head = await _readHead(generation, context);
-      if (head.revision != 0 ||
-          repository.domain.read((r) => r.syncSecrets.protectedVaultRootKey) !=
-              null ||
-          _localRoots().isNotEmpty) {
-        throw const OperationFailure(FailureCode.conflict);
-      }
-      key = _random(32);
-      if (key.length != 32)
-        throw const OperationFailure(FailureCode.protectionUnavailable);
-      final challenge = SyncRecoveryChallenge._(Uint8List.fromList(key));
-      _challenge = challenge;
-      _emit(SyncVaultPhase.awaitingConfirmation);
-      return challenge;
-    } catch (error) {
-      _failed(generation, error);
-      rethrow;
-    } finally {
-      key?.fillRange(0, key.length, 0);
-    }
-  }
-
-  Future<void> confirmInitialization(
-    SyncRecoveryChallenge challenge, {
-    required bool saved,
-    required String checksum,
-  }) async {
-    if (_disposed ||
-        _confirming ||
-        !identical(_challenge, challenge) ||
-        challenge.disposed ||
-        _context == null)
-      throw _invalidRecovery;
-    if (!saved || checksum.trim() != challenge.checksum) throw _invalidRecovery;
-    final generation = _generation, context = _context!;
-    _guard(generation, context);
-    _confirming = true;
-    _emit(SyncVaultPhase.unlocking);
-    SyncCrypto? candidate;
-    Uint8List? wrapped;
-    try {
-      final head = await _readHead(generation, context);
-      if (head.revision != 0)
-        throw const OperationFailure(FailureCode.conflict);
-      final roots = _localRoots();
-      if (roots.isNotEmpty) throw const OperationFailure(FailureCode.conflict);
-      candidate = SyncCrypto(
-        identity: context.fence.identity,
-        rootKey: challenge._key,
-      );
-      wrapped = await box.protectVaultKey(
-        context.fence.identity,
-        challenge._key,
-      );
-      _guard(generation, context);
-      await repository.saveVaultKey(
-        context.fence,
-        wrapped,
-        expectedKey: null,
-        expectedRoots: roots,
-        isCurrent: () =>
-            _current(generation) && access.isVaultContextCurrent(context),
-      );
-      _guard(generation, context);
-      _crypto = candidate;
-      candidate = null;
-      _challenge = null;
-      challenge.dispose();
-      _emit(SyncVaultPhase.ready);
-    } catch (error) {
-      _failed(generation, error);
-      rethrow;
-    } finally {
-      wrapped?.fillRange(0, wrapped.length, 0);
-      candidate?.dispose();
-      if (_current(generation)) _confirming = false;
-    }
-  }
-
-  void cancelInitialization(SyncRecoveryChallenge challenge) {
-    if (identical(_challenge, challenge)) lock();
   }
 
   SyncQrImportCapture captureQrImport() {

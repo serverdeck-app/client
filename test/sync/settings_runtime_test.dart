@@ -157,7 +157,7 @@ void main() {
       });
       await t.pumpAndSettle();
       expect(h.runtime.owner.view.phase, SyncAuthPhase.signedIn);
-      expect(find.text('Шифрование и восстановление'), findsOneWidget);
+      expect(find.text('Ключ хранилища'), findsOneWidget);
       expect(find.text('Устройства и управление аккаунтом'), findsNothing);
       expect(find.text('Устройства'), findsOneWidget);
       final ids = find.text('Идентификаторы');

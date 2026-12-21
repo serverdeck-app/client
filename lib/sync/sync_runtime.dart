@@ -259,11 +259,6 @@ final class SyncRuntime extends ChangeNotifier implements RuntimeCapability {
         !_ownsKeyPreparation)
       return;
     final state = repository.domain.read((r) => r.syncState);
-    final hasKey = repository.domain.read(
-      (r) => r.syncSecrets.protectedVaultRootKey != null,
-    );
-    if (!hasKey)
-      return; // Initialization/recovery remains an explicit user action.
     if (_vaultSource != state.identityGeneration) {
       _vaultSource = state.identityGeneration;
       _vaultBackoff = 5;

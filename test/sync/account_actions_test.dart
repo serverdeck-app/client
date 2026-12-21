@@ -121,7 +121,7 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     expect(h.owner.view.phase, SyncAuthPhase.signedIn);
-    expect(find.text('Шифрование и восстановление'), findsOneWidget);
+    expect(find.text('Ключ хранилища'), findsOneWidget);
     expect(
       find.text(wire.authorization()['user_code']! as String),
       findsNothing,

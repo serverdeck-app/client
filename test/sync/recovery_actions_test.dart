@@ -44,60 +44,23 @@ Future<void> finish(WidgetTester tester, auth.Harness h) async {
   await tester.pumpAndSettle();
 }
 
-Finder get input => find.byKey(const ValueKey('recovery-code-input'));
-
+Finder get input => find.byKey(const ValueKey('vault-key-input'));
 void main() {
-  testWidgets(
-    'code is confined to explicit dialog; saved checkbox and checksum gate confirmation',
-    (tester) async {
-      final h = await signedIn(tester);
-      await show(tester, h);
-      expect(find.textContaining('SD1-'), findsNothing);
-      await tester.tap(find.text('Проверить хранилище'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Создать код восстановления'));
-      await tester.pumpAndSettle();
-      final code = tester
-          .widget<SelectableText>(find.byType(SelectableText))
-          .data!;
-      expect(code, startsWith('SD1-'));
-      expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
-      final confirm = find.widgetWithText(DeckButton, 'Подтвердить сохранение');
-      expect(tester.widget<DeckButton>(confirm).onPressed, isNull);
-      await tester.enterText(input, code.substring(48));
-      await tester.pump();
-      expect(tester.widget<DeckButton>(confirm).onPressed, isNull);
-      await tester.tap(find.text('Я сохранил код восстановления'));
-      await tester.pump();
-      expect(tester.widget<DeckButton>(confirm).onPressed, isNotNull);
-      await tester.tap(confirm);
-      await tester.pumpAndSettle();
-      expect(h.owner.vault.view.phase, SyncVaultPhase.ready);
-      expect(find.textContaining('SD1-'), findsNothing);
-      expect(find.byType(SelectableText), findsNothing);
-      expect(find.text('Хранилище разблокировано.'), findsOneWidget);
-      expect(h.count('/v1/vault/uploads'), 0);
-      await finish(tester, h);
-    },
-  );
-
-  testWidgets('cancel code dialog discards draft and never stores a key', (
+  testWidgets('empty vault creates a protected key without any code dialog', (
     tester,
   ) async {
     final h = await signedIn(tester);
     await show(tester, h);
     await tester.tap(find.text('Проверить хранилище'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Создать код восстановления'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Отмена'));
-    await tester.pumpAndSettle();
+    expect(h.owner.vault.view.phase, SyncVaultPhase.ready);
+    expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNotNull);
     expect(find.textContaining('SD1-'), findsNothing);
-    expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
-    expect(h.owner.vault.view.phase, SyncVaultPhase.unavailable);
+    expect(find.text('Передать ключ'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(h.count('/v1/vault/uploads'), 0);
     await finish(tester, h);
   });
-
   testWidgets(
     'unlock field obscures recovery input; invalid code retains saved data',
     (tester) async {
@@ -109,7 +72,7 @@ void main() {
       await show(tester, h);
       await tester.tap(find.text('Проверить хранилище'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Ввести код восстановления'));
+      await tester.tap(find.text('Ввести ключ'));
       await tester.pumpAndSettle();
       expect(tester.widget<DeckTextField>(input).secret, isTrue);
       await tester.enterText(input, 'synthetic invalid recovery sentinel');
@@ -117,7 +80,7 @@ void main() {
       await tester.tap(find.text('Разблокировать'));
       await tester.pumpAndSettle();
       expect(
-        find.text('Код не подходит или данные хранилища повреждены.'),
+        find.text('Ключ не подходит. Скопируйте строку целиком.'),
         findsWidgets,
       );
       expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);
@@ -129,7 +92,7 @@ void main() {
       await tester.tap(find.text('Разблокировать'));
       await tester.pumpAndSettle();
       expect(h.owner.vault.view.phase, SyncVaultPhase.ready);
-      expect(find.byKey(const ValueKey('recovery-code-input')), findsNothing);
+      expect(find.byKey(const ValueKey('vault-key-input')), findsNothing);
       expect(h.count('/v1/vault/uploads'), 0);
       await finish(tester, h);
     },
@@ -164,19 +127,16 @@ void main() {
   );
 
   testWidgets(
-    'owner replacement retires old secret dialog without affecting new owner',
+    'owner replacement leaves the first key protected without affecting new owner',
     (tester) async {
       final first = await signedIn(tester), second = await signedIn(tester);
       await show(tester, first);
       await tester.tap(find.text('Проверить хранилище'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Создать код восстановления'));
-      await tester.pumpAndSettle();
-      expect(find.byType(SelectableText), findsOneWidget);
       await show(tester, second);
       await tester.pumpAndSettle();
       expect(find.byType(SelectableText), findsNothing);
-      expect(first.domain.state.syncSecrets.protectedVaultRootKey, isNull);
+      expect(first.domain.state.syncSecrets.protectedVaultRootKey, isNotNull);
       expect(second.domain.state.syncSecrets.protectedVaultRootKey, isNull);
       first.owner.dispose();
       await finish(tester, second);

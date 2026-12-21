@@ -961,14 +961,6 @@ void main() {
       monotonicMicros: () => h.local.feature.clock.elapsed.inMicroseconds,
     );
     await h.owner.vault.inspect();
-    expect(h.owner.vault.view.phase, SyncVaultPhase.needsInitialization);
-    final challenge = await h.owner.vault.beginInitialization();
-    expect(challenge.code, isNot(SyncRecoveryCodec.encode(Uint8List(32))));
-    await h.owner.vault.confirmInitialization(
-      challenge,
-      saved: true,
-      checksum: challenge.checksum,
-    );
     await featureTurns(100);
     expect(h.owner.vault.view.phase, SyncVaultPhase.ready);
     expect(cycle.view.phase, SyncCyclePhase.consent);

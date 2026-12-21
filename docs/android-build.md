@@ -104,7 +104,7 @@ permissions are INTERNET, CAMERA and ACCESS_NETWORK_STATE; AndroidX's generated 
 permitted. No foreground service, broad storage permission or auth callback/app link.
 QR key transfer adds CAMERA (requested only by explicit scan) and SDK
 ACCESS_NETWORK_STATE alongside INTERNET and AndroidX's app-local signature permission.
-Camera hardware is optional; manual recovery-code entry remains available.
+Camera hardware is optional; the transfer key can also be pasted on either platform.
 The bundled MLKit model decodes images/outputs on device without a mandatory model
 download; SDK usage/performance telemetry may use network. Key/frames/decoded QR
 are never sent by the feature. No gallery/file/image export or QR deep link.

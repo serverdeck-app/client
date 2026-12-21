@@ -385,18 +385,41 @@ void main() {
     expect(h.runtime.owner.vault.view.phase, SyncVaultPhase.ready);
   });
   test(
-    'missing saved key leaves initialization and recovery explicit',
+    'foreground prepares the first protected key automatically before consent',
     () async {
-      await h.h.local.feature.repository.write(
-        (r) => r.putSyncSecrets(r.syncSecrets..protectedVaultRootKey = null),
-      );
+      await h.h.local.feature.repository.write((r) {
+        final state = r.syncState;
+        r.deleteSyncRoot(state.baseRootId!);
+        r.putSyncState(
+          state
+            ..baseRootId = null
+            ..baseRevision = 0,
+        );
+        r.putSyncSecrets(r.syncSecrets..protectedVaultRootKey = null);
+      });
+      h.head['revision'] = 0;
+      h.head['manifest'] = null;
       await h.start();
-      await h.tick(60);
-      expect(h.heads, 0);
-      expect(h.runtime.owner.vault.view.phase, SyncVaultPhase.unavailable);
-      expect(h.runtime.cycle.view.phase, isNot(SyncCyclePhase.synced));
+      await h.tick();
+      await h.tick();
+      expect(h.runtime.owner.vault.view.phase, SyncVaultPhase.ready);
+      expect(
+        h.h.local.feature.repository.state.syncSecrets.protectedVaultRootKey,
+        isNotNull,
+      );
+      expect(h.h.count('/v1/vault/uploads'), 0);
     },
   );
+  test('published vault without a saved key waits for a transfer', () async {
+    await h.h.local.feature.repository.write(
+      (r) => r.putSyncSecrets(r.syncSecrets..protectedVaultRootKey = null),
+    );
+    await h.start();
+    await h.tick(60);
+    expect(h.heads, 1);
+    expect(h.runtime.owner.vault.view.phase, SyncVaultPhase.locked);
+    expect(h.runtime.cycle.view.phase, isNot(SyncCyclePhase.synced));
+  });
   test('tampered remote key proof preserves saved key/data and has no automatic retry', () async {
     h.rootBytes = [...h.rootBytes]..[30] ^= 1;
     final before = h
