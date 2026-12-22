@@ -5,4 +5,4 @@
 
 Полный исходный снимок, включая незакоммиченные и локальные файлы: `H:\projects\unng\serverdeck-archive-2026-11-02\workspace`.
 История Git: `H:\projects\unng\serverdeck-archive-2026-11-02\history.bundle`. Текущий `.git` сохранён.
-Соседний репозиторий serverdeck-backend не изменялся. Архив локальный и не публикуется.
+Архив локальный и не публикуется.
