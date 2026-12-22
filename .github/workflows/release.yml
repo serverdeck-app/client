@@ -10,9 +10,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    # The one-time 0.3.6 bridge is signed/published by the existing private
-    # publisher repository, which retains the original update signing key.
-    if: github.ref_name != 'v0.3.6'
     runs-on: windows-2022
     timeout-minutes: 30
     steps:

@@ -45,9 +45,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, int) {
   const bool silent = pendingMode == sd::install::PendingHandoffMode::automaticSilent;
   const bool tray = pendingMode == sd::install::PendingHandoffMode::automaticTray;
   const bool automatic = pendingMode && *pendingMode != sd::install::PendingHandoffMode::manual;
-#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
-  if (automatic) { LocalFree(args); return 2; }
-#endif
   const bool visible = automatic && !silent && !tray;
   const bool uninstall = count == 2 && std::wstring(args[1]) == L"--uninstall";
   const bool removalRetry = count == 2 && std::wstring(args[1]) == L"--uninstall-retry";

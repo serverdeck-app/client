@@ -11,8 +11,7 @@ param(
     [string]$PrivateKey = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ServerDeckPublisher/keys/serverdeck-updates-v1.pem'),
     [string]$KeyId = 'serverdeck-updates-v1',
     [string]$PreviousCatalog,
-    [switch]$FirstRelease,
-    [switch]$LegacyChannel
+    [switch]$FirstRelease
 )
 
 # Prepare public release assets locally. No upload or private-key output.
@@ -40,7 +39,6 @@ try {
     if (!$completePair -and ((Test-Path -LiteralPath (Join-Path $directory 'serverdeck-update-catalog.txt')) -or (Test-Path -LiteralPath (Join-Path $directory 'serverdeck-update-catalog-pq.txt')))) { throw 'Incomplete pair exists; refusing overwrite' }
     $arguments = @('tools/prepare-release-payload.py', '--installer', $Installer, '--audit', $Audit,
         '--policy', $Policy, '--notes', $Notes, '--output', $payload)
-    if ($LegacyChannel) { $arguments += '--legacy-channel' }
     if ($completePair) {
         & python tools/pq-catalog.py check-pair --directory $directory
         if ($LASTEXITCODE) { throw 'Existing pair differs from marker' }

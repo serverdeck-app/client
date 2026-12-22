@@ -27,11 +27,7 @@ SetupManifest ValidateResources(HMODULE module, bool ownImage) {
     if (!policy.data) Invalid();
     updates::ParsePolicy(std::string(reinterpret_cast<const char*>(pq.data), pq.size));
   }
-#ifndef SERVERDECK_LEGACY_MIGRATION_HELPER
   if (ownImage && policy.data && !pq.data) Invalid();
-#else
-  (void)ownImage;
-#endif
   return result;
 }
 BOOL CALLBACK CheckAutomaticResource(HMODULE module, LPCWSTR type, LPCWSTR name, WORD language, LONG_PTR parameter) {

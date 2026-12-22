@@ -101,13 +101,9 @@ int main() {
       Run run(policy, Responses(api, catalog)); Require(run.source.Fetch(run.cancel) == catalog, "latest catalog");
       const auto& requests = run.http->requests;
       Require(requests.size() == 2 && requests[0].url == kMetadataLatest && requests[0].limit == 512 * 1024 &&
-#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
-        requests[0].headers == "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2026-03-10\r\n" &&
-#else
         requests[0].url == "https://serverdeck.ru/v1/updates/latest" &&
         std::string(kMetadataTagPrefix) == "https://serverdeck.ru/v1/updates/tags/" &&
         requests[0].headers == "Accept: application/json\r\n" &&
-#endif
         requests[0].deadline == requests[1].deadline && requests[1].limit == kCatalogLimit &&
         requests[1].url == Url(latest.version, "serverdeck-update-catalog-pq.txt"), "API contract");
     }
@@ -137,11 +133,9 @@ int main() {
       bad["assets"] = Json::Array(129, Json::Object{{"name", "unrelated"}});
       Run many(policy, Responses(bad, catalog)); Reject([&] { many.source.Fetch(many.cancel); }, "INVALID_CATALOG");
     }
-    const std::string otherChannel = std::string(kGitHubLatest).find("serverdeck-app") != std::string::npos
-        ? "https://github.com/unng-lab/serverdeck/releases/download/v0.2.0/ServerDeckSetup.exe"
-        : "https://github.com/serverdeck-app/client/releases/download/v0.2.0/ServerDeckSetup.exe";
     for (const auto& badUrl : {std::string("https://github.com/other/serverdeck/releases/download/v0.2.0/ServerDeckSetup.exe"),
-        otherChannel, std::string(kGitHubDownloadPrefix) + "v0.2.0%252B1/ServerDeckSetup.exe",
+        std::string("https://github.com/serverdeck-app/other/releases/download/v0.2.0/ServerDeckSetup.exe"),
+        std::string(kGitHubDownloadPrefix) + "v0.2.0%252B1/ServerDeckSetup.exe",
         std::string(kGitHubDownloadPrefix) + "v0.2.0/ServerDeckSetup.exe?token=x"}) {
       auto bad = api.object(); auto assets = std::get<Json::Array>(bad["assets"].value); auto asset = assets.front().object();
       asset["browser_download_url"] = badUrl; assets.front() = asset; bad["assets"] = assets;
@@ -222,15 +216,8 @@ int main() {
       bad = policy; bad.downloadHosts.push_back("other.example"); Reject([&] { ValidateGitHubPolicy(bad); }, "INVALID_CATALOG");
     }
     {
-      const auto bridge = Entry("0.3.6");
-      const auto signedBridge = signer.Catalog({bridge});
-      Run run(policy, Responses(Api(bridge, signedBridge), signedBridge));
-      Require(run.source.FetchFor(bridge, run.cancel) == signedBridge,
-          "exact signed migration release rejected");
       auto foreignPolicy = policy;
-      foreignPolicy.endpoint = std::string(kGitHubLatest).find("serverdeck-app") != std::string::npos
-          ? "https://api.github.com/repos/unng-lab/serverdeck/releases/latest"
-          : "https://api.github.com/repos/serverdeck-app/client/releases/latest";
+      foreignPolicy.endpoint = "https://api.github.com/repos/other/client/releases/latest";
       Reject([&] { ValidateGitHubPolicy(foreignPolicy); }, "INVALID_CATALOG");
     }
     std::cout << "GitHub release synthetic unit checks passed\n"; return 0;

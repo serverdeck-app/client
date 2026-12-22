@@ -249,10 +249,9 @@ def _as_invoker(data):
         raise ValueError('Product must not auto-elevate')
 
 
-def audit_setup_capability(setup, version, reader):
-    expected = None if version == '0.3.6' else b'SD_AUTO_UPDATE_V1'
-    if reader(setup, SETUP_CAPABILITY) != expected:
-        raise ValueError('Installer auto-update capability does not match the setup version')
+def audit_setup_capability(setup, reader):
+    if reader(setup, SETUP_CAPABILITY) != b'SD_AUTO_UPDATE_V1':
+        raise ValueError('Installer auto-update capability is missing or invalid')
 
 
 def audit_setup(application, setup, output, version, policy_path=None, current_store_format=None,
@@ -276,7 +275,7 @@ def audit_setup(application, setup, output, version, policy_path=None, current_s
     expected = f"SDSETUP001\n{version}\n{app['size']}\n{app['sha256']}\n".encode('ascii')
     if reader(setup, 'SERVERDECK_SETUP_V1') != expected:
         raise ValueError('Setup resource manifest does not match the application')
-    audit_setup_capability(setup, version, reader)
+    audit_setup_capability(setup, reader)
     if publishable and (policy_path is None or pq_policy_path is None):
         raise ValueError('Publishable audit requires policy')
     policy = canonical_policy(Path(policy_path).read_bytes(), current_store_format, publishable) if policy_path else None

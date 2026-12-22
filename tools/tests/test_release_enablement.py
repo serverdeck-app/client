@@ -64,43 +64,20 @@ class ReleasePayloadTest(unittest.TestCase):
         fields = self.payload().decode().splitlines()
         self.assertEqual(fields[:6], ['SDRELEASES002', '100000', '1', '0.1.1', 'windows-x64', '1'])
         self.assertEqual(fields[9], self.audit['setup']['sha256'])
-        self.assertIn('/v0.1.1/ServerDeckSetup.exe', fields[12])
+        self.assertEqual(fields[12], 'https://github.com/serverdeck-app/client/releases/download/v0.1.1/ServerDeckSetup.exe')
 
     def test_publisher_requires_capability_in_the_audited_setup(self):
         def read(path, name, kind=10):
-            return None if name == 'SERVERDECK_AUTO_UPDATE_V1' else self.read(path, name, kind)
+            return capability if name == 'SERVERDECK_AUTO_UPDATE_V1' else self.read(path, name, kind)
 
-        with self.assertRaisesRegex(ValueError, 'auto-update capability'):
-            self.payload(reader=read)
+        for capability in (None, b'SD_AUTO_UPDATE_V1\0'):
+            with self.subTest(capability=capability), self.assertRaisesRegex(ValueError, 'auto-update capability'):
+                self.payload(reader=read)
 
-    def test_transition_catalog_keeps_old_download_url_but_new_embedded_policy(self):
-        self.audit['version'] = '0.3.6'
-        original = self.read
-
-        def read(path, name, kind=10):
-            if name == 'SERVERDECK_SETUP_V1':
-                return b'SDSETUP001\n0.3.6\n7\n' + b'a' * 64 + b'\n'
-            if name == 'SERVERDECK_AUTO_UPDATE_V1':
-                return None
-            return original(path, name, kind)
-
-        current = self.payload(reader=read).decode().splitlines()
-        legacy = self.payload(reader=read, legacy_channel=True).decode().splitlines()
-        self.assertEqual(current[12], 'https://github.com/serverdeck-app/client/releases/download/v0.3.6/ServerDeckSetup.exe')
-        self.assertEqual(legacy[12], 'https://github.com/unng-lab/serverdeck/releases/download/v0.3.6/ServerDeckSetup.exe')
-        self.assertEqual(current[:12], legacy[:12])
-        self.assertEqual(current[13:], legacy[13:])
-        self.assertEqual(self.policy['endpoint'], 'https://api.github.com/repos/serverdeck-app/client/releases/latest')
-
-        def marked_legacy(path, name, kind=10):
-            return b'SD_AUTO_UPDATE_V1' if name == 'SERVERDECK_AUTO_UPDATE_V1' else read(path, name, kind)
-
-        with self.assertRaisesRegex(ValueError, 'auto-update capability'):
-            self.payload(reader=marked_legacy, legacy_channel=True)
-
-    def test_legacy_channel_cannot_publish_other_versions(self):
-        with self.assertRaises(ValueError):
-            self.payload(legacy_channel=True)
+    def test_previous_catalog_cannot_switch_repository(self):
+        prior = self.payload().replace(b'0.1.1', b'0.1.0')
+        with self.assertRaisesRegex(ValueError, 'Invalid previous release target'):
+            self.payload(previous=prior.replace(b'serverdeck-app/client', b'other/client'))
 
     def test_developer_tampered_setup_trust_and_app_are_refused(self):
         developer = copy.deepcopy(self.audit)

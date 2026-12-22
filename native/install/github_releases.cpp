@@ -122,11 +122,7 @@ void GitHubReleaseSource::Gate(uint64_t deadline, const std::atomic<bool>& cance
 MetadataResponse GitHubReleaseSource::Get(const std::string& url, bool api, size_t limit, uint64_t deadline,
     const std::atomic<bool>& cancel) {
   Gate(deadline, cancel);
-#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
-  constexpr auto metadataHeaders = "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2026-03-10\r\n";
-#else
   constexpr auto metadataHeaders = "Accept: application/json\r\n";
-#endif
   const auto headers = api ? metadataHeaders : "Accept: application/octet-stream\r\n";
   auto response = transport_->Get({url, headers, limit, deadline}, cancel);
   Gate(deadline, cancel);

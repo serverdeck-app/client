@@ -32,11 +32,11 @@ def _number(text, maximum):
     return _integer(int(text), maximum)
 
 
-def _url(version, repository='serverdeck-app/client'):
-    return f'https://github.com/{repository}/releases/download/v{version}/ServerDeckSetup.exe'
+def _url(version):
+    return f'https://github.com/serverdeck-app/client/releases/download/v{version}/ServerDeckSetup.exe'
 
 
-def _previous(payload, version, issued, repository='serverdeck-app/client'):
+def _previous(payload, version, issued):
     if payload is None:
         return []
     if not 0 < len(payload) <= 131072 or not payload.endswith(b'\n') or b'\r' in payload or b'\0' in payload:
@@ -55,7 +55,7 @@ def _previous(payload, version, issued, repository='serverdeck-app/client'):
         if target >= packaging.version_tuple(version) or row[0] in seen:
             raise ValueError('Release versions are immutable and must increase')
         seen.add(row[0])
-        if row[1] != 'windows-x64' or row[2] != '1' or row[9] != _url(row[0], repository):
+        if row[1] != 'windows-x64' or row[2] != '1' or row[9] != _url(row[0]):
             raise ValueError('Invalid previous release target')
         _number(row[3], 0xffffffff)
         _number(row[4], min(old_issued, issued))
@@ -69,12 +69,9 @@ def _previous(payload, version, issued, repository='serverdeck-app/client'):
     return records
 
 
-def prepare(setup, audit, policy_bytes, notes_bytes, issued, previous=None, reader=None, identity_reader=None, legacy_channel=False):
+def prepare(setup, audit, policy_bytes, notes_bytes, issued, previous=None, reader=None, identity_reader=None):
     version = audit['version']
     packaging.version_tuple(version)
-    if legacy_channel and version != '0.3.6':
-        raise ValueError('Legacy channel is restricted to the 0.3.6 migration release')
-    repository = 'unng-lab/serverdeck' if legacy_channel else 'serverdeck-app/client'
     _integer(issued, 253402300799)
     if audit['profile'] != 'publishable':
         raise ValueError('Developer installers must not be released')
@@ -97,16 +94,16 @@ def prepare(setup, audit, policy_bytes, notes_bytes, issued, previous=None, read
     manifest = f"SDSETUP001\n{version}\n{app['size']}\n{app['sha256']}\n".encode('ascii')
     if read(setup, 'SERVERDECK_SETUP_V1') != manifest:
         raise ValueError('Installer version differs from audit')
-    packaging.audit_setup_capability(setup, version, read)
+    packaging.audit_setup_capability(setup, read)
     packaging._as_invoker(read(setup, 1, 24))
     if not 0 < len(notes_bytes) <= 16384 or b'\0' in notes_bytes:
         raise ValueError('Release notes must be nonempty UTF8, at most16KiB')
     notes = notes_bytes.decode('utf-8-sig').strip().encode('utf-8')
     if not notes:
         raise ValueError('Release notes are empty')
-    rows = _previous(previous, version, issued, repository)
+    rows = _previous(previous, version, issued)
     current = [version, 'windows-x64', '1', str(policy['storeFormat']), str(issued), str(expected['size']),
-               expected['sha256'], str(app['size']), app['sha256'], _url(version, repository), base64.b64encode(notes).decode('ascii')]
+               expected['sha256'], str(app['size']), app['sha256'], _url(version), base64.b64encode(notes).decode('ascii')]
     fields = ['SDRELEASES002', str(issued), str(1 + len(rows)), *current]
     for row in rows:
         fields.extend(row)
@@ -121,12 +118,10 @@ def main():
     for name in ['installer', 'audit', 'policy', 'notes', 'output']:
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--previous-payload', type=Path)
-    parser.add_argument('--legacy-channel', action='store_true')
     parser.add_argument('--issued', type=int)
     args = parser.parse_args()
     payload = prepare(args.installer, json.loads(args.audit.read_bytes()), args.policy.read_bytes(), args.notes.read_bytes(),
-                      args.issued if args.issued is not None else int(time.time()), args.previous_payload.read_bytes() if args.previous_payload else None,
-                      legacy_channel=args.legacy_channel)
+                      args.issued if args.issued is not None else int(time.time()), args.previous_payload.read_bytes() if args.previous_payload else None)
     args.output.write_bytes(payload)
 
 

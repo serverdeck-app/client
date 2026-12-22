@@ -1,11 +1,5 @@
 #include "update_opening_prompt.h"
 
-#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
-// The migration setup rejects automatic handoffs before acquiring authority.
-namespace sd::install {
-bool PromptGuiOpeningFailure(const std::wstring&, bool, const std::function<bool()>&, const wchar_t*) { return false; }
-}
-#else
 #include <windows.h>
 #include <commctrl.h>
 
@@ -40,4 +34,3 @@ bool PromptGuiOpeningFailure(const std::wstring& message, bool retry, const std:
   });
 }
 }
-#endif

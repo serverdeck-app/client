@@ -149,10 +149,6 @@ void Executor::ReconcileApplyOutcome() {
   outcomes.Save(*outcome, lease_);
 }
 void Executor::ReconcileUpdateSchedule(const Journal& journal) {
-#ifdef SERVERDECK_LEGACY_MIGRATION_HELPER
-  // The legacy channel's migration helper cannot register automatic updates.
-  (void)journal;
-#else
   if (journal.kind != Operation::update) return;
   try {
     auto store = updates::MakeFilePreferenceStore(files_.roots());
@@ -171,7 +167,6 @@ void Executor::ReconcileUpdateSchedule(const Journal& journal) {
     // The installation is committed. A failed operation leaves its
     // diagnostic and a revoked task has no permission to update.
   }
-#endif
 }
 void Executor::RecoverJournal() {
   if (!files_.Exists(L"journal.v1")) return;
