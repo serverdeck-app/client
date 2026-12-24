@@ -124,6 +124,114 @@ Future<void> _tap(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets('a newer prepared package supersedes failures, not diagnostics', (
+    tester,
+  ) async {
+    const failed = UpdateOutcome('failed', '0.3.30', 'NETWORK_UNAVAILABLE', 1);
+    const oldCheck = UpdateOutcome(
+      'failed',
+      '0.3.30',
+      'TIMEOUT',
+      1,
+      stage: 'handoff',
+    );
+    const offer = UpdateOffer(
+      id: '10000000-0000-4000-8000-000000000002',
+      version: '0.3.31',
+      notes: '',
+      publishedUtc: 1700000000,
+      setupSize: 123456,
+      platform: 'windows-x64',
+      bootstrapAbi: 1,
+      storeFormat: 2,
+      compatibility: 'compatible',
+      compatibilityReason: '',
+    );
+    UpdateSnapshot snapshot(
+      UpdateState state, {
+      String? prepared,
+      UpdateOutcome? check = oldCheck,
+    }) => UpdateSnapshot(
+      currentVersion: '0.3.29',
+      mode: UpdateMode.automatic,
+      policyGeneration: 1,
+      state: state,
+      offer: offer,
+      preparedVersion: prepared,
+      preparedId: prepared == null
+          ? null
+          : '20000000-0000-4000-8000-000000000001',
+      preparedAuthority: prepared == null ? null : 'automatic',
+      lastOutcome: failed,
+      lastCheckOutcome: check,
+    );
+    final port = _Port()..value = snapshot(UpdateState.available);
+    final owner = await _mount(tester, port);
+    addTearDown(owner.dispose);
+    Future<void> show(UpdateSnapshot value) async {
+      port.value = value;
+      await owner.refresh();
+      await tester.pump();
+    }
+
+    final warning = find.text('Обновление не установлено');
+    expect(warning, findsOneWidget);
+    await show(snapshot(UpdateState.verifying, prepared: '0.3.30'));
+    expect(warning, findsOneWidget);
+    await show(snapshot(UpdateState.ready, prepared: '0.3.31'));
+    expect(find.text('Обновление готово'), findsOneWidget);
+    expect(warning, findsNothing);
+    expect(find.text('Установка обновления не началась'), findsNothing);
+    expect(owner.snapshot.lastOutcome, same(failed));
+    expect(owner.snapshot.lastCheckOutcome, same(oldCheck));
+    await show(
+      snapshot(
+        UpdateState.checking,
+        prepared: '0.3.31',
+        check: const UpdateOutcome(
+          'failed',
+          '0.3.31',
+          'NETWORK_UNAVAILABLE',
+          2,
+          stage: 'check',
+        ),
+      ),
+    );
+    expect(warning, findsNothing);
+    expect(find.text('Последняя проверка не завершилась'), findsOneWidget);
+  });
+
+  testWidgets('only a strictly older known failed target is hidden', (
+    tester,
+  ) async {
+    final port = _Port();
+    final owner = await _mount(tester, port);
+    addTearDown(owner.dispose);
+    for (final (target, visible) in <(String?, bool)>[
+      ('0.1.9', false),
+      ('0.1.10', true),
+      ('0.1.11', true),
+      ('0.2.0', true),
+      (null, true),
+      ('bad', true),
+    ]) {
+      port.value = UpdateSnapshot(
+        currentVersion: '0.1.0',
+        preparedVersion: '0.1.10',
+        preparedAuthority: 'manual',
+        preparedId: '20000000-0000-4000-8000-000000000001',
+        lastOutcome: UpdateOutcome('failed', target, 'TIMEOUT', 1),
+      );
+      await owner.refresh();
+      await tester.pump();
+      expect(
+        find.text('Обновление не установлено'),
+        visible ? findsOneWidget : findsNothing,
+        reason: target,
+      );
+    }
+  });
+
   testWidgets(
     'failed status read after late cancel never displays a false cancelled message',
     (tester) async {

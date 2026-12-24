@@ -7,6 +7,28 @@ import '../ui/deck_components.dart';
 import '../runtime/update_activity.dart';
 import 'update_owner.dart';
 
+// Stable release numbers have three unsigned 16-bit components (contract 006).
+int? _releaseOrder(String? version) {
+  if (version == null) return null;
+  final parts = version.split('.');
+  if (parts.length != 3) return null;
+  var order = 0;
+  for (final part in parts) {
+    final number = int.tryParse(part);
+    if (number == null || number < 0 || number > 65535 || '$number' != part) {
+      return null;
+    }
+    order = order * 65536 + number;
+  }
+  return order;
+}
+
+UpdateOutcome? _visibleOutcome(UpdateOutcome? outcome, int? prepared) {
+  if (outcome?.state != 'failed' || prepared == null) return outcome;
+  final target = _releaseOrder(outcome?.targetVersion);
+  return target != null && target < prepared ? null : outcome;
+}
+
 String _failure(String? code) => switch (code) {
   'UPDATE_NOT_CONFIGURED' => 'Источник обновлений не настроен для этой сборки.',
   'NETWORK_UNAVAILABLE' =>
@@ -187,11 +209,14 @@ class _UpdateViewState extends State<UpdateView> {
     builder: (context, _) {
       final owner = widget.owner,
           snapshot = owner.snapshot,
-          offer = snapshot.offer;
+          offer = snapshot.offer,
+          prepared = _releaseOrder(snapshot.preparedVersion),
+          application = _visibleOutcome(snapshot.lastOutcome, prepared),
+          checkOutcome = _visibleOutcome(snapshot.lastCheckOutcome, prepared);
       final installed =
-          snapshot.lastOutcome?.state == 'installed' &&
-          snapshot.lastOutcome?.targetVersion == snapshot.currentVersion &&
-          snapshot.lastOutcome?.code == null;
+          application?.state == 'installed' &&
+          application?.targetVersion == snapshot.currentVersion &&
+          application?.code == null;
       return SingleChildScrollView(
         child: DeckFormSection(
           title: 'Обновления',
@@ -315,7 +340,7 @@ class _UpdateViewState extends State<UpdateView> {
                 ),
               ),
             ],
-            if (snapshot.lastOutcome case final outcome? when !installed)
+            if (application case final outcome? when !installed)
               DeckNotice(
                 title: switch (outcome.state) {
                   'installed' => 'Обновление установлено',
@@ -332,10 +357,10 @@ class _UpdateViewState extends State<UpdateView> {
                     ? DeckTone.warning
                     : DeckTone.neutral,
               ),
-            if (snapshot.lastCheckOutcome case final check?
+            if (checkOutcome case final check?
                 when check.code != null &&
                     check.code != snapshot.code &&
-                    check.code != snapshot.lastOutcome?.code)
+                    check.code != application?.code)
               DeckNotice(
                 title: check.stage == 'handoff'
                     ? 'Установка обновления не началась'
