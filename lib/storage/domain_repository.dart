@@ -4,6 +4,7 @@ import 'package:isar_community/isar.dart';
 
 import '../domain/models.dart';
 import '../monitoring/monitoring_history.dart';
+import 'payload_blocks.dart';
 import 'records.dart';
 import 'workspace_store.dart';
 part 'check_records.dart';
@@ -201,6 +202,8 @@ final class WorkspaceDomainRepository implements DomainRepository {
       return;
     }
     final value = records.history(id) ?? MonitoringHistoryRecord();
+    if (value.connectionRevision == revision && value.payload == payload)
+      return;
     value
       ..profileId = id
       ..connectionRevision = revision
@@ -507,28 +510,75 @@ final class _IsarRecords implements DomainTransaction {
     }
   }
 
+  PayloadBlocks _blocks(String owner, String field) => PayloadBlocks(
+    owner,
+    field,
+    () => db.payloadBlocks.where().ownerEqualTo(owner).findAllSync(),
+    (block) => db.payloadBlocks.putSync(block),
+    (ids) => db.payloadBlocks.deleteAllSync(ids),
+  );
+
+  void _clearBlocks(String owner) {
+    db.payloadBlocks.where().ownerEqualTo(owner).deleteAllSync();
+  }
+
+  JournalSource _expandJournal(JournalSource source) {
+    try {
+      source.payload = _blocks(
+        'j:${source.sourceId}',
+        'entries',
+      ).expand(source.payload);
+    } on FormatException {
+      // Keep the invalid marker so the owner can isolate this source.
+    }
+    return source;
+  }
+
   @override
   List<JournalSource> journalSources() =>
-      db.journalSources.where().findAllSync();
+      db.journalSources.where().findAllSync().map(_expandJournal).toList();
   @override
-  JournalSource? journalSource(String sourceId) =>
-      db.journalSources.getBySourceIdSync(sourceId);
+  JournalSource? journalSource(String sourceId) {
+    final source = db.journalSources.getBySourceIdSync(sourceId);
+    return source == null ? null : _expandJournal(source);
+  }
+
   @override
   void putJournalSource(JournalSource value) {
-    db.journalSources.putSync(value);
+    final original = value.payload;
+    if (original.startsWith(PayloadBlocks.marker))
+      throw const FormatException('Invalid journal blocks');
+    value.payload = _blocks('j:${value.sourceId}', 'entries').store(original);
+    try {
+      db.journalSources.putSync(value);
+    } finally {
+      value.payload = original;
+    }
   }
 
   @override
   void deleteJournalSource(String sourceId) {
+    _clearBlocks('j:$sourceId');
     db.journalSources.deleteBySourceIdSync(sourceId);
   }
 
   @override
-  MonitoringHistoryRecord? history(String id) =>
-      db.monitoringHistoryRecords.getByProfileIdSync(id);
+  MonitoringHistoryRecord? history(String id) {
+    final value = db.monitoringHistoryRecords.getByProfileIdSync(id);
+    if (value != null)
+      value.payload = _blocks('h:$id', 'points').expand(value.payload);
+    return value;
+  }
+
   @override
   void putHistory(MonitoringHistoryRecord value) {
-    db.monitoringHistoryRecords.putSync(value);
+    final original = value.payload;
+    value.payload = _blocks('h:${value.profileId}', 'points').store(original);
+    try {
+      db.monitoringHistoryRecords.putSync(value);
+    } finally {
+      value.payload = original;
+    }
   }
 
   @override
@@ -582,12 +632,14 @@ final class _IsarRecords implements DomainTransaction {
     final old = db.profiles.getByProfileIdSync(v.profileId);
     beforeProfileUpdate(old, v);
     if (old != null && old.connectionRevision != v.connectionRevision) {
+      _clearBlocks('h:${v.profileId}');
       db.monitoringHistoryRecords.deleteByProfileIdSync(v.profileId);
       for (final source
           in db.journalSources
               .where()
               .profileIdEqualTo(v.profileId)
               .findAllSync()) {
+        _clearBlocks('j:${source.sourceId}');
         source.connectionRevision = v.connectionRevision;
         source.payload =
             '{"version":1,"checkpoint":{},"entries":[],"partial":true}';
@@ -641,7 +693,11 @@ final class _IsarRecords implements DomainTransaction {
         .where()
         .profileIdEqualTo(id)
         .deleteAllSync();
-    db.journalSources.where().profileIdEqualTo(id).deleteAllSync();
+    for (final source
+        in db.journalSources.where().profileIdEqualTo(id).findAllSync()) {
+      deleteJournalSource(source.sourceId);
+    }
+    _clearBlocks('h:$id');
     db.monitoringHistoryRecords.deleteByProfileIdSync(id);
     if (db.profiles.deleteByProfileIdSync(id) || cards > 0 || events > 0)
       domainChanged = true;

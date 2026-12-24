@@ -14408,6 +14408,720 @@ extension SecurityStateQueryProperty
 // coverage:ignore-file
 // ignore_for_file: duplicate_ignore, non_constant_identifier_names, constant_identifier_names, invalid_use_of_protected_member, unnecessary_cast, prefer_const_constructors, lines_longer_than_80_chars, require_trailing_commas, inference_failure_on_function_invocation, unnecessary_parenthesis, unnecessary_raw_strings, unnecessary_null_checks, join_return_with_assignment, prefer_final_locals, avoid_js_rounded_ints, avoid_positional_boolean_parameters, always_specify_types, experimental_member_use
 
+extension GetPayloadBlockCollection on Isar {
+  IsarCollection<PayloadBlock> get payloadBlocks => this.collection();
+}
+
+const PayloadBlockSchema = CollectionSchema(
+  name: r'PayloadBlock',
+  id: -1895482321132708451,
+  properties: {
+    r'owner': PropertySchema(id: 0, name: r'owner', type: IsarType.string),
+    r'rows': PropertySchema(id: 1, name: r'rows', type: IsarType.string),
+  },
+
+  estimateSize: _payloadBlockEstimateSize,
+  serialize: _payloadBlockSerialize,
+  deserialize: _payloadBlockDeserialize,
+  deserializeProp: _payloadBlockDeserializeProp,
+  idName: r'id',
+  indexes: {
+    r'owner': IndexSchema(
+      id: 937942649497171216,
+      name: r'owner',
+      unique: false,
+      replace: false,
+      properties: [
+        IndexPropertySchema(
+          name: r'owner',
+          type: IndexType.hash,
+          caseSensitive: true,
+        ),
+      ],
+    ),
+  },
+  links: {},
+  embeddedSchemas: {},
+
+  getId: _payloadBlockGetId,
+  getLinks: _payloadBlockGetLinks,
+  attach: _payloadBlockAttach,
+  version: '3.4.1',
+);
+
+int _payloadBlockEstimateSize(
+  PayloadBlock object,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  var bytesCount = offsets.last;
+  bytesCount += 3 + object.owner.length * 3;
+  bytesCount += 3 + object.rows.length * 3;
+  return bytesCount;
+}
+
+void _payloadBlockSerialize(
+  PayloadBlock object,
+  IsarWriter writer,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  writer.writeString(offsets[0], object.owner);
+  writer.writeString(offsets[1], object.rows);
+}
+
+PayloadBlock _payloadBlockDeserialize(
+  Id id,
+  IsarReader reader,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  final object = PayloadBlock();
+  object.id = id;
+  object.owner = reader.readString(offsets[0]);
+  object.rows = reader.readString(offsets[1]);
+  return object;
+}
+
+P _payloadBlockDeserializeProp<P>(
+  IsarReader reader,
+  int propertyId,
+  int offset,
+  Map<Type, List<int>> allOffsets,
+) {
+  switch (propertyId) {
+    case 0:
+      return (reader.readString(offset)) as P;
+    case 1:
+      return (reader.readString(offset)) as P;
+    default:
+      throw IsarError('Unknown property with id $propertyId');
+  }
+}
+
+Id _payloadBlockGetId(PayloadBlock object) {
+  return object.id;
+}
+
+List<IsarLinkBase<dynamic>> _payloadBlockGetLinks(PayloadBlock object) {
+  return [];
+}
+
+void _payloadBlockAttach(
+  IsarCollection<dynamic> col,
+  Id id,
+  PayloadBlock object,
+) {
+  object.id = id;
+}
+
+extension PayloadBlockQueryWhereSort
+    on QueryBuilder<PayloadBlock, PayloadBlock, QWhere> {
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterWhere> anyId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(const IdWhereClause.any());
+    });
+  }
+}
+
+extension PayloadBlockQueryWhere
+    on QueryBuilder<PayloadBlock, PayloadBlock, QWhereClause> {
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterWhereClause> idEqualTo(Id id) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(IdWhereClause.between(lower: id, upper: id));
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterWhereClause> idNotEqualTo(
+    Id id,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(
+              IdWhereClause.lessThan(upper: id, includeUpper: false),
+            )
+            .addWhereClause(
+              IdWhereClause.greaterThan(lower: id, includeLower: false),
+            );
+      } else {
+        return query
+            .addWhereClause(
+              IdWhereClause.greaterThan(lower: id, includeLower: false),
+            )
+            .addWhereClause(
+              IdWhereClause.lessThan(upper: id, includeUpper: false),
+            );
+      }
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterWhereClause> idGreaterThan(
+    Id id, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.greaterThan(lower: id, includeLower: include),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterWhereClause> idLessThan(
+    Id id, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.lessThan(upper: id, includeUpper: include),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterWhereClause> idBetween(
+    Id lowerId,
+    Id upperId, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.between(
+          lower: lowerId,
+          includeLower: includeLower,
+          upper: upperId,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterWhereClause> ownerEqualTo(
+    String owner,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IndexWhereClause.equalTo(indexName: r'owner', value: [owner]),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterWhereClause> ownerNotEqualTo(
+    String owner,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'owner',
+                lower: [],
+                upper: [owner],
+                includeUpper: false,
+              ),
+            )
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'owner',
+                lower: [owner],
+                includeLower: false,
+                upper: [],
+              ),
+            );
+      } else {
+        return query
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'owner',
+                lower: [owner],
+                includeLower: false,
+                upper: [],
+              ),
+            )
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'owner',
+                lower: [],
+                upper: [owner],
+                includeUpper: false,
+              ),
+            );
+      }
+    });
+  }
+}
+
+extension PayloadBlockQueryFilter
+    on QueryBuilder<PayloadBlock, PayloadBlock, QFilterCondition> {
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> idEqualTo(
+    Id value,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'id', value: value),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> idGreaterThan(
+    Id value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'id',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> idLessThan(
+    Id value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'id',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> idBetween(
+    Id lower,
+    Id upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'id',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> ownerEqualTo(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(
+          property: r'owner',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition>
+  ownerGreaterThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'owner',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> ownerLessThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'owner',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> ownerBetween(
+    String lower,
+    String upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'owner',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition>
+  ownerStartsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.startsWith(
+          property: r'owner',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> ownerEndsWith(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.endsWith(
+          property: r'owner',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> ownerContains(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.contains(
+          property: r'owner',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> ownerMatches(
+    String pattern, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.matches(
+          property: r'owner',
+          wildcard: pattern,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition>
+  ownerIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'owner', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition>
+  ownerIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(property: r'owner', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> rowsEqualTo(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(
+          property: r'rows',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition>
+  rowsGreaterThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'rows',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> rowsLessThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'rows',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> rowsBetween(
+    String lower,
+    String upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'rows',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition>
+  rowsStartsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.startsWith(
+          property: r'rows',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> rowsEndsWith(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.endsWith(
+          property: r'rows',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> rowsContains(
+    String value, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.contains(
+          property: r'rows',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition> rowsMatches(
+    String pattern, {
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.matches(
+          property: r'rows',
+          wildcard: pattern,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition>
+  rowsIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'rows', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterFilterCondition>
+  rowsIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(property: r'rows', value: ''),
+      );
+    });
+  }
+}
+
+extension PayloadBlockQueryObject
+    on QueryBuilder<PayloadBlock, PayloadBlock, QFilterCondition> {}
+
+extension PayloadBlockQueryLinks
+    on QueryBuilder<PayloadBlock, PayloadBlock, QFilterCondition> {}
+
+extension PayloadBlockQuerySortBy
+    on QueryBuilder<PayloadBlock, PayloadBlock, QSortBy> {
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> sortByOwner() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'owner', Sort.asc);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> sortByOwnerDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'owner', Sort.desc);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> sortByRows() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'rows', Sort.asc);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> sortByRowsDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'rows', Sort.desc);
+    });
+  }
+}
+
+extension PayloadBlockQuerySortThenBy
+    on QueryBuilder<PayloadBlock, PayloadBlock, QSortThenBy> {
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> thenById() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'id', Sort.asc);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> thenByIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'id', Sort.desc);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> thenByOwner() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'owner', Sort.asc);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> thenByOwnerDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'owner', Sort.desc);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> thenByRows() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'rows', Sort.asc);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QAfterSortBy> thenByRowsDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'rows', Sort.desc);
+    });
+  }
+}
+
+extension PayloadBlockQueryWhereDistinct
+    on QueryBuilder<PayloadBlock, PayloadBlock, QDistinct> {
+  QueryBuilder<PayloadBlock, PayloadBlock, QDistinct> distinctByOwner({
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'owner', caseSensitive: caseSensitive);
+    });
+  }
+
+  QueryBuilder<PayloadBlock, PayloadBlock, QDistinct> distinctByRows({
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'rows', caseSensitive: caseSensitive);
+    });
+  }
+}
+
+extension PayloadBlockQueryProperty
+    on QueryBuilder<PayloadBlock, PayloadBlock, QQueryProperty> {
+  QueryBuilder<PayloadBlock, int, QQueryOperations> idProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'id');
+    });
+  }
+
+  QueryBuilder<PayloadBlock, String, QQueryOperations> ownerProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'owner');
+    });
+  }
+
+  QueryBuilder<PayloadBlock, String, QQueryOperations> rowsProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'rows');
+    });
+  }
+}
+
+// coverage:ignore-file
+// ignore_for_file: duplicate_ignore, non_constant_identifier_names, constant_identifier_names, invalid_use_of_protected_member, unnecessary_cast, prefer_const_constructors, lines_longer_than_80_chars, require_trailing_commas, inference_failure_on_function_invocation, unnecessary_parenthesis, unnecessary_raw_strings, unnecessary_null_checks, join_return_with_assignment, prefer_final_locals, avoid_js_rounded_ints, avoid_positional_boolean_parameters, always_specify_types, experimental_member_use
+
 extension GetMonitoringHistoryRecordCollection on Isar {
   IsarCollection<MonitoringHistoryRecord> get monitoringHistoryRecords =>
       this.collection();

@@ -76,6 +76,11 @@ class IsarStoreBackend implements StoreBackend {
       name: 'serverdeck',
       directory: path,
       maxSizeMiB: 32768,
+      compactOnLaunch: const CompactCondition(
+        minFileSize: 128 * 1024 * 1024,
+        minBytes: 64 * 1024 * 1024,
+        minRatio: 2,
+      ),
       relaxedDurability: false,
       inspector: false,
     );
@@ -187,6 +192,11 @@ class WorkspaceStore implements RuntimeStore {
       opened = await _openAt(path);
       final settings = _validateSettings(await opened.appSettings.get(1));
       _validateSecurity(await opened.securityStates.get(1));
+      // Earlier clients reject publication 2 before opening Isar. Install
+      // this guard durably before any transaction can write linked blocks.
+      if (manifest.requiresBlockGuard) {
+        await flushAtomic('data/CURRENT.json', manifest.encode());
+      }
       settings.lastSuccessfulOpenAt = DateTime.now()
           .toUtc()
           .millisecondsSinceEpoch;

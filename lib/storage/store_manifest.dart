@@ -22,14 +22,15 @@ class StoreFailure implements Exception {
 }
 
 class StoreManifest {
-  const StoreManifest(this.storeId);
+  const StoreManifest(this.storeId, {this.requiresBlockGuard = false});
+  final bool requiresBlockGuard;
   final String storeId;
   int get formatVersion => currentStorageFormat;
   String get relativeDirectory => 'stores/$storeId';
   Uint8List encode() => Uint8List.fromList(
     utf8.encode(
       jsonEncode({
-        'publicationVersion': 1,
+        'publicationVersion': 2,
         'formatVersion': formatVersion,
         'storeId': storeId,
         'relativeDirectory': relativeDirectory,
@@ -42,14 +43,18 @@ class StoreManifest {
       final value = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
       final id = value['storeId'];
       if (value['publicationVersion'] is! int ||
-          value['publicationVersion'] != 1 ||
+          (value['publicationVersion'] != 1 &&
+              value['publicationVersion'] != 2) ||
           !isCompatibleStorageFormat(value['formatVersion']) ||
           id is! String ||
           !_storeId.hasMatch(id) ||
           value['relativeDirectory'] != 'stores/$id') {
         throw const StoreFailure('INCOMPATIBLE_STORE');
       }
-      return StoreManifest(id);
+      return StoreManifest(
+        id,
+        requiresBlockGuard: value['publicationVersion'] == 1,
+      );
     } catch (_) {
       throw const StoreFailure('INCOMPATIBLE_STORE');
     }

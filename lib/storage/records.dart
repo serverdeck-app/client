@@ -127,6 +127,14 @@ class SecurityState {
 }
 
 @collection
+class PayloadBlock {
+  Id id = Isar.autoIncrement;
+  @Index()
+  String owner = '';
+  String rows = '';
+}
+
+@collection
 class MonitoringHistoryRecord {
   Id id = Isar.autoIncrement;
   @Index(unique: true)
@@ -362,6 +370,7 @@ const workspaceSchemas = [
   McpGrantSchema,
   MutationReceiptSchema,
   SecurityStateSchema,
+  PayloadBlockSchema,
   MonitoringHistoryRecordSchema,
   JournalSourceSchema,
   SoftwareCardRecordSchema,

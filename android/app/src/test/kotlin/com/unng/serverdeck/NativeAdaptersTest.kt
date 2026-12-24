@@ -110,6 +110,21 @@ class NativeAdaptersTest {
         }
     }
     private val id = "00000000-0000-4000-8000-000000000001"
+    @Test fun blockGuardReplacesOnlyCurrentAndRejectsLegacyPublication() {
+        val root = temp.newFolder("blockGuard")
+        val dir = File(root,"data/stores/$id").apply { mkdirs() }
+        val db = File(dir,"serverdeck.isar").apply { writeBytes(byteArrayOf(7)) }
+        val current = File(root,"data/CURRENT.json")
+        val fresh = publicationBytes(id)
+        assertTrue(fresh.decodeToString().startsWith("{\"publicationVersion\":2,"))
+        val old = fresh.decodeToString().replace("publicationVersion\":2","publicationVersion\":1").toByteArray()
+        current.writeBytes(old)
+        val metadata = AtomicMetadata(root,TestIo())
+        metadata.flushAtomic("data/CURRENT.json",fresh)
+        fails("INVALID_ARGUMENT") { metadata.flushAtomic("data/CURRENT.json",old) }
+        assertArrayEquals(fresh,current.readBytes())
+        assertArrayEquals(byteArrayOf(7),db.readBytes())
+    }
     @Test fun metadataFlushPublishAndRetryNeverInventEmptyData() {
         val root = temp.newFolder("workspace"); val io = TestIo(); val metadata = AtomicMetadata(root, io)
         assertFalse(metadata.hasPersistentData())

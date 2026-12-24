@@ -201,6 +201,13 @@ StartupAction PrepareGuiStartup(Executor& executor, updates::PendingStore& pendi
         (invocation.skip && updates::EncodePending(*invocation.skip) == updates::EncodePending(candidate->consent)))
       return StartupAction::host;
     try {
+      // Opening the app is not a request to retry a failed automatic install.
+      // Keep the staged package for scheduled maintenance or explicit retry.
+      const auto prior = updates::OutcomeStore(paths).ReadApply();
+      const auto& consent = candidate->consent;
+      if (prior && prior->state == updates::ApplyState::failed && prior->consentId == consent.id &&
+          prior->target == consent.version && prior->app == consent.app && prior->setup == consent.setup)
+        return StartupAction::host;
       if (!resume->activeSession()) throw updates::Failure("OWNER_OTHER_LOGON");
       RequireApplyAuthority(paths, candidate->consent, PendingHandoffMode::automaticVisible);
       StartPendingHandoff(lease, paths, candidate->consent.slot, process, PendingHandoffMode::automaticVisible);

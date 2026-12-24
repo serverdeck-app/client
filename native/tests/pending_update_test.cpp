@@ -1088,10 +1088,21 @@ int main() {
             Require(resumed.Repair() == InstallResult::repaired, "could not replace resume baseline commit");
             Reject([&] { run(request); }, "SOURCE_CHANGED");
             Require(guiResumes.Remove(resumedLease, marker), "new same-byte commit consumed the old skip marker");
+            OutcomeStore previous(automaticPaths);
+            auto failure = previous.ReadApply().value();
+            for (int opening = 0; opening < 2; ++opening) {
+              invocation = {};
+              Require(run(makeRequest(GuiLaunch::ordinary)) == StartupAction::host && !process.calls &&
+                automaticPending.Read(resumedLease)->consent.id == selected.consent.id &&
+                previous.ReadApply()->attempt == failure.attempt,
+                "ordinary opening retried or consumed a failed automatic update");
+            }
+            failure.consentId = sd::Utf8(sd::Uuid());
+            previous.Save(failure, resumedLease);
             invocation = {};
             Require(run(makeRequest(GuiLaunch::ordinary)) == StartupAction::handedOff && process.calls == 1 &&
               process.arguments.find(L" --apply-pending-auto-visible ") != std::wstring::npos,
-              "next ordinary launch failed to retry the still-authorized target");
+              "old failure suppressed a different automatic consent");
           }
           continue;
         }

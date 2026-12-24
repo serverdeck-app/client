@@ -411,6 +411,9 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       if (remove) {
         r.deleteJournalSource(id);
       } else {
+        JournalPayload.decode(
+          source.payload,
+        ); // Never convert damaged inline data.
         effect(source);
         r.putJournalSource(source);
       }
@@ -655,8 +658,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
             p.checkpoint.remove('cursor');
         }
         arrival.addAll(p.entries.skip(before));
-        saved.payload = p.encode();
-        r.putJournalSource(saved);
+        // Compare with committed data once, after applying retention.
         publishPrune = _pruneRecords(r, pending: {id: p});
         return true;
       });

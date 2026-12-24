@@ -162,6 +162,77 @@ void main() {
     },
   );
 
+  test('rename and enable never convert damaged inline journal data', () async {
+    final h = JournalHarness();
+    addTearDown(h.dispose);
+    final id = await h.owner.add('a', JournalKind.journal, 'a.service', 'A');
+    for (final damaged in [
+      '{"version":2,"checkpoint":{},"entries":[],"partial":false}',
+      '{"version":1,"checkpoint":{},"entries":[{"receivedAt":1}],"partial":false}',
+    ]) {
+      h.repository.state.journalSources[id]!.payload = damaged;
+      await expectLater(h.owner.rename(id, 'B'), throwsFormatException);
+      await expectLater(h.owner.setEnabled(id, false), throwsFormatException);
+      final stored = h.repository.state.journalSources[id]!;
+      expect(stored.payload, damaged);
+      expect(stored.name, 'A');
+      expect(stored.enabled, isTrue);
+    }
+  });
+
+  test(
+    'escaped journal over the read limit cannot advance the checkpoint',
+    () async {
+      final h = JournalHarness();
+      addTearDown(h.dispose);
+      await h.owner.start();
+      final id = await h.owner.add('a', JournalKind.journal, 'a.service', 'A');
+      h.connection.respond = (_) async => JournalReply(cursor: 'saved');
+      await h.tick();
+      final prefix = '"' * 4092;
+      h.connection.respond = (_) async => JournalReply(
+        cursor: 'oversize',
+        events: [
+          for (var i = 0; i < 8200; i++)
+            JournalEntry(
+              id: '$prefix${i.toString().padLeft(4, '0')}',
+              receivedAt: 0,
+              text: '',
+            ),
+        ],
+      );
+      await h.tick();
+      expect(
+        h.owner.status(h.owner.sources('a').single),
+        JournalStatus.storageError,
+      );
+      expect(h.owner.payload(id).checkpoint['cursor'], 'saved');
+      expect(h.owner.payload(id).entries, isEmpty);
+    },
+  );
+
+  test('unchanged poll skips storage and cursor changes commit once', () async {
+    final h = JournalHarness();
+    addTearDown(h.dispose);
+    await h.owner.start();
+    final id = await h.owner.add('a', JournalKind.journal, 'a.service', 'A');
+    var cursor = 'one';
+    h.connection.respond = (_) async => JournalReply(cursor: cursor);
+    await h.tick();
+    expect(h.owner.payload(id).checkpoint['cursor'], 'one');
+    h.repository.failAfterWrite = 1;
+    final before = h.connection.requests.length;
+    await h.tick();
+    expect(h.connection.requests.length, greaterThan(before));
+    expect(h.owner.status(h.owner.sources('a').single), JournalStatus.partial);
+    cursor = 'two';
+    await h.tick();
+    expect(h.owner.payload(id).checkpoint['cursor'], 'one');
+    h.repository.failAfterWrite = 2;
+    await h.tick();
+    expect(h.owner.payload(id).checkpoint['cursor'], 'two');
+  });
+
   test('new session reloads old server tail despite a saved cursor', () async {
     final h = JournalHarness();
     addTearDown(h.dispose);

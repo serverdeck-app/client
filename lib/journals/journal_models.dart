@@ -187,15 +187,22 @@ final class JournalPayload {
   final Map<String, dynamic> checkpoint;
   final List<JournalEntry> entries;
   bool partial;
-  String encode() => jsonEncode({
-    'version': 1,
-    'checkpoint': checkpoint,
-    'entries': entries.map((e) => e.toJson()).toList(),
-    'partial': partial,
-  });
+  static const maxEncodedLength = 64 * 1024 * 1024;
+  String encode() {
+    final encoded = jsonEncode({
+      'version': 1,
+      'checkpoint': checkpoint,
+      'entries': entries.map((e) => e.toJson()).toList(),
+      'partial': partial,
+    });
+    if (encoded.length > maxEncodedLength)
+      throw const FormatException('JOURNAL_STORAGE');
+    return encoded;
+  }
+
   factory JournalPayload.decode(String value) {
     try {
-      if (value.length > 64 * 1024 * 1024) throw const FormatException();
+      if (value.length > maxEncodedLength) throw const FormatException();
       final raw = jsonDecode(value);
       if (raw is! Map<String, dynamic> ||
           raw['version'] != 1 ||

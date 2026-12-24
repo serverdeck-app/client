@@ -12,7 +12,7 @@ internal interface MetadataIo {
 internal val storeIdPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 internal fun publicationBytes(id: String): ByteArray {
     if (!storeIdPattern.matches(id)) throw NativeFailure("INVALID_ARGUMENT")
-    return ("{\"publicationVersion\":1,\"formatVersion\":2,\"storeId\":\"$id\",\"relativeDirectory\":\"stores/$id\"}").toByteArray(Charsets.UTF_8)
+    return ("{\"publicationVersion\":2,\"formatVersion\":2,\"storeId\":\"$id\",\"relativeDirectory\":\"stores/$id\"}").toByteArray(Charsets.UTF_8)
 }
 
 internal class AtomicMetadata(private val root: File, private val io: MetadataIo) {
