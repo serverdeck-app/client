@@ -23,7 +23,7 @@ uint64_t Creation() {
   return (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
 }
 // Overlapped pipe I/O is interrupted by the owner's stop event. No detached work.
-DWORD Io(HANDLE pipe, HANDLE stop, bool writing, void* bytes, DWORD count, DWORD timeout = INFINITE) {
+DWORD Io(HANDLE pipe, HANDLE stop, bool writing, void* bytes, DWORD count, DWORD timeout = INFINITE, bool recovering = false) {
   if (WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) Fail();
   Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr)); if (!event.valid()) Fail();
   OVERLAPPED operation{}; operation.hEvent = event.get(); DWORD transferred = 0;
@@ -34,7 +34,9 @@ DWORD Io(HANDLE pipe, HANDLE stop, bool writing, void* bytes, DWORD count, DWORD
   if (error != ERROR_IO_PENDING) Fail();
   HANDLE waits[]{stop, event.get()};
   if (WaitForMultipleObjects(2, waits, FALSE, timeout) != WAIT_OBJECT_0 + 1) {
-    CancelIoEx(pipe, &operation); GetOverlappedResult(pipe, &operation, &transferred, TRUE); Fail();
+    CancelIoEx(pipe, &operation); GetOverlappedResult(pipe, &operation, &transferred, TRUE);
+    if (recovering) throw BoundaryFailure{20};
+    Fail();
   }
   if (!GetOverlappedResult(pipe, &operation, &transferred, FALSE)) {
     const auto ended = GetLastError();if (ended == ERROR_BROKEN_PIPE || ended == ERROR_PIPE_NOT_CONNECTED || ended == ERROR_NO_DATA) throw EndOfStream{};
@@ -49,16 +51,16 @@ DWORD Remaining(uint64_t deadline, DWORD maximum) {
 }
 void WriteLine(HANDLE pipe, HANDLE stop, const std::string& text, uint64_t deadline = 0) {
   WriteFrame(text, [&](const char* bytes, size_t count) {
-    return static_cast<size_t>(Io(pipe, stop, true, const_cast<char*>(bytes), static_cast<DWORD>(count), Remaining(deadline, 5000)));
+    return static_cast<size_t>(Io(pipe, stop, true, const_cast<char*>(bytes), static_cast<DWORD>(count), Remaining(deadline, 5000), deadline != 0));
   });
 }
 class Lines {
  public:
   Lines() : reader_([] { return GetTickCount64(); }) {}
   bool HasFrame() const { return reader_.HasFrame(); }
-  std::string Read(HANDLE pipe, HANDLE stop, DWORD timeout = INFINITE) {
+  std::string Read(HANDLE pipe, HANDLE stop, DWORD timeout = INFINITE, bool recovering = false) {
     return reader_.Read([&](char* bytes, size_t count, uint32_t remaining) {
-      return static_cast<size_t>(Io(pipe, stop, false, bytes, static_cast<DWORD>(count), remaining));
+      return static_cast<size_t>(Io(pipe, stop, false, bytes, static_cast<DWORD>(count), remaining, recovering));
     }, timeout);
   }
  private:
@@ -375,8 +377,18 @@ int RunStdio(const std::string& clientId) {
       if (!CryptUnprotectData(&input, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &secret.data)) Fail();
       return std::vector<uint8_t>(secret.data.pbData, secret.data.pbData + secret.data.cbData);
     };
-    ports.sendFrame = [&](const std::string& frame) { WriteLine(pipe->get(), stop.get(), frame, recoveryDeadline); };
-    ports.readFrame = [&] { return lines.Read(pipe->get(), stop.get(), Remaining(recoveryDeadline, 5000)); };
+    ports.sendFrame = [&](const std::string& frame) {
+      try { WriteLine(pipe->get(), stop.get(), frame, recoveryDeadline); }
+      catch (const EndOfStream&) { if (recoveryDeadline) throw BoundaryFailure{20}; throw; }
+    };
+    ports.readFrame = [&] {
+      try { return lines.Read(pipe->get(), stop.get(), Remaining(recoveryDeadline, 5000), recoveryDeadline != 0); }
+      catch (const EndOfStream&) { if (recoveryDeadline) throw BoundaryFailure{20}; throw; }
+      catch (const BoundaryFailure& error) {
+        if (error.code == 23 && recoveryDeadline && GetTickCount64() >= recoveryDeadline) throw BoundaryFailure{20};
+        throw;
+      }
+    };
     std::mutex inputMutex;
     std::condition_variable inputReady;
     BridgeFrames input;
@@ -418,6 +430,9 @@ int RunStdio(const std::string& clientId) {
     idlePorts.cancelled = [&](const Json& id) {
       std::lock_guard<std::mutex> lock(inputMutex);
       return input.Cancelled(id);
+    };
+    idlePorts.waitForOwner = [&](uint32_t delay) {
+      return WaitForSingleObject(stop.get(), delay) == WAIT_TIMEOUT;
     };
     idlePorts.recovering = [&](bool active) { recoveryDeadline = active ? GetTickCount64() + 5000 : 0; };
     IdleBridge bridge(std::move(idlePorts));

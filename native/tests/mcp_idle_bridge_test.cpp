@@ -16,17 +16,28 @@ struct Fixture {
   int connects = 0, disconnects = 0;
   bool deny = false, failSend = false;
   int64_t version = 1;
+  int unavailable = 0, unavailableCode = 20;
+  bool recovering = false, cancelled = false;
+  BridgeFrames queued;
   std::vector<std::string> sent, output;
   std::deque<std::string> replies;
   IdleBridge bridge;
   Fixture() : bridge(IdleBridgePorts{
-    [&] { ++connects; if (deny) throw BoundaryFailure{22}; return version; },
+    [&] {
+      ++connects;
+      if (deny) throw BoundaryFailure{22};
+      if (unavailable > 0) { --unavailable; throw BoundaryFailure{unavailableCode}; }
+      return version;
+    },
     [&] { ++disconnects; },
     [&](const std::string& value) { if (failSend) throw EndOfStream{}; sent.push_back(value); now += sendCost; },
     [&](const std::string& value) { output.push_back(value); },
     [&] { if (replies.empty()) throw EndOfStream{}; auto result = replies.front(); replies.pop_front(); return result; },
-    [&] { return now; }}) {}
-  void Start() { bridge.Connect(); bridge.Input(init); bridge.Output(initializedResult); bridge.Input(initialized); }
+    [&] { return now; },
+    [&](const Json& id) { return cancelled || queued.Cancelled(id); },
+    [&](bool active) { recovering = active; },
+    [&](uint32_t delay) { Check(recovering); now += delay; return true; }}) {}
+  void Start(const std::string& response = initializedResult) { bridge.Connect(); bridge.Input(init); bridge.Output(response); bridge.Input(initialized); }
   void Park() { now += IdleBridge::idleMs; Check(bridge.Park()); Check(!bridge.connected()); }
 };
 template<class F> void Reject(F run) { bool rejected = false; try { run(); } catch (...) { rejected = true; } Check(rejected); }
@@ -57,8 +68,91 @@ void QueueUnits() {
   for (const auto& item : std::vector<std::pair<int, std::string>>{{20,"APP_UNAVAILABLE\n"},{21,"PEER_REJECTED\n"},{22,"AUTH_REQUIRED\n"},{23,"MCP_PROTOCOL\n"}})
     Check(BridgeFailureMessage(item.first) == item.second);
 }
+std::string Release(const std::string& version, int contract = 6, bool changed = false,
+                    const std::string& name = "ServerDeck") {
+  return Encode(Json::Object{{"kind","mcp"},{"payload",Json::Object{{"jsonrpc","2.0"},{"id",0},
+    {"result",Json::Object{{"protocolVersion","2025-11-25"},
+      {"serverInfo",Json::Object{{"name",name},{"version",version}}},
+      {"_meta",Json::Object{{"serverdeck/contractVersion",contract}}},
+      {"capabilities",Json::Object{{"tools",Json::Object{{"listChanged",changed}}}}}}}}}});
+}
+void UpdateUnits() {
+  const auto read = Wrap(R"({"jsonrpc":"2.0","id":2,"method":"ping"})");
+  const auto before = Release("0.3.9"), after = Release("0.3.10");
+  { Fixture f; f.Start(before); f.Park(); f.unavailable = 2;
+    f.replies.push_back(after); f.bridge.Input(call);
+    Check(f.output.size() == 1 && f.sent.size() == 5 && f.sent.back() == call);
+    Check(f.connects == 4 && f.now == IdleBridge::idleMs + 400 && !f.recovering);
+    f.bridge.Recover(); f.replies.push_back(before);
+    Reject([&] { f.bridge.Input(read); });
+    Check(Decode(f.output.back()).at("error").at("message").string() == "REINITIALIZE_REQUIRED"); }
+  { Fixture f; f.Start(before); f.bridge.Input(read); f.bridge.Input(call);
+    f.unavailableCode = 25; f.unavailable = 1;
+    f.replies.push_back(after); f.bridge.Recover();
+    Check(f.sent.back() == read && std::count(f.sent.begin(), f.sent.end(), read) == 2);
+    Check(std::count(f.sent.begin(), f.sent.end(), call) == 1 && f.output.size() == 2);
+    Check(Decode(f.output.back()).at("error").at("message").string() == "REQUEST_OUTCOME_UNKNOWN"); }
+  for (int code : {20,25}) {
+    Fixture f; f.Start(before); f.bridge.Recover(); f.unavailableCode = code; f.unavailable = 30;
+    f.bridge.Input(call);
+    Check(f.now == 5000 && !f.recovering && !f.bridge.connected() && f.sent.size() == 2);
+    Check(Decode(f.output.back()).at("error").at("message").string() ==
+          (code == 25 ? "APP_NOT_RUNNING" : "APP_UNAVAILABLE"));
+    f.bridge.Input(call); Check(Decode(f.output.back()).at("error").at("code").integer() == -32600);
+    f.unavailable = 0; f.replies.push_back(after); f.bridge.Input(read);
+    Check(f.bridge.connected() && f.sent.size() == 5 && f.sent.back() == read);
+  }
+  { Fixture f; f.Start(before); f.Park(); f.replies.push_back(after); f.cancelled = true;
+    f.bridge.Input(call); Check(f.sent.size() == 4 && Decode(f.output.back()).at("error").at("code").integer() == -32800); }
+  for (bool pending : {false,true}) {
+    Fixture f; f.Start(before);
+    if (pending) f.bridge.Input(read); else f.Park();
+    f.queued.Push(call);
+    f.queued.Push(Wrap(R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}})"));
+    f.replies.push_back(after);
+    if (pending) f.bridge.Recover(); else f.bridge.Input(read);
+    Check(f.bridge.connected() && f.sent.back() == read);
+    f.bridge.Input(f.queued.Pop());
+    const auto cancelled = Decode(f.output.back());
+    Check(cancelled.at("id").integer() == 1 && cancelled.at("error").at("code").integer() == -32800);
+    Check(cancelled.at("error").at("message").string() == "REQUEST_CANCELLED");
+    f.bridge.Input(f.queued.Pop());
+    f.bridge.Input(call);
+    Check(Decode(f.output.back()).at("error").at("code").integer() == -32600);
+    Check(std::count(f.sent.begin(), f.sent.end(), call) == 0);
+  }
+  const auto result = Encode(Decode(after).at("payload").at("result"));
+  for (const auto& invalid : {std::string("{"), std::string("{}"),
+       Wrap(R"({"id":0,"result":)" + result + "}"),
+       Wrap(R"({"jsonrpc":"1.0","id":0,"result":)" + result + "}"),
+       Wrap(R"({"jsonrpc":"2.0","result":)" + result + "}"),
+       Wrap(R"({"jsonrpc":"2.0","id":9,"result":)" + result + "}"),
+       Wrap(R"({"jsonrpc":"2.0","id":0,"error":{},"result":)" + result + "}"),
+       Wrap(R"({"jsonrpc":"2.0","id":0,"result":null})")}) {
+    for (bool pending : {false,true}) {
+      Fixture f; f.Start(before);
+      if (pending) f.bridge.Input(read); else f.Park();
+      f.replies.push_back(invalid);
+      int exitCode = 0;
+      try { if (pending) f.bridge.Recover(); else f.bridge.Input(call); }
+      catch (const BoundaryFailure& failure) { exitCode = failure.code; }
+      Check(exitCode == 23 && f.connects == 2 && f.sent.back() == init);
+      Check(f.sent.size() == (pending ? size_t{4} : size_t{3}));
+      const auto error = Decode(f.output.back());
+      Check(error.at("id").integer() == (pending ? 2 : 1));
+      Check(error.at("error").at("message").string() == "MCP_PROTOCOL");
+    }
+  }
+  for (const auto& incompatible : {Release("0.3.10",7), Release("0.3.10",6,true),
+       Release("0.3.10",6,false,"other"), Release("bad"), initializedResult}) {
+    Fixture f; f.Start(before); f.Park(); f.replies.push_back(incompatible);
+    Reject([&] { f.bridge.Input(call); });
+    Check(f.sent.size() == 3 && Decode(f.output.back()).at("error").at("message").string() == "REINITIALIZE_REQUIRED");
+  }
+}
 void Units() {
   QueueUnits();
+  UpdateUnits();
   { // A page of twenty 8 KiB instruction fields fits only with Dart's short escapes.
     Check(Encode(Json("\n\t\r\b\f\x01")) == R"("\n\t\r\b\f\u0001")");
     Fixture f; f.Start(); f.bridge.Input(call);
@@ -92,7 +186,7 @@ void Units() {
     f.bridge.Input(Wrap(R"({"jsonrpc":"2.0","id":3,"method":"ping"})"));
     f.replies.push_back(initializedResult);
     f.sendCost = 1700; // 3400 ms to initialize, 5100 after first replay.
-    Reject([&] { f.bridge.Recover(); });
+    f.bridge.Recover(); Check(!f.bridge.connected() && !f.recovering);
     Check(f.sent.size() == 7);
     Check(Decode(f.output.back()).at("error").at("message").string() == "APP_UNAVAILABLE"); }
   { Fixture f; f.Start();
@@ -153,8 +247,9 @@ void Units() {
   { Fixture f; f.Start(); f.Park(); f.replies.push_back(Wrap(R"({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"different","capabilities":{}}})"));
     Reject([&] { f.bridge.Input(call); }); Check(f.sent.size() == 3); }
   { Fixture f; f.Start(); f.Park(); f.replies.push_back(initializedResult); f.failSend = true;
-    Reject([&] { f.bridge.Input(call); }); Check(f.connects == 2); Check(f.sent.size() == 2); }
-  { Fixture f; f.Start(); f.Park(); Reject([&] { f.bridge.Input(call); }); Check(f.sent.size() == 3); }
+    f.bridge.Input(call); Check(!f.bridge.connected() && f.sent.size() == 2); }
+  { Fixture f; f.Start(); f.Park(); f.bridge.Input(call);
+    Check(!f.bridge.connected() && !f.recovering && f.now == IdleBridge::idleMs + 5000); }
   { Fixture f; f.bridge.Connect(); f.now = 300000; Reject([&] { f.bridge.Park(); }); }
   { Fixture f; f.Start(); f.bridge.Input(call); f.now = 300000; Check(!f.bridge.Park());
     f.bridge.Output(Wrap(R"({"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"INVALID_PARAMS"}})")); f.Park(); }

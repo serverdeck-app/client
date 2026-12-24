@@ -1,5 +1,7 @@
 #pragma once
 #include "mcp_boundary.h"
+#include "release_catalog.h"
+#include <algorithm>
 #include <optional>
 #include <set>
 #include <condition_variable>
@@ -119,6 +121,7 @@ struct IdleBridgePorts {
   std::function<uint64_t()> now;
   std::function<bool(const Json&)> cancelled = {};
   std::function<void(bool)> recovering = {};
+  std::function<bool(uint32_t)> waitForOwner = {};
 };
 class IdleBridge : private BridgeIdentity {
  public:
@@ -153,14 +156,25 @@ class IdleBridge : private BridgeIdentity {
     if (!connected_) {
       try { Resume(); FinishRecovery(); }
       catch (const BoundaryFailure& failure) {
-        if (request) Error(object.at("id"), Failure(failure.code));
+        if (request) {
+          seen_.insert(*request);
+          Error(object.at("id"), Failure(failure.code));
+        }
+        if (ParkUnavailable(failure.code)) return;
         throw;
       } catch (...) {
-        if (request) Error(object.at("id"), "APP_UNAVAILABLE");
-        throw BoundaryFailure{20};
+        if (request) Error(object.at("id"), "MCP_PROTOCOL");
+        throw BoundaryFailure{23};
       }
     }
     if (request) {
+      // The input worker may have queued both a request and its cancellation
+      // while a different request was restoring the pipe.
+      if (initialized_ && ports_.cancelled && ports_.cancelled(object.at("id"))) {
+        seen_.insert(*request);
+        Error(object.at("id"), "REQUEST_CANCELLED", -32800);
+        return;
+      }
       if (pending_.size() >= 16) throw BoundaryFailure{23};
       seen_.insert(*request);
       auto& item = pending_[*request];
@@ -236,9 +250,13 @@ class IdleBridge : private BridgeIdentity {
       }
       FinishRecovery();
     } catch (const BoundaryFailure& failure) {
-      FailReads(Failure(failure.code)); throw;
+      FailReads(Failure(failure.code));
+      if (!ParkUnavailable(failure.code)) throw;
+    } catch (const EndOfStream&) {
+      FailReads("APP_UNAVAILABLE");
+      ParkUnavailable(20);
     } catch (...) {
-      FailReads("APP_UNAVAILABLE"); throw BoundaryFailure{20};
+      FailReads("MCP_PROTOCOL"); throw BoundaryFailure{23};
     }
   }
  private:
@@ -256,6 +274,7 @@ class IdleBridge : private BridgeIdentity {
     switch (code) {
       case 21: return "PEER_REJECTED";
       case 22: return "AUTH_REQUIRED";
+      case 23: return "MCP_PROTOCOL";
       case 24: return "MCP_SESSION_LIMIT";
       case 25: return "APP_NOT_RUNNING";
       case 26: return "REINITIALIZE_REQUIRED";
@@ -299,13 +318,55 @@ class IdleBridge : private BridgeIdentity {
     if (frame.object().size() != 2 || frame.at("kind").string() != "mcp") InvalidJson();
     frame.at("payload").object(); return frame.at("payload");
   }
+  // Keep the entire negotiated result. Only the release may advance, and
+  // only with an explicit, stable registry contract from ServerDeck.
   static std::string Signature(const Json& response) {
     const auto& result = response.at("result");
-    Json::Object signature{{"protocolVersion",result.at("protocolVersion")},{"capabilities",result.at("capabilities")}};
-    if (result.object().count("serverInfo")) signature.emplace("version", result.at("serverInfo").at("version"));
-    if (result.object().count("_meta") && result.at("_meta").object().count("serverdeck/contractVersion"))
-      signature.emplace("contract",result.at("_meta").at("serverdeck/contractVersion"));
-    return Encode(signature);
+    if (!result.object().count("protocolVersion") || !result.object().count("capabilities")) InvalidJson();
+    return Encode(result);
+  }
+  std::string RestoreResult(const std::string& envelope) const {
+    try {
+      const auto response = Unwrap(envelope);
+      const auto& fields = response.object();
+      if (fields.size() != 3 || response.at("jsonrpc").string() != "2.0" ||
+          Encode(response.at("id")) != Encode(Decode(initialization_).at("payload").at("id")))
+        InvalidJson();
+      if (fields.count("error")) {
+        const auto& error = response.at("error");
+        if (!std::holds_alternative<int64_t>(error.at("code").value) ||
+            !std::holds_alternative<std::string>(error.at("message").value)) InvalidJson();
+        throw BoundaryFailure{26};
+      }
+      const auto& result = response.at("result");
+      if (!std::holds_alternative<std::string>(result.at("protocolVersion").value) ||
+          !std::holds_alternative<Json::Object>(result.at("capabilities").value)) InvalidJson();
+      return Encode(result);
+    } catch (const BoundaryFailure&) { throw; }
+    catch (...) { throw BoundaryFailure{23}; }
+  }
+  bool Compatible(const std::string& next) const {
+    if (next == signature_) return true;
+    try {
+      auto previous = Decode(signature_).object();
+      auto current = Decode(next).object();
+      if (current.at("protocolVersion").string() != "2025-11-25" ||
+          current.at("_meta").at("serverdeck/contractVersion").integer() <= 0 ||
+          current.at("serverInfo").at("name").string() != "ServerDeck") return false;
+      const auto release = [](Json::Object& result) {
+        auto& info = std::get<Json::Object>(result.at("serverInfo").value);
+        auto version = updates::ParseVersion(info.at("version").string());
+        info.erase("version");
+        return version;
+      };
+      return release(previous) < release(current) && Encode(previous) == Encode(current);
+    } catch (...) { return false; }
+  }
+  bool ParkUnavailable(int code) {
+    if (code != 20 && code != 25) return false;
+    ports_.disconnect(); connected_ = false;
+    if (ports_.recovering) ports_.recovering(false);
+    return true;
   }
   static std::optional<std::string> Request(const Json::Object& object) {
     if (!ValidFrame(object) || !object.count("id")) return std::nullopt;
@@ -314,13 +375,30 @@ class IdleBridge : private BridgeIdentity {
   void Resume() {
     recoveryStarted_ = ports_.now();
     if (ports_.recovering) ports_.recovering(true);
-    Connect();
-    ports_.send(initialization_);
-    const auto response = Unwrap(ports_.receive());
-    const auto original = Decode(initialization_).at("payload");
-    if (Encode(response.at("id")) != Encode(original.at("id")) || Signature(response) != signature_) throw BoundaryFailure{26};
-    ports_.send(Encode(Json::Object{{"kind","mcp"},{"payload",Json::Object{{"jsonrpc","2.0"},{"method","notifications/initialized"}}}}));
-    CheckRecoveryTime();
+    // Retry only the private handshake, never the outer request. All
+    // attempts and any read replay share one deadline.
+    for (;;) {
+      int unavailable = 20;
+      try {
+        Connect();
+        CheckRecoveryTime();
+        ports_.send(initialization_);
+        const auto next = RestoreResult(ports_.receive());
+        if (!Compatible(next)) throw BoundaryFailure{26};
+        ports_.send(Encode(Json::Object{{"kind","mcp"},{"payload",Json::Object{{"jsonrpc","2.0"},{"method","notifications/initialized"}}}}));
+        CheckRecoveryTime();
+        signature_ = next;
+        return;
+      } catch (const BoundaryFailure& failure) {
+        if (failure.code != 20 && failure.code != 25) throw;
+        unavailable = failure.code;
+      } catch (const EndOfStream&) { /* Owner closed during initialization. */ }
+      ports_.disconnect(); connected_ = false;
+      const auto elapsed = ports_.now() - recoveryStarted_;
+      if (elapsed >= 5000 || !ports_.waitForOwner ||
+          !ports_.waitForOwner(static_cast<uint32_t>(std::min<uint64_t>(200, 5000 - elapsed))) ||
+          ports_.now() - recoveryStarted_ >= 5000) throw BoundaryFailure{unavailable};
+    }
   }
   void CheckRecoveryTime() const {
     if (ports_.now() - recoveryStarted_ >= 5000) throw BoundaryFailure{20};
