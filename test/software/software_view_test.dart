@@ -393,6 +393,12 @@ void main() {
       await click(tester, 'Обновить список');
       expect(button().onPressed, isNull);
       expect(button().disabledReason, contains('.service'));
+      h.repository.state.softwareCards[id]!.service = 'docker:example';
+      await click(tester, 'Обновить список');
+      expect(button().onPressed, isNull);
+      expect(button().disabledReason, 'Только systemd');
+      expect(find.text('docker:example'), findsWidgets);
+      expect(units, ['redis@main.service']);
       h.repository.state.softwareCards[id]!.service = null;
       await click(tester, 'Обновить список');
       expect(button().disabledReason, 'Служба не указана');

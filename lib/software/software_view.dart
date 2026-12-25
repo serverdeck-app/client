@@ -705,6 +705,7 @@ class _SoftwareViewState extends State<SoftwareView> {
             _cardPage,
           )),
           layout: DeckCollectionLayout.adaptive,
+          fitContent: true,
           rows: cards,
           idOf: (card) => card.softwareId,
           selectedIds: {if (_selectedSoftwareId != null) _selectedSoftwareId!},
@@ -762,7 +763,9 @@ class _SoftwareViewState extends State<SoftwareView> {
     try {
       validateJournalTarget(JournalKind.journal, card.card.service!);
     } on ArgumentError {
-      return 'Укажите systemd unit с расширением .service';
+      return card.card.service!.startsWith('docker:')
+          ? 'Только systemd'
+          : 'Только .service';
     }
     return widget.onLogs == null ? 'Журналы недоступны' : null;
   }

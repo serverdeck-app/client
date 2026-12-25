@@ -8,6 +8,55 @@ import 'package:serverdeck/theme/brand_theme.dart';
 import '../support/component_cases.dart';
 
 void main() {
+  testWidgets('C06 fitContent measures variable rows and caps long lists', (
+    tester,
+  ) async {
+    Future<void> show(int count) async {
+      await tester.pumpWidget(
+        componentHarness(
+          DeckCollection<int>(
+            fitContent: true,
+            rows: List.generate(count, (i) => i),
+            idOf: (i) => '$i',
+            columns: [
+              DeckColumn<int>(
+                id: 'value',
+                label: 'Значение',
+                value: (i) => '$i',
+                builder: (_, i) =>
+                    SizedBox(height: i == 0 ? 140 : 60, child: Text('$i')),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final view = find.byType(CustomScrollView);
+    ScrollPosition position() => tester
+        .state<ScrollableState>(
+          find.descendant(of: view, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    await show(2);
+    expect(position().maxScrollExtent, 0);
+    expect(
+      tester.getBottomLeft(find.byKey(const ValueKey('deck-row-1'))).dy,
+      closeTo(tester.getBottomLeft(view).dy, 0.01),
+    );
+    await show(1000);
+    expect(tester.getSize(view).height, 480);
+    expect(position().maxScrollExtent, greaterThan(0));
+    expect(find.text('999'), findsNothing);
+    await tester.drag(view, const Offset(0, -320));
+    await tester.pumpAndSettle();
+    expect(position().pixels, greaterThan(0));
+    await show(2);
+    expect(position().pixels, 0);
+    expect(position().maxScrollExtent, 0);
+  });
+
   testWidgets(
     'C06 embedded list delegates scrolling to its page and keeps actions',
     (tester) async {

@@ -72,6 +72,7 @@ class DeckCollection<T> extends StatelessWidget {
     this.actions,
     this.onOpen,
     this.maxBodyHeight = 480,
+    this.fitContent = false,
     this.header,
     this.layout = DeckCollectionLayout.adaptive,
     this.showColumnLabels = true,
@@ -93,6 +94,9 @@ class DeckCollection<T> extends StatelessWidget {
   final List<Widget> Function(T)? actions;
   final ValueChanged<T>? onOpen;
   final double maxBodyHeight;
+
+  /// Size a bounded collection to its actual rows, up to [maxBodyHeight].
+  final bool fitContent;
   final Widget? header;
   final DeckCollectionLayout layout;
   final bool showColumnLabels;
@@ -181,11 +185,15 @@ class DeckCollection<T> extends StatelessWidget {
               : maxBodyHeight,
           desired,
         );
-        return SizedBox(
-          height: embedded ? null : height,
+        return ConstrainedBox(
+          constraints: embedded
+              ? const BoxConstraints()
+              : fitContent
+              ? BoxConstraints(maxHeight: maxBodyHeight)
+              : BoxConstraints.tightFor(height: height),
           child: CustomScrollView(
-            shrinkWrap: embedded,
-            primary: embedded ? false : null,
+            shrinkWrap: embedded || fitContent,
+            primary: embedded || fitContent ? false : null,
             physics: embedded ? const NeverScrollableScrollPhysics() : null,
             slivers: [
               if (notices != null)
