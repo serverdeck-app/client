@@ -83,7 +83,7 @@ void main() {
     addTearDown(platform.controller.close);
     await runtime.start();
     await tester.pumpWidget(ServerDeckApp(runtime: runtime, store: store));
-    expect(find.text('Данные недоступны'), findsWidgets);
+    expect(find.text('Данные недоступны'), findsOneWidget);
     expect(find.text('Версия ServerDeck'), findsOneWidget);
     expect(find.text('7.6.4325'), findsOneWidget);
     expect(find.text('Повторить'), findsOneWidget);

@@ -8,6 +8,42 @@ import '../ui/deck_components.dart';
 import 'monitoring_models.dart';
 import 'monitoring_owner.dart';
 
+String _emptyHistoryHint(MonitoringSnapshot? snapshot) {
+  final connection = snapshot?.connection;
+  final state = connection?.state;
+  final reason = snapshot?.statusReason;
+  if (state == ConnectionState.connected && snapshot != null) {
+    final obstruction =
+        [reason, ...snapshot.readings.values.map((r) => r.reason)]
+            .whereType<MonitoringReason>()
+            .where(
+              (r) =>
+                  r != MonitoringReason.waiting &&
+                  r != MonitoringReason.baseline,
+            )
+            .firstOrNull;
+    if (obstruction != null) {
+      final notice = _reason(obstruction, connected: true);
+      return '${notice.$1}. ${notice.$3}';
+    }
+    return 'Пока нет измерений за последний час. Дождитесь следующего сбора метрик.';
+  }
+  if (state == ConnectionState.needTrust)
+    return 'Для сбора метрик проверьте ключ сервера SSH.';
+  if (state == ConnectionState.needPassphrase)
+    return 'Для сбора метрик введите парольную фразу ключа SSH.';
+  if (connection?.failureCode case final code?) {
+    final error = OperationPresentation.of(OperationFailure(code));
+    return '${error.message} ${error.nextStep}';
+  }
+  return switch (state) {
+    ConnectionState.disconnected ||
+    ConnectionState.failed ||
+    ConnectionState.cancelled => 'Для новых измерений подключитесь к серверу.',
+    _ => 'Для сбора метрик проверьте состояние подключения SSH.',
+  };
+}
+
 class MonitoringHistoryPanel extends StatelessWidget {
   const MonitoringHistoryPanel({
     super.key,
@@ -22,6 +58,8 @@ class MonitoringHistoryPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final points = owner.history(profileId, connectionRevision);
+    final snapshot = owner.snapshot(profileId);
+    final current = snapshot.connectionRevision == connectionRevision;
     final partial = points.any(
       (p) => p.cpu == null || p.memory == null || p.disk == null,
     );
@@ -40,7 +78,10 @@ class MonitoringHistoryPanel extends StatelessWidget {
             onPressed: () => owner.retryHistory(profileId, connectionRevision),
             child: const Text('Повторить сохранение истории'),
           ),
-        ],
+        ] else if (points.every(
+          (p) => p.cpu == null && p.memory == null && p.disk == null,
+        ))
+          Text(_emptyHistoryHint(current ? snapshot : null)),
         DeckHistory(
           points: HistoryCodec.chart(points),
           maxPoints: HistoryCodec.maxPoints,
@@ -121,10 +162,12 @@ class MonitoringReadings extends StatelessWidget {
     required this.now,
     this.compact = false,
     this.detailsOnly = false,
+    this.reportedFailure,
   });
   final MonitoringSnapshot snapshot;
   final Duration now;
   final bool compact, detailsOnly;
+  final FailureCode? reportedFailure;
   @override
   Widget build(BuildContext context) {
     final connection = snapshot.connection;
@@ -144,7 +187,8 @@ class MonitoringReadings extends StatelessWidget {
     Widget noticesPanel() => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (connection?.failureCode != null)
+        if (connection?.failureCode != null &&
+            connection?.failureCode != reportedFailure)
           DeckNotice(
             title: 'Состояние подключения',
             message: OperationPresentation.of(

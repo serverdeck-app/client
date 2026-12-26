@@ -1,4 +1,8 @@
 import 'dart:collection';
+
+import 'package:serverdeck/domain/models.dart' as domain;
+import 'package:serverdeck/monitoring/monitoring_models.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -10,6 +14,64 @@ import '../fixtures/monitoring_harness.dart';
 import '../fixtures/monitoring_widgets.dart';
 
 void main() {
+  for (final entry in {
+    domain.ConnectionState.needTrust: 'проверьте ключ сервера SSH',
+    domain.ConnectionState.needPassphrase: 'введите парольную фразу ключа SSH',
+    domain.ConnectionState.disconnected: 'Для новых измерений подключитесь',
+    domain.ConnectionState.connected: 'Дождитесь следующего сбора метрик',
+  }.entries) {
+    testWidgets('empty history explains ${entry.key}', (tester) async {
+      final w = MonitoringWidgetHarness();
+      addTearDown(w.dispose);
+      w.h.add(1, connected: entry.key == domain.ConnectionState.connected);
+      w.h.port.holdCollections = true;
+      if (entry.key != domain.ConnectionState.connected) {
+        w.h.port.generations[mid(1)] = 1;
+        w.h.port.views[mid(1)] = domain.ConnectionView(state: entry.key);
+      }
+      await w.mount(tester);
+      await tester.tap(find.text('Host1'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Мониторинг'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(entry.value), findsOneWidget);
+      await w.finish(tester);
+    });
+  }
+
+  testWidgets('unsupported OS takes priority over an empty history wait', (
+    tester,
+  ) async {
+    final w = MonitoringWidgetHarness();
+    addTearDown(w.dispose);
+    w.h.add(1, connected: true);
+    w.h.port.samples[mid(1)] = Queue.of([
+      const LinuxSample.failed(MonitoringReason.unsupportedOs),
+    ]);
+    await w.mount(tester);
+    await tester.tap(find.text('Host1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Мониторинг'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Подключите Linux-сервер'), findsWidgets);
+    expect(find.textContaining('Дождитесь следующего сбора'), findsNothing);
+    await w.finish(tester);
+  });
+  testWidgets('same SSH failure has one explanation in profile settings', (
+    tester,
+  ) async {
+    final w = MonitoringWidgetHarness();
+    addTearDown(w.dispose);
+    w.h.add(1);
+    w.h.port.views[mid(1)] = const domain.ConnectionView(
+      state: domain.ConnectionState.failed,
+      failureCode: domain.FailureCode.timeout,
+    );
+    await w.mount(tester);
+    await w.openDetails(tester);
+    expect(find.text('Состояние подключения'), findsOneWidget);
+    await w.finish(tester);
+  });
   testWidgets(
     'new profile revision hides old history and retry during delayed or failed reconciliation',
     (tester) async {

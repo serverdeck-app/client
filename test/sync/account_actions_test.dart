@@ -10,6 +10,7 @@ import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/ui/deck_components.dart';
 
 import 'device_auth_test.dart' as auth;
+import 'recovery_test.dart' as recovery;
 import 'transport_test.dart' as wire;
 
 Future<void> show(WidgetTester tester, auth.Harness h) async {
@@ -122,11 +123,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(h.owner.view.phase, SyncAuthPhase.signedIn);
     expect(find.text('Ключ хранилища'), findsOneWidget);
+    expect(find.text('Синхронизация завершена.'), findsNothing);
+    expect(find.text('Вход выполнен.'), findsOneWidget);
     expect(
       find.text(wire.authorization()['user_code']! as String),
       findsNothing,
     );
     expect(find.textContaining(wire.token(1)), findsNothing);
+    recovery.serveRoot(
+      h,
+      recovery.encryptedRoot(h.repository.capture().identity),
+    );
+    await tap(tester, find.text('Проверить хранилище'));
+    expect(
+      find.textContaining('разблокируйте хранилище ключом'),
+      findsOneWidget,
+    );
+    expect(find.text('Синхронизация завершена.'), findsNothing);
     expect(h.count('/v1/vault/uploads'), 0);
     await finish(tester, h);
   });

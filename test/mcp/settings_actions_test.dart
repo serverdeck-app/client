@@ -1,9 +1,66 @@
+import 'package:flutter/material.dart';
+import 'package:serverdeck/theme/brand_theme.dart';
+import 'package:serverdeck/mcp/settings_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/mcp/settings_controller.dart';
 
 import '../fixtures/feature_harness.dart';
 
 void main() {
+  testWidgets(
+    'MCP grant names recipient, scope, expiry and revoke before consent',
+    (tester) async {
+      String? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await showDialog<String>(
+                    context: context,
+                    builder: (_) => const McpGrantDialog(),
+                  );
+                },
+                child: const Text('Выдать доступ'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Выдать доступ'));
+      await tester.pumpAndSettle();
+      expect(find.text('Имя не указано'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, '  Demo  ');
+      await tester.pumpAndSettle();
+      expect(find.text('Demo'), findsOneWidget);
+      for (final term in [
+        '90 дней',
+        'MCP → Отозвать',
+        'подтверждать ключи',
+        'управления вводом',
+        'нескольких серверах',
+        'перезапускать службы',
+        'Закрытие чата',
+      ]) {
+        expect(find.textContaining(term), findsWidgets);
+      }
+      await tester.ensureVisible(find.text('Отмена'));
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(find.text('Разрешить доступ MCP'), findsNothing);
+      expect(result, isNull);
+      await tester.tap(find.text('Выдать доступ'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Demo');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Разрешить доступ'));
+      await tester.tap(find.text('Разрешить доступ'));
+      await tester.pumpAndSettle();
+      expect(result, 'Demo');
+    },
+  );
   test(
     'disposed settings controller cannot dispatch delayed UI actions',
     () async {

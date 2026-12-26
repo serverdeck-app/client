@@ -14,6 +14,7 @@ import '../journals/journal_owner.dart';
 import '../journals/journal_view.dart';
 import '../shell/foundation_shell.dart';
 import '../theme/brand_assets.dart';
+import '../theme/brand_theme.dart';
 import '../domain/error_presentation.dart';
 import '../ui/deck_components.dart';
 import '../monitoring/monitoring_owner.dart';
@@ -403,28 +404,44 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     _promptOpen = true;
     final navigation = _navigationGeneration, controller = widget.controller;
     try {
+      // A retain challenge is issued only after the offered key matched
+      // the trusted key. Only replacement carries a separate old fingerprint.
+      final saved = c.kind == TrustKind.retain
+          ? c.fingerprint
+          : c.oldFingerprint;
       final verb = switch (c.kind) {
         TrustKind.first => 'Принять ключ',
         TrustKind.replace => 'Заменить ключ',
         TrustKind.retain => 'Сохранить прежний ключ',
       };
       final confirmed = await _confirm(
-        verb,
+        '$verb сервера SSH?',
         Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text('${c.host}:${c.port} · ${c.keyType}'),
-            if (c.oldFingerprint != null)
+            if (saved != null) ...[
               DeckKeyValue(
-                label: 'Прежний отпечаток',
-                value: c.oldFingerprint!,
+                label: 'Сохранённый отпечаток',
+                value: saved,
                 selectable: true,
+                valueStyle: BrandTypography.log,
               ),
+              DeckCopyButton(
+                value: saved,
+                label: 'Копировать сохранённый отпечаток',
+              ),
+            ],
             DeckKeyValue(
               label: 'Подтверждаемый отпечаток',
               value: c.fingerprint,
               selectable: true,
+              valueStyle: BrandTypography.log,
+            ),
+            DeckCopyButton(
+              value: c.fingerprint,
+              label: 'Копировать полученный отпечаток',
             ),
             const Text(
               'Сверьте отпечаток с доверенным источником. Решение действует для всех профилей этого адреса.',
@@ -524,6 +541,9 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
             listenable: widget.monitoring!,
             builder: (_, _) => MonitoringReadings(
               detailsOnly: true,
+              reportedFailure: c.reconnectAttempt == null
+                  ? c.failureCode
+                  : null,
               snapshot: widget.monitoring!.snapshot(p.profileId),
               now: widget.monitoring!.now,
             ),
@@ -751,21 +771,25 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     final status = _rowStatus(p);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: DeckListItem(
-        compact: true,
-        error: status.tone == DeckTone.error,
-        title: p.displayName,
-        description: '${p.username}@${p.host}:${p.port}',
-        statusLabel: _mobile || status.text ? status.label : null,
-        leading: const Icon(Icons.dns_outlined, size: 18),
-        trailing: DeckStatus(
-          label: status.label,
-          icon: status.icon,
-          iconOnly: true,
-          tone: status.tone,
+      child: Tooltip(
+        message: p.displayName,
+        excludeFromSemantics: true,
+        child: DeckListItem(
+          compact: true,
+          error: status.tone == DeckTone.error,
+          title: p.displayName,
+          description: '${p.username}@${p.host}:${p.port}',
+          statusLabel: _mobile || status.text ? status.label : null,
+          leading: const Icon(Icons.dns_outlined, size: 18),
+          trailing: DeckStatus(
+            label: status.label,
+            icon: status.icon,
+            iconOnly: true,
+            tone: status.tone,
+          ),
+          selected: c.selected == p.profileId,
+          onTap: () => unawaited(_selectServer(p.profileId)),
         ),
-        selected: c.selected == p.profileId,
-        onTap: () => unawaited(_selectServer(p.profileId)),
       ),
     );
   }
@@ -1011,9 +1035,16 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
           MonitoringControls(owner: widget.monitoring!),
         if (c.error != null) _error(c),
         if (c.selected == null)
-          const DeckNotice(
+          DeckNotice(
             title: 'Выберите сервер',
             message: 'Выберите сервер слева или добавьте новый.',
+            actions: [
+              if (!_mobile && !c.loading && c.error == null && c.items.isEmpty)
+                DeckButton(
+                  onPressed: c.pending ? null : () => _edit(),
+                  child: const Text('Добавить сервер'),
+                ),
+            ],
           ),
         if (c.selected != null && d == null)
           const DeckStatus(label: 'Загружаем сервер', pending: true),

@@ -51,7 +51,7 @@ class _McpSettingsViewState extends State<McpSettingsView> {
     final selected = await showDialog<String>(
       context: context,
       useRootNavigator: false,
-      builder: (_) => const _McpClientNameDialog(),
+      builder: (_) => const McpGrantDialog(),
     );
     if (mounted && controller == widget.controller && selected != null) {
       await controller.issue(selected, confirmed: true);
@@ -220,13 +220,13 @@ class _McpSettingsViewState extends State<McpSettingsView> {
   );
 }
 
-class _McpClientNameDialog extends StatefulWidget {
-  const _McpClientNameDialog();
+class McpGrantDialog extends StatefulWidget {
+  const McpGrantDialog({super.key});
   @override
-  State<_McpClientNameDialog> createState() => _McpClientNameDialogState();
+  State<McpGrantDialog> createState() => _GrantDialogState();
 }
 
-class _McpClientNameDialogState extends State<_McpClientNameDialog> {
+class _GrantDialogState extends State<McpGrantDialog> {
   final name = TextEditingController();
   @override
   Widget build(BuildContext context) => DeckDialogLayout(
@@ -235,8 +235,34 @@ class _McpClientNameDialogState extends State<_McpClientNameDialog> {
       title: 'Новый клиент',
       children: [
         DeckTextField(label: 'Название клиента', controller: name),
-        const Text(
-          'Клиент сможет читать и создавать SSH-профили, менять учётные данные, подключаться и подтверждать ключи серверов, открывать общие консоли, читать их вывод и отправлять команды при получении управления вводом. Также клиент сможет выполнять команды без консоли, читать результаты своих операций и запрашивать их остановку. Клиент получит доступ к карточкам ПО, журналам и истории метрик, сможет читать и менять файлы, перезапускать службы и выполнять команды сразу на нескольких серверах. Файлы и журналы могут содержать секреты. Закрытие чата не останавливает принятые команды. Разрешение действует 90 дней в текущей учётной записи Windows. Выдавайте его только доверенному клиенту.',
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: name,
+          builder: (_, value, _) => DeckKeyValue(
+            label: 'Получатель доступа',
+            value: value.text.trim().isEmpty
+                ? 'Имя не указано'
+                : value.text.trim(),
+          ),
+        ),
+        const DeckKeyValue(
+          label: 'Срок и отзыв',
+          value: '90 дней в текущей учётной записи Windows. Для отзыва откройте настройки приложения → MCP → Отозвать.',
+        ),
+        const DeckKeyValue(
+          label: 'SSH и доверие',
+          value: 'Клиент сможет читать и создавать SSH-профили, менять учётные данные, подключаться и подтверждать ключи серверов.',
+        ),
+        const DeckKeyValue(
+          label: 'Консоли и команды',
+          value: 'Клиент сможет открывать общие консоли, читать вывод и отправлять команды при получении управления вводом. Без консоли он сможет выполнять команды сразу на нескольких серверах, читать результаты своих операций и запрашивать их остановку.',
+        ),
+        const DeckKeyValue(
+          label: 'Данные и службы',
+          value: 'Клиент получит доступ к карточкам ПО, журналам и истории метрик. Он сможет читать и менять файлы и перезапускать службы.',
+        ),
+        const DeckNotice(
+          tone: DeckTone.warning,
+          message: 'Выдавайте доступ только доверенному клиенту. Файлы и журналы могут содержать секреты. Закрытие чата не останавливает принятые команды.',
         ),
       ],
     ),

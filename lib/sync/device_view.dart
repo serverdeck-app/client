@@ -12,16 +12,33 @@ import 'sync_wire.dart';
 
 enum _LeaveIntent { logout, switchAccount, revoke, reset, rebind }
 
-String _seen(int seconds) {
+Widget _seen(int seconds) {
   try {
     final time = DateTime.fromMillisecondsSinceEpoch(
       seconds * 1000,
       isUtc: true,
     ).toLocal();
     String two(int value) => value.toString().padLeft(2, '0');
-    return '${time.year}-${two(time.month)}-${two(time.day)} ${two(time.hour)}:${two(time.minute)}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DeckKeyValue(
+          label: 'Последняя активность',
+          value:
+              '${time.year}-${two(time.month)}-${two(time.day)} ${two(time.hour)}:${two(time.minute)}',
+        ),
+        DeckKeyValue(
+          label: 'Последняя активность UTC',
+          value: time.toUtc().toIso8601String(),
+          selectable: true,
+        ),
+      ],
+    );
   } catch (_) {
-    return 'Дата недоступна';
+    return const DeckKeyValue(
+      label: 'Последняя активность',
+      value: 'Дата недоступна',
+    );
   }
 }
 
@@ -343,10 +360,7 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
                   label: 'Платформа',
                   value: device.platform == 'windows' ? 'Windows' : 'Android',
                 ),
-                DeckKeyValue(
-                  label: 'Последняя активность',
-                  value: _seen(device.lastSeenAt),
-                ),
+                _seen(device.lastSeenAt),
                 if (device.id != currentDevice)
                   DeckButton(
                     key: ValueKey('sync-device-web-${device.id}'),
@@ -442,12 +456,16 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
                 const Text(
                   'Сохранённая копия остаётся локально. В новом аккаунте потребуется отдельный план и согласие на импорт. После сброса нужен новый ключ; старые зашифрованные копии не переносятся.',
                 ),
+              const Text(
+                'Дополнительно · удаление данных с этого устройства необязательно',
+              ),
               CheckboxListTile(
                 key: const ValueKey('sync-clear-local'),
                 value: _clear,
                 onChanged: ready
                     ? (value) => setState(() {
                         _clear = value ?? false;
+                        _discard = false;
                         _consent = false;
                       })
                     : null,
@@ -476,6 +494,13 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
                 ),
               const Text(
                 'Ожидающие копии сохраняются отсоединёнными при выборе сохранения. Без старого кода их нельзя расшифровать; текущие локальные SSH-данные доступны независимо от них.',
+              ),
+              DeckNotice(
+                title: 'Итог для этого устройства',
+                message: _clear
+                    ? 'Профили SSH и связанные данные будут удалены с устройства.'
+                    : 'Профили SSH и связанные данные останутся на устройстве.',
+                tone: _clear ? DeckTone.warning : DeckTone.neutral,
               ),
               CheckboxListTile(
                 key: const ValueKey('sync-disconnect-consent'),

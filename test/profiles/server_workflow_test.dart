@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show SystemChannels;
+
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/actor.dart';
@@ -207,7 +209,9 @@ final class WorkflowOperations extends Fake implements AppOperations {
             : changed
             ? 'SHA256:new-public'
             : 'SHA256:first-public',
-        oldFingerprint: changed ? pin : null,
+        oldFingerprint: changed && connectTrustKind != TrustKind.retain
+            ? pin
+            : null,
         expiresAt: 1900000000000,
         host: profile!.host,
         port: profile!.port,
@@ -1204,6 +1208,14 @@ void main() {
     (tester) async {
       final ops = WorkflowOperations();
       final c = await mount(tester, ops);
+      expect(find.text('Добавить сервер'), findsOneWidget);
+      await tester.tap(find.text('Добавить сервер'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ProfileForm), findsOneWidget);
+      await tester.ensureVisible(find.text('Отмена'));
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ProfileForm), findsNothing);
       await saveNew(tester);
       expect(ops.profile, isNotNull);
       expect(ops.connects, 1);
@@ -1266,6 +1278,39 @@ void main() {
           expect(find.text('Подтверждаемый отпечаток'), findsOneWidget);
           expect(find.byType(Dialog), findsOneWidget);
           expect(ops.replacements + ops.retentions, 0);
+          {
+            final writes = <String>[];
+            final messenger = tester.binding.defaultBinaryMessenger;
+            messenger.setMockMethodCallHandler(SystemChannels.platform, (
+              call,
+            ) async {
+              if (call.method == 'Clipboard.setData')
+                writes.add((call.arguments as Map)['text'] as String);
+              return null;
+            });
+            addTearDown(
+              () => messenger.setMockMethodCallHandler(
+                SystemChannels.platform,
+                null,
+              ),
+            );
+            for (final label in [
+              'Копировать сохранённый отпечаток',
+              'Копировать полученный отпечаток',
+            ]) {
+              final copy = find.text(label);
+              await tester.ensureVisible(copy);
+              await tester.tap(copy);
+              await tester.pumpAndSettle();
+            }
+            expect(writes, [
+              'SHA256:old-public',
+              kind == TrustKind.retain
+                  ? 'SHA256:old-public'
+                  : 'SHA256:new-public',
+            ]);
+            expect(ops.replacements + ops.retentions, 0);
+          }
           for (var i = 0; i < 2; i++) {
             await controller.refresh();
             await tester.pumpAndSettle();

@@ -92,7 +92,8 @@ class _PrivacySettingsState extends State<PrivacySettings> {
               onPressed: () => Navigator.pop(context, false),
               child: const Text('Отмена'),
             ),
-            TextButton(
+            DeckButton(
+              kind: deleting ? DeckButtonKind.danger : DeckButtonKind.primary,
               onPressed: () => Navigator.pop(context, true),
               child: Text(
                 deleting
@@ -177,7 +178,8 @@ class _PrivacySettingsState extends State<PrivacySettings> {
               onPressed: () => Navigator.pop(context, false),
               child: const Text('Отмена'),
             ),
-            TextButton(
+            DeckButton(
+              kind: DeckButtonKind.danger,
               onPressed: () => Navigator.pop(context, true),
               child: const Text('Удалить предыдущую копию'),
             ),
@@ -210,9 +212,12 @@ class _PrivacySettingsState extends State<PrivacySettings> {
               onPressed: () => Navigator.pop(context, false),
               child: const Text('Отмена'),
             ),
-            TextButton(
+            DeckButton(
+              kind: discard ? DeckButtonKind.danger : DeckButtonKind.secondary,
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Отвязать'),
+              child: Text(
+                discard ? 'Отвязать и удалить предыдущую копию' : 'Отвязать',
+              ),
             ),
           ],
         ),

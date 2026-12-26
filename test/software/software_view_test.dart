@@ -484,6 +484,12 @@ void main() {
       );
       final millis = h.repository.state.softwareEvents[ids['note']]!.createdAt;
       expect(
+        eventValue(tester, ids['note']!, 'Время события UTC').selectable,
+        isTrue,
+      );
+      final local = eventValue(tester, ids['note']!, 'Местное время').value;
+      expect(eventText(ids['note']!, local), findsNWidgets(2));
+      expect(
         eventValue(tester, ids['note']!, 'Время события UTC').value,
         DateTime.fromMillisecondsSinceEpoch(
           millis,
@@ -862,12 +868,20 @@ void main() {
       );
       expect(timestamp.value!.isUtc, isTrue);
       expect(
+        tester
+            .widgetList<DeckCopyButton>(find.byType(DeckCopyButton))
+            .singleWhere((b) => b.label == 'Копировать UTC')
+            .value,
+        timestamp.value!.toIso8601String(),
+      );
+      expect(
         timestamp.value!.millisecondsSinceEpoch,
         h.repository.state.softwareCards[id]!.updatedAt,
       );
       h.repository.state.softwareCards[id]!.updatedAt = 9007199254740991;
       await click(tester, 'Обновить список');
       expect(find.text('9007199254740991 ms UTC'), findsOneWidget);
+      expect(find.text('Копировать UTC'), findsNothing);
       expect(action(id, 'История карточки'), findsOneWidget);
     },
   );
@@ -1296,6 +1310,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Ничего не найдено'), findsOneWidget);
+      expect(find.textContaining('по запросу «Seed25»'), findsOneWidget);
+      await click(tester, 'Сбросить поиск');
+      expect(find.text('Seed0'), findsOneWidget);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(DeckSearch),
+          matching: find.byType(TextField),
+        ),
+        'Seed25',
+      );
+      await tester.pumpAndSettle();
       await click(tester, 'Далее');
       expect(
         find.descendant(of: card(ids.last), matching: find.text('Seed25')),
@@ -1465,10 +1490,27 @@ void main() {
       await click(tester, 'Отменить сообщение');
       expect(activity.blocker, isNull);
       await click(tester, 'К списку ПО');
-      await click(tester, 'Анализ сервера');
+      await click(tester, 'Подготовить задание для ИИ');
       expect(activity.blocker, UpdateBlocker.dialog);
       await tester.pumpWidget(const SizedBox());
       expect(activity.blocker, isNull);
+    },
+  );
+  testSoftwareWidgets(
+    'empty mobile inventory opens an AI draft without executing commands',
+    (tester) async {
+      final copied = <String>[];
+      await show(
+        tester,
+        mobile: true,
+        copyText: (value) async {
+          copied.add(value);
+        },
+      );
+      expect(find.text('Карточек ПО нет'), findsOneWidget);
+      await click(tester, 'Подготовить задание для ИИ');
+      expect(find.textContaining('ИИ-клиент с доступом MCP'), findsOneWidget);
+      expect(copied, isEmpty);
     },
   );
   testSoftwareWidgets('analysis is copied explicitly and invokes no shell', (
@@ -1484,7 +1526,7 @@ void main() {
       console: () => console++,
     );
     expect(copied, isEmpty);
-    await click(tester, 'Анализ сервера');
+    await click(tester, 'Подготовить задание для ИИ');
     await tester.enterText(
       find.byKey(const ValueKey('software-analysis-request')),
       'Redis',

@@ -646,22 +646,39 @@ class _SoftwareViewState extends State<SoftwareView> {
     _expandedEvents.clear();
   }
 
-  String _time(int millis) {
+  String? _utcTime(int millis) {
     try {
       return DateTime.fromMillisecondsSinceEpoch(
         millis,
         isUtc: true,
       ).toIso8601String();
     } on ArgumentError {
-      return '$millis ms UTC';
+      return null;
     }
+  }
+
+  Widget _eventUtc(int millis) {
+    final utc = _utcTime(millis);
+    return DeckKeyValue(
+      label: 'Время события UTC',
+      value: utc ?? '$millis ms UTC',
+      selectable: utc != null,
+    );
   }
 
   Widget _timestamp(int millis) {
     try {
-      return DeckTimestamp(
-        label: 'Изменено',
-        value: DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true),
+      final utc = DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DeckKeyValue(
+            label: 'Изменено · местное время',
+            value: _localTime(millis),
+          ),
+          DeckTimestamp(label: 'Изменено', value: utc),
+          DeckCopyButton(label: 'Копировать UTC', value: utc.toIso8601String()),
+        ],
       );
     } on ArgumentError {
       return DeckKeyValue(label: 'Изменено UTC', value: '$millis ms UTC');
@@ -896,7 +913,7 @@ class _SoftwareViewState extends State<SoftwareView> {
       final locale = MaterialLocalizations.of(context);
       return '${locale.formatCompactDate(time)} · ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(time), alwaysUse24HourFormat: true)}';
     } on ArgumentError {
-      return _time(millis);
+      return '$millis ms UTC';
     }
   }
 
@@ -962,7 +979,7 @@ class _SoftwareViewState extends State<SoftwareView> {
                 if (event.outcome != null) _term(event.outcome!),
                 _localTime(event.createdAt),
               ].join(' · ')
-            : '${_eventSource(event)} · ${_time(event.createdAt)}${event.outcome == null ? '' : ' · Сообщённый исход: ${_term(event.outcome!)}'}',
+            : '${_eventSource(event)} · ${_localTime(event.createdAt)}${event.outcome == null ? '' : ' · Сообщённый исход: ${_term(event.outcome!)}'}',
         selected: _expandedEvents.contains(event.eventId),
         onTap: () => _toggleEvent(event.eventId),
         trailing: MergeSemantics(
@@ -1009,9 +1026,10 @@ class _SoftwareViewState extends State<SoftwareView> {
               ),
             DeckKeyValue(label: 'Источник', value: _eventSource(event)),
             DeckKeyValue(
-              label: 'Время события UTC',
-              value: _time(event.createdAt),
+              label: 'Местное время',
+              value: _localTime(event.createdAt),
             ),
+            _eventUtc(event.createdAt),
             DeckKeyValue(
               label: 'Сообщение',
               value: _summaryText(event),
@@ -1221,7 +1239,7 @@ class _SoftwareViewState extends State<SoftwareView> {
                 itemBuilder: (_) => [
                   const PopupMenuItem(
                     value: 'analysis',
-                    child: Text('Анализ сервера'),
+                    child: Text('Подготовить задание для ИИ'),
                   ),
                   PopupMenuItem(
                     value: 'updates',
@@ -1256,11 +1274,17 @@ class _SoftwareViewState extends State<SoftwareView> {
               ),
               if (!_showHistory) ...[
                 DeckButton(
-                  onPressed: () => _setDraftState(() {
-                    _analysis = !_analysis;
-                    _copied = false;
-                  }),
-                  child: const Text('Анализ сервера'),
+                  onPressed: _pending
+                      ? null
+                      : () => _setDraftState(() {
+                          _analysis = !_analysis;
+                          _copied = false;
+                        }),
+                  child: Text(
+                    _analysis
+                        ? 'Скрыть задание для ИИ'
+                        : 'Подготовить задание для ИИ',
+                  ),
                 ),
                 DeckButton(
                   kind: DeckButtonKind.text,
@@ -1349,13 +1373,47 @@ class _SoftwareViewState extends State<SoftwareView> {
               }),
             ),
             const SizedBox(height: 8),
-            if (!_loading && _cards != null && cards.isEmpty)
-              const DeckNotice(
+            if (!_loading &&
+                _loadError == null &&
+                _cards != null &&
+                cards.isEmpty)
+              DeckNotice(
                 title: 'Карточек ПО нет',
-                message: 'Добавьте карточку или поручите анализ внешнему ИИ.',
+                message: 'Добавьте карточку или подготовьте задание для внешнего ИИ-клиента с доступом MCP.',
+                tone: DeckTone.neutral,
+                actions: [
+                  if (_mobile)
+                    DeckButton(
+                      onPressed: _pending
+                          ? null
+                          : () => _setDraftState(() {
+                              _analysis = true;
+                              _copied = false;
+                            }),
+                      child: const Text('Подготовить задание для ИИ'),
+                    ),
+                ],
               ),
-            if (!_loading && cards.isNotEmpty && visible.isEmpty)
-              const DeckCollectionState(state: DeckDataState.noResults),
+            if (!_loading &&
+                _loadError == null &&
+                cards.isNotEmpty &&
+                visible.isEmpty)
+              DeckNotice(
+                title: 'Ничего не найдено',
+                message:
+                    'На этой странице ПО нет совпадений по запросу «${_search.text}».',
+                tone: DeckTone.neutral,
+                actions: [
+                  DeckButton(
+                    onPressed: () => setState(() {
+                      _search.clear();
+                      _query = '';
+                      _resetExpansion();
+                    }),
+                    child: const Text('Сбросить поиск'),
+                  ),
+                ],
+              ),
             if (visible.isNotEmpty) _softwareTable(visible),
             if (!_mobile && selected != null) _softwareDetails(selected),
             if (_cardPage > 0 || _cards?.nextCursor != null)

@@ -331,25 +331,6 @@ class _RuntimeViewState extends State<RuntimeView> {
             widget.capabilities.supportsUpdates &&
             _updates != null)
           _restartShortcut(_updates!),
-        if (runtime.state != RuntimeState.running)
-          DeckStatus(
-            label: switch (runtime.state) {
-              RuntimeState.running => 'Приложение готово',
-              RuntimeState.starting => 'Запуск',
-              RuntimeState.storageBlocked => 'Данные недоступны',
-              _ => 'Завершение работы',
-            },
-            tone:
-                widget.capabilities == PlatformCapabilities.android &&
-                    {
-                      RuntimeState.starting,
-                      RuntimeState.shuttingDown,
-                    }.contains(runtime.state)
-                ? DeckTone.running
-                : runtime.acceptsOperations
-                ? DeckTone.available
-                : DeckTone.unavailable,
-          ),
       ],
     );
     final recovery = widget.capabilities.supportsTray && !runtime.trayAvailable

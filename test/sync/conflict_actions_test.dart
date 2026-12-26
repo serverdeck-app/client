@@ -85,6 +85,10 @@ void main() {
       await show(tester, owner);
       expect(find.text('На этом устройстве'), findsOneWidget);
       expect(find.text('В сервисе'), findsOneWidget);
+      expect(find.text('Изменения в сервисе'), findsOneWidget);
+      expect(find.text('Изменения на устройстве'), findsOneWidget);
+      expect(preview.automaticOnService!.added.profiles, 1);
+      expect(preview.automaticChanges!.added.cards, 1);
       expect(find.textContaining('private-local-name'), findsNothing);
       expect(find.textContaining('private-remote-name'), findsNothing);
       expect(find.textContaining('credential-private-sentinel'), findsNothing);
@@ -121,12 +125,24 @@ void main() {
       );
       expect(find.textContaining('Разные версии одной записи'), findsOneWidget);
       await choose(tester, SyncMergeChoice.local);
+      expect(find.text('Изменения в сервисе'), findsOneWidget);
+      expect(
+        find.textContaining('Серверы: добавить 0, изменить 1, удалить 0'),
+        findsOneWidget,
+      );
+      expect(find.text('Изменения на устройстве'), findsNothing);
       expect(
         find.textContaining('Набор сервиса будет заменён локальным целиком'),
         findsOneWidget,
       );
       await tap(tester, key('sync-merge-consent'));
       await choose(tester, SyncMergeChoice.server);
+      expect(find.text('Изменения в сервисе'), findsNothing);
+      expect(find.text('Изменения на устройстве'), findsOneWidget);
+      expect(
+        find.textContaining('Серверы: добавить 0, изменить 1, удалить 0'),
+        findsOneWidget,
+      );
       expect(
         tester.widget<CheckboxListTile>(key('sync-merge-consent')).value,
         isFalse,

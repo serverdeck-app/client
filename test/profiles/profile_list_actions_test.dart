@@ -97,6 +97,7 @@ void main() {
       await tester.pumpAndSettle();
       final row = tester.widget<DeckListItem>(find.byType(DeckListItem));
       expect(row.title, 'Fixture server');
+      expect(find.byTooltip('Fixture server'), findsWidgets);
       expect(row.description, 'root@host.invalid:22');
       expect(row.selected, isFalse);
       expect(row.onTap, isNotNull);

@@ -68,7 +68,9 @@ class _SyncQrDialogState extends State<SyncQrDialog>
       _input.clear();
       unawaited(_unlock());
     } catch (_) {
-      setState(() => _error = 'Ключ не подходит. Скопируйте строку целиком.');
+      setState(
+        () => _error = 'Ключ хранилища не подходит. Скопируйте строку целиком.',
+      );
     }
   }
 
@@ -211,7 +213,7 @@ class _SyncQrDialogState extends State<SyncQrDialog>
       title: _display
           ? 'Передать ключ'
           : _manual
-          ? 'Ввести ключ'
+          ? 'Ввести ключ хранилища'
           : 'Сканировать ключ хранилища',
       child: Column(
         mainAxisSize: MainAxisSize.min,

@@ -80,7 +80,7 @@ void main() {
       await tester.tap(find.text('Разблокировать'));
       await tester.pumpAndSettle();
       expect(
-        find.text('Ключ не подходит. Скопируйте строку целиком.'),
+        find.text('Ключ хранилища не подходит. Скопируйте строку целиком.'),
         findsWidgets,
       );
       expect(h.domain.state.syncSecrets.protectedVaultRootKey, isNull);

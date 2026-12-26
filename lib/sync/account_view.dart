@@ -490,7 +490,7 @@ class _SyncAccountViewState extends State<SyncAccountView> {
         DeckStatus(
           label: message,
           tone: view.phase == SyncAuthPhase.signedIn
-              ? DeckTone.success
+              ? DeckTone.neutral
               : {
                   SyncAuthPhase.revoked,
                   SyncAuthPhase.vaultReset,
@@ -499,6 +499,8 @@ class _SyncAccountViewState extends State<SyncAccountView> {
               ? DeckTone.warning
               : DeckTone.neutral,
         ),
+        if (!_restoring && view.phase == SyncAuthPhase.signedIn)
+          _SyncSummary(owner: widget.owner),
         if (_error != null) DeckNotice(message: _error!, tone: DeckTone.error),
         if (widget.separateDevices && view.phase == SyncAuthPhase.signedIn)
           SyncRecoveryView(
@@ -607,6 +609,54 @@ class _SyncAccountViewState extends State<SyncAccountView> {
   }
 }
 
+class _SyncSummary extends StatelessWidget {
+  const _SyncSummary({required this.owner});
+  final SyncOwner owner;
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<SyncVaultView>(
+    stream: owner.vault.changes,
+    builder: (_, _) => StreamBuilder<SyncCycleView>(
+      stream: owner.cycle?.changes,
+      builder: (_, _) {
+        final vault = owner.vault.view.phase;
+        final phase = owner.cycle?.view.phase;
+        final label = switch (vault) {
+          SyncVaultPhase.locked => 'Для синхронизации разблокируйте хранилище ключом с другого устройства.',
+          SyncVaultPhase.error =>
+            'Проверьте ошибку хранилища перед синхронизацией.',
+          SyncVaultPhase.checking ||
+          SyncVaultPhase.unlocking => 'Подготавливаем хранилище…',
+          SyncVaultPhase.unavailable => 'Хранилище пока недоступно.',
+          SyncVaultPhase.ready => switch (phase) {
+            SyncCyclePhase.conflict =>
+              'Конфликт данных. Проверьте план и выберите набор ниже.',
+            SyncCyclePhase.consent =>
+              'Проверьте план синхронизации и подтвердите выбор ниже.',
+            SyncCyclePhase.offlinePending =>
+              'Ожидается отправка изменений или повторная сверка.',
+            SyncCyclePhase.synced => 'Синхронизация завершена.',
+            SyncCyclePhase.error =>
+              'Синхронизация остановлена. Проверьте причину ниже.',
+            SyncCyclePhase.paused => 'Синхронизация на паузе.',
+            SyncCyclePhase.checking => 'Идёт сверка данных.',
+            SyncCyclePhase.publishing => 'Идёт отправка данных.',
+            SyncCyclePhase.waitingForKey =>
+              'Синхронизация ожидает ключ хранилища.',
+            null => 'Синхронизация пока недоступна.',
+          },
+        };
+        return DeckStatus(
+          label: label,
+          tone: vault == SyncVaultPhase.ready && phase == SyncCyclePhase.synced
+              ? DeckTone.success
+              : DeckTone.neutral,
+        );
+      },
+    ),
+  );
+}
+
 String _cycleError(String? code) => switch (code) {
   'NETWORK_ERROR' || 'TIMEOUT' =>
     'Сервис недоступен. Локальные данные и ожидающие изменения сохранены.',
@@ -651,9 +701,10 @@ String _bytes(int? value) {
 }
 
 String _counts(SyncMergeCounts c) =>
-    'Серверов: ${c.profiles}; карточек ПО: ${c.cards}';
+    'Серверов: ${c.profiles}, карточек ПО: ${c.cards}';
 String _delta(SyncMergeChanges c) =>
-    'Добавится: ${_counts(c.added)}. Изменится: ${_counts(c.changed)}. Удалится: ${_counts(c.removed)}.';
+    'Серверы: добавить ${c.added.profiles}, изменить ${c.changed.profiles}, удалить ${c.removed.profiles}.\n'
+    'Карточки ПО: добавить ${c.added.cards}, изменить ${c.changed.cards}, удалить ${c.removed.cards}.';
 String _conflictReason(SyncMergeConflictKind kind) => switch (kind) {
   SyncMergeConflictKind.firstDifferentId =>
     'Разные версии одной записи при подключении',
@@ -811,6 +862,11 @@ class _SyncStatusViewState extends State<SyncStatusView> {
             SyncMergeChoice.server => preview.serverChanges,
             _ => null,
           };
+    final serviceChanges = switch (_choice) {
+      SyncMergeChoice.local => preview?.localToService,
+      SyncMergeChoice.automatic => preview?.automaticOnService,
+      _ => null,
+    };
     final legacy = target?.legacyMetadataOnlyKeys ?? 0;
     return DeckFormSection(
       title: 'Состояние синхронизации',
@@ -929,11 +985,6 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                   message: 'Локальный набор будет заменён набором сервиса целиком. Локальные записи, которых нет в сервисе, будут удалены.',
                   tone: DeckTone.warning,
                 ),
-              if (changes != null)
-                DeckKeyValue(
-                  label: 'Изменения на устройстве',
-                  value: _delta(changes),
-                ),
               if (target != null)
                 DeckDiff(
                   entries: [
@@ -974,10 +1025,30 @@ class _SyncStatusViewState extends State<SyncStatusView> {
               const Text(
                 'Значения паролей и приватных ключей не показываются. Доверие к SSH-ключам проверяется отдельно на каждом устройстве.',
               ),
+              if (target != null) ...[
+                Text(switch (_choice!) {
+                  SyncMergeChoice.server =>
+                    'Заменить данные устройства набором сервиса целиком',
+                  SyncMergeChoice.local =>
+                    'Заменить данные сервиса набором устройства целиком',
+                  SyncMergeChoice.automatic =>
+                    'Объединить данные устройства и сервиса',
+                }),
+                if (changes != null)
+                  DeckKeyValue(
+                    label: 'Изменения на устройстве',
+                    value: _delta(changes),
+                  ),
+                if (serviceChanges != null)
+                  DeckKeyValue(
+                    label: 'Изменения в сервисе',
+                    value: _delta(serviceChanges),
+                  ),
+              ],
               CheckboxListTile(
                 key: const ValueKey('sync-merge-consent'),
                 value: _confirmed,
-                onChanged: chooseEnabled && _choice != null
+                onChanged: chooseEnabled && target != null
                     ? (value) => setState(() => _confirmed = value ?? false)
                     : null,
                 title: const Text(
@@ -989,7 +1060,7 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                   DeckButton(
                     key: const ValueKey('sync-merge-confirm'),
                     kind: DeckButtonKind.primary,
-                    onPressed: chooseEnabled && _confirmed && _choice != null
+                    onPressed: chooseEnabled && _confirmed && target != null
                         ? _submit
                         : null,
                     pending: _busy,

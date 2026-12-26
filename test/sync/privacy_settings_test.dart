@@ -134,6 +134,8 @@ void main() {
     await tester.ensureVisible(action);
     await tester.tap(action);
     await tester.pumpAndSettle();
+    expect(find.text('Удалить аккаунт'), findsOneWidget);
+    expect(find.textContaining('VK ID сохранятся'), findsOneWidget);
     await tester.tap(find.text('Отмена'));
     await tester.pumpAndSettle();
     expect(h.count('/v1/account/delete'), 0);

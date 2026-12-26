@@ -499,6 +499,10 @@ final class SyncMergePreview {
           ? _changes(plan.local._records, plan._automatic)
           : null,
       serverChanges = _changes(plan.local._records, plan.remote._records),
+      localToService = _changes(plan.remote._records, plan.local._records),
+      automaticOnService = plan.conflicts.isEmpty
+          ? _changes(plan.remote._records, plan._automatic)
+          : null,
       conflicts = plan.conflicts,
       remoteRevision = plan.remote.revision,
       requiresConsent = plan.requiresConsent;
@@ -506,6 +510,8 @@ final class SyncMergePreview {
   final SyncMergeCounts? merged;
   final SyncMergeChanges? automaticChanges;
   final SyncMergeChanges serverChanges;
+  final SyncMergeChanges localToService;
+  final SyncMergeChanges? automaticOnService;
   final List<SyncMergeConflict> conflicts;
   final int remoteRevision;
   final bool requiresConsent, baseUnavailable;

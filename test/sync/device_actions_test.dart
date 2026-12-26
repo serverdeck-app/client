@@ -1,4 +1,8 @@
 import 'dart:async';
+
+import 'package:serverdeck/sync/privacy_settings.dart';
+import 'package:serverdeck/sync/sync_repository.dart' show syncErasurePending;
+
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -65,7 +69,85 @@ Future<void> finish(WidgetTester t, LifecycleHarness h) async {
 bool enabled(WidgetTester t, String id) =>
     t.widget<DeckButton>(key(id)).onPressed != null;
 
+Future<void> stageTwoCopies(WidgetTester t, LifecycleHarness h) async {
+  await t.runAsync(() async {
+    final id = await h.local.feature.create();
+    await h.local.remote([h.local.stored(id)], pending: true);
+    await h.lifecycle.disconnect(await h.lifecycle.preview());
+    await h.login(
+      account: featureId(9300),
+      vault: featureId(9301),
+      device: featureId(9302),
+    );
+    await h.local.repository.stageRoot(
+      h.local.repository.capture(),
+      rootId: featureId(9310),
+      snapshotId: featureId(9311),
+      revision: 1,
+      sourceGeneration:
+          h.local.feature.repository.state.syncState.syncGeneration,
+      rootCiphertext: Uint8List(28),
+      objects: const [],
+      pending: true,
+      commitId: featureId(9312),
+    );
+  });
+}
+
 void main() {
+  testWidgets(
+    'detaching names previous copy deletion and cancellation at either dialog keeps both copies',
+    (t) async {
+      final h = await harness(t);
+      await stageTwoCopies(t, h);
+      final state = h.local.feature.repository.state;
+      state.syncState.errorCode = syncErasurePending;
+      final roots = state.syncRoots.keys.toSet();
+      expect(roots, hasLength(2));
+      await t.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(body: PrivacySettings(owner: h.owner)),
+        ),
+      );
+      Future<void> choose(String label) async {
+        final action = find.text(label).last;
+        await t.ensureVisible(action);
+        await t.tap(action);
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        await t.pumpAndSettle();
+      }
+
+      for (final proceed in [false, true]) {
+        final detach = t
+            .widgetList<DeckButton>(find.byType(DeckButton))
+            .singleWhere(
+              (button) =>
+                  button.child is Text &&
+                  (button.child as Text).data ==
+                      'Отвязать только это устройство',
+            );
+        await t.runAsync(() async {
+          unawaited(Future<void>.sync(detach.onPressed!));
+          await Future<void>.delayed(Duration.zero);
+        });
+        await t.pumpAndSettle();
+        expect(find.text('Удалить предыдущую копию'), findsOneWidget);
+        if (proceed) {
+          await choose('Удалить предыдущую копию');
+          expect(
+            find.text('Отвязать и удалить предыдущую копию'),
+            findsOneWidget,
+          );
+        }
+        await choose('Отмена');
+        expect(h.local.feature.repository.state.syncRoots.keys.toSet(), roots);
+        expect(h.local.feature.repository.state.syncState.enabled, isTrue);
+      }
+      await finish(t, h);
+    },
+  );
+
   testWidgets('Android discloses only the selected device ID locally', (
     t,
   ) async {
@@ -80,6 +162,15 @@ void main() {
     }
     await show(t, h, mobile: true);
     await tap(t, 'sync-devices-refresh');
+    final utc = DateTime.fromMillisecondsSinceEpoch(1794500000000, isUtc: true);
+    expect(find.text(utc.toIso8601String()), findsNWidgets(2));
+    expect(
+      t
+          .widgetList<DeckKeyValue>(find.byType(DeckKeyValue))
+          .where((v) => v.label == 'Последняя активность UTC')
+          .every((v) => v.selectable),
+      isTrue,
+    );
     final count = h.http.requests.length;
     final id = find.text('ID устройства').first;
     expect(find.text(featureId(9001)), findsNothing);
@@ -180,7 +271,10 @@ void main() {
       expect(find.byType(DeckPlanSummary), findsOneWidget);
       expect(find.textContaining('импорт'), findsWidgets);
       await tap(t, 'sync-disconnect-consent');
+      expect(find.textContaining('останутся на устройстве'), findsOneWidget);
       await tap(t, 'sync-clear-local');
+      expect(find.textContaining('будут удалены с устройства'), findsOneWidget);
+      expect(find.textContaining('останутся на устройстве'), findsNothing);
       expect(
         find.textContaining('Сохранённая копия остаётся локально'),
         findsNothing,
@@ -408,28 +502,7 @@ void main() {
     'second detached group blocks keep until separate old-copy choice',
     (t) async {
       final h = await harness(t);
-      await t.runAsync(() async {
-        final id = await h.local.feature.create();
-        await h.local.remote([h.local.stored(id)], pending: true);
-        await h.lifecycle.disconnect(await h.lifecycle.preview());
-        await h.login(
-          account: featureId(9300),
-          vault: featureId(9301),
-          device: featureId(9302),
-        );
-        await h.local.repository.stageRoot(
-          h.local.repository.capture(),
-          rootId: featureId(9310),
-          snapshotId: featureId(9311),
-          revision: 1,
-          sourceGeneration:
-              h.local.feature.repository.state.syncState.syncGeneration,
-          rootCiphertext: Uint8List(28),
-          objects: const [],
-          pending: true,
-          commitId: featureId(9312),
-        );
-      });
+      await stageTwoCopies(t, h);
       await show(t, h);
       await tap(t, 'sync-logout');
       await tap(t, 'sync-disconnect-consent');
