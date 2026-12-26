@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
@@ -103,10 +104,10 @@ final class Harness {
   late final wire.FakeHttp http;
   late SyncOwner owner;
   Future<SyncHttpResponse?> Function(SyncHttpRequest)? handler;
-  SyncOwner newOwner() => SyncOwner(
+  SyncOwner newOwner({PlatformBrowserPort? tab}) => SyncOwner(
     repository: repository,
     secrets: secrets,
-    browser: browser,
+    browser: tab ?? browser,
     transport: (origin) => SyncTransport(origin: origin, http: http),
     monotonicMicros: () => clock.elapsed.inMicroseconds,
   );
@@ -151,7 +152,138 @@ SyncHttpResponse remote(String code, {int status = 400}) => wire.jsonResponse({
   'request_id': wire.id(9),
 }, status: status);
 
+final class _Tab implements AuthTabPort, PlatformBrowserPort {
+  var ticket = Completer<String>();
+  var expectedRequest = 'ABCDEFGHJK';
+  final cancelled = <String>[];
+  @override
+  Future<void> cancelSignIn(String request) async {
+    cancelled.add(request);
+  }
+
+  @override
+  Future<String> signIn({required String origin, required String request}) {
+    expect(origin, wire.origin.value);
+    expect(request, expectedRequest);
+    return ticket.future;
+  }
+
+  @override
+  Future<void> openServicePage({
+    required Uri serviceOrigin,
+    required Uri page,
+  }) => throw StateError('no manual approval');
+}
+
 void main() {
+  for (final resumeAt in [0, 100, 601]) {
+    test(
+      'Auth Tab expiry releases pending login and ignores late result, resume at $resumeAt',
+      () {
+        fakeAsync((clock) {
+          final h = Harness(clock);
+          h.owner.dispose();
+          final tab = _Tab();
+          h.owner = h.newOwner(tab: tab);
+          h.handler = (request) async =>
+              request.uri.path == '/v1/device-authorizations'
+              ? wire.jsonResponse({
+                  'device_code': wire.token(tab.cancelled.isEmpty ? 2 : 3),
+                  'user_code': tab.expectedRequest,
+                  'expires_in': 600,
+                  'return_mode': 'auth_tab',
+                }, status: 201)
+              : null;
+          Future<void> start() => h.owner.beginLogin(
+            origin: wire.origin,
+            platform: 'android',
+            name: 'Android',
+          );
+          var done = false;
+          start().then((_) => done = true);
+          clock.flushMicrotasks();
+          if (resumeAt > 0) {
+            h.owner.pause(preserveDeviceAuthorization: true);
+            clock.elapse(Duration(seconds: resumeAt));
+            h.owner.resume();
+          }
+          clock.elapse(Duration(seconds: 601 - resumeAt));
+          expect(done, isTrue);
+          expect(tab.cancelled, ['ABCDEFGHJK']);
+          expect(h.owner.view.phase, SyncAuthPhase.loginRequired);
+          final old = tab.ticket;
+          tab.ticket = Completer<String>();
+          tab.expectedRequest = 'ABCDEFGHJL';
+          start();
+          clock.flushMicrotasks();
+          old.complete(wire.token(7));
+          clock.flushMicrotasks();
+          expect(h.count('/v1/device-token'), 0);
+          tab.ticket.complete(wire.token(8));
+          clock.elapse(Duration.zero);
+          expect(h.count('/v1/device-token'), 1);
+          expect(h.domain.state.syncState.enabled, isTrue);
+          h.close();
+        });
+      },
+    );
+  }
+
+  for (final cancelled in [false, true]) {
+    test('Android Auth Tab requires both secrets, cancellation=$cancelled', () {
+      fakeAsync((clock) {
+        final h = Harness(clock);
+        h.owner.dispose();
+        final tab = _Tab();
+        h.owner = h.newOwner(tab: tab);
+        final bodies = <Object?>[];
+        h.handler = (request) async {
+          bodies.add(jsonDecode(utf8.decode(request.body!)));
+          return request.uri.path == '/v1/device-authorizations'
+              ? wire.jsonResponse({
+                  'device_code': wire.token(2),
+                  'user_code': 'ABCDEFGHJK',
+                  'expires_in': 600,
+                  'return_mode': 'auth_tab',
+                }, status: 201)
+              : null;
+        };
+        h.owner
+            .beginLogin(
+              origin: wire.origin,
+              platform: 'android',
+              name: 'Android',
+            )
+            .catchError((Object error) {
+              if (!cancelled) fail('unexpected failure');
+            });
+        clock.flushMicrotasks();
+        expect(h.owner.view.userCode, isNull);
+        expect(h.owner.view.activationUri, isNull);
+        h.owner.pause(preserveDeviceAuthorization: true);
+        clock.elapse(const Duration(seconds: 10));
+        expect(h.count('/v1/device-token'), 0);
+        if (cancelled) h.owner.cancelLogin();
+        tab.ticket.complete(wire.token(8));
+        clock.flushMicrotasks();
+        h.owner.resume();
+        clock.elapse(Duration.zero);
+        expect(h.count('/v1/device-token'), cancelled ? 0 : 1);
+        expect(bodies, [
+          {
+            'platform': 'android',
+            'device_name': 'Android',
+            'return_mode': 'auth_tab',
+          },
+          if (!cancelled)
+            {'device_code': wire.token(2), 'ticket': wire.token(8)},
+        ]);
+        expect(h.domain.state.syncState.enabled, !cancelled);
+        h.close();
+      });
+    });
+  }
+
   test(
     'cancel or pause-resume before first login continuation creates no effects',
     () {

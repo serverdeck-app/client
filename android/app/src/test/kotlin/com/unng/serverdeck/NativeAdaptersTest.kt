@@ -252,4 +252,15 @@ class NativeAdaptersTest {
         fails("TIMEOUT") { sleepBounds(20,30,10) }
     }
 
+
+    @org.junit.Test fun authTabUsesOnlyFixedOriginAndCallback() {
+        val token = "A".repeat(43)
+        assertEquals("https://sync.example.test/v1/web/vk/android?user_code=ABCDEFGHJK", authTabPage("https://sync.example.test", "ABCDEFGHJK"))
+        fails("INVALID_ARGUMENT") { authTabPage("https://sync.example.test/r", "ABCDEFGHJK") }
+        fails("INVALID_ARGUMENT") { authTabPage("https://sync.example.test", "ABCDEFGHJK&") }
+        org.junit.Assert.assertNull(authTicket("com.unng.serverdeck://vk/ABCDEFGHJK?ticket=$token", "ABCDEFGHJL"))
+        assertEquals(token, authTicket("com.unng.serverdeck://vk/ABCDEFGHJK?ticket=$token", "ABCDEFGHJK"))
+        org.junit.Assert.assertNull(authTicket("com.unng.serverdeck://other/vk?ticket=$token", "ABCDEFGHJK"))
+        org.junit.Assert.assertNull(authTicket("com.unng.serverdeck://vk/ABCDEFGHJK?ticket=$token&ticket=$token", "ABCDEFGHJK"))
+    }
 }

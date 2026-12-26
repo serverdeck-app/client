@@ -68,6 +68,11 @@ abstract interface class PlatformKeyPickerPort {
   Future<Uint8List?> pickPrivateKey();
 }
 
+abstract interface class AuthTabPort {
+  Future<void> cancelSignIn(String request);
+  Future<String> signIn({required String origin, required String request});
+}
+
 abstract interface class PlatformBrowserPort {
   /// Enforce captured HTTPS origin and fixed account/activation paths before open.
   /// The only permitted activation query is user_code, never a credential/key.

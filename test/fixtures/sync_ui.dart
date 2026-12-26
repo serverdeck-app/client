@@ -60,6 +60,7 @@ Future<SyncMergePreview> uiPreview({
   int conflicts = 0,
   bool legacy = false,
   bool missingBase = false,
+  bool emptyCloud = false,
 }) async {
   final h = MergeHarness();
   await h.setup();
@@ -88,14 +89,16 @@ Future<SyncMergePreview> uiPreview({
     for (var i = 0; i < (conflicts == 0 ? 1 : conflicts); i++)
       profile(10 + i * 2, 'private-local-name'),
   ]);
-  final remote = h.remote(
-    conflicts == 0
-        ? [profile(100, 'private-remote-name'), mergeCard(200, 100)]
-        : [
-            for (var i = 0; i < conflicts; i++)
-              profile(10 + i * 2, 'private-remote-name'),
-          ],
-  );
+  final remote = emptyCloud
+      ? h.emptyRemote()
+      : h.remote(
+          conflicts == 0
+              ? [profile(100, 'private-remote-name'), mergeCard(200, 100)]
+              : [
+                  for (var i = 0; i < conflicts; i++)
+                    profile(10 + i * 2, 'private-remote-name'),
+                ],
+        );
   try {
     return await h.controller.propose(local: local, remote: remote);
   } finally {

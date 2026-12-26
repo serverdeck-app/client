@@ -48,6 +48,40 @@ Future<void> finish(WidgetTester tester, CycleActionsFake owner) async {
 
 void main() {
   testWidgets(
+    'empty cloud shows encrypted upload only and stale button cannot consent to a new snapshot',
+    (tester) async {
+      final preview = await uiPreview(emptyCloud: true);
+      final owner = CycleActionsFake(
+        SyncCycleView(SyncCyclePhase.consent, preview: preview),
+      );
+      await show(tester, owner);
+      expect(find.text('Первая синхронизация'), findsOneWidget);
+      expect(find.textContaining('в зашифрованном виде'), findsOneWidget);
+      expect(
+        find.text('Локальные данные останутся без изменений.'),
+        findsOneWidget,
+      );
+      expect(find.byType(DeckPlanSummary), findsNothing);
+      expect(
+        find.byType(DropdownButtonFormField<SyncMergeChoice>),
+        findsNothing,
+      );
+      expect(key('sync-merge-consent'), findsNothing);
+      final old = tester
+          .widget<DeckButton>(key('sync-merge-confirm'))
+          .onPressed!;
+      final next = await uiPreview(emptyCloud: true);
+      owner.emit(SyncCycleView(SyncCyclePhase.consent, preview: next));
+      await tester.pumpAndSettle();
+      old();
+      expect(owner.confirmations, isEmpty);
+      await tap(tester, key('sync-merge-confirm'));
+      expect(owner.confirmations, [(next, SyncMergeChoice.automatic)]);
+      await finish(tester, owner);
+    },
+  );
+
+  testWidgets(
     'offline projection shows pending size count last success and safe retry reason',
     (tester) async {
       final owner = CycleActionsFake(
@@ -76,7 +110,7 @@ void main() {
   );
 
   testWidgets(
-    'first composition displays safe counts and requires checkbox before automatic choice',
+    'first composition displays safe counts and uses a single explicit action',
     (tester) async {
       final preview = await uiPreview();
       final owner = CycleActionsFake(
@@ -92,11 +126,11 @@ void main() {
       expect(find.textContaining('private-local-name'), findsNothing);
       expect(find.textContaining('private-remote-name'), findsNothing);
       expect(find.textContaining('credential-private-sentinel'), findsNothing);
+      expect(key('sync-merge-consent'), findsNothing);
       expect(
-        tester.widget<DeckButton>(key('sync-merge-confirm')).onPressed,
-        isNull,
+        find.byType(DropdownButtonFormField<SyncMergeChoice>),
+        findsNothing,
       );
-      await tap(tester, key('sync-merge-consent'));
       await tap(tester, key('sync-merge-confirm'));
       expect(owner.confirmations, [(preview, SyncMergeChoice.automatic)]);
       expect(
@@ -165,11 +199,13 @@ void main() {
   testWidgets(
     'new preview resets checkbox and choice; old acceptance never authorizes it',
     (tester) async {
-      final first = await uiPreview(), next = await uiPreview(conflicts: 1);
+      final first = await uiPreview(conflicts: 1),
+          next = await uiPreview(conflicts: 1);
       final owner = CycleActionsFake(
         SyncCycleView(SyncCyclePhase.consent, preview: first),
       );
       await show(tester, owner);
+      await choose(tester, SyncMergeChoice.local);
       await tap(tester, key('sync-merge-consent'));
       owner.emit(SyncCycleView(SyncCyclePhase.conflict, preview: next));
       await tester.pumpAndSettle();
@@ -200,17 +236,13 @@ void main() {
     owner.onConfirm = () async =>
         throw const OperationFailure(FailureCode.conflict);
     await show(tester, owner);
-    await tap(tester, key('sync-merge-consent'));
     await tap(tester, key('sync-merge-confirm'));
-    expect(find.textContaining('План устарел'), findsOneWidget);
+    expect(find.textContaining('Данные изменились'), findsOneWidget);
     expect(
       tester.widget<DeckButton>(key('sync-merge-confirm')).onPressed,
       isNull,
     );
-    expect(
-      tester.widget<CheckboxListTile>(key('sync-merge-consent')).onChanged,
-      isNull,
-    );
+    expect(key('sync-merge-consent'), findsNothing);
     await tap(tester, key('sync-retry'));
     expect(owner.retries, 1);
     expect(owner.confirmations.length, 1);
@@ -284,7 +316,6 @@ void main() {
       final gate = Completer<void>();
       old.onConfirm = () => gate.future;
       await show(tester, old);
-      await tap(tester, key('sync-merge-consent'));
       await tap(tester, key('sync-merge-confirm'));
       expect(
         tester.widget<DeckButton>(key('sync-merge-confirm')).onPressed,
@@ -297,10 +328,7 @@ void main() {
       gate.completeError(StateError('private-error-sentinel'));
       await tester.pumpAndSettle();
       expect(find.textContaining('private-error-sentinel'), findsNothing);
-      expect(
-        tester.widget<CheckboxListTile>(key('sync-merge-consent')).value,
-        isFalse,
-      );
+      expect(key('sync-merge-consent'), findsNothing);
       expect(next.confirmations, isEmpty);
       await finish(tester, next);
       await old.dispose();

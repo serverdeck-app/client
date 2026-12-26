@@ -1,5 +1,6 @@
 package com.unng.serverdeck
 
+import androidx.browser.auth.AuthTabIntent
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -42,6 +43,18 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
     private var metadata: AtomicMetadata? = null
     private var keys: LocalKeys? = null
     private var lease: WorkspaceLease? = null
+    private var login: NativeReply? = null
+    private var loginRequest: String? = null
+    private var loginCode = 5831
+    private val expireLogin = Runnable { cancelLogin() }
+    private fun cancelLogin() {
+        main.removeCallbacks(expireLogin)
+        val pending = login
+        login = null
+        loginRequest = null
+        AuthReturnActivity.clear(this)
+        pending?.error("BROWSER_UNAVAILABLE")
+    }
     var resumed = false
     init { channel.setMethodCallHandler { call, result ->
         val reply = NativeReply(result, live::get)
@@ -96,6 +109,28 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
                     exact(args, setOf("version", "ownerEpoch"))
                     queue(reply) { StatFs(root!!.path).availableBytes }
                 }
+                "browser.cancelLogin" -> {
+                    exact(args, setOf("version", "ownerEpoch", "request"))
+                    val request = args["request"] as? String ?: throw NativeFailure("INVALID_ARGUMENT")
+                    if (loginRequest == request) cancelLogin()
+                    reply.success(null)
+                }
+                "browser.login" -> {
+                    exact(args, setOf("version", "ownerEpoch", "serviceOrigin", "request"))
+                    if (!resumed || login != null) throw NativeFailure("BROWSER_UNAVAILABLE")
+                    val page = authTabPage(args["serviceOrigin"] as? String ?: "", args["request"] as? String ?: "")
+                    val intent = AuthTabIntent.Builder().build().intent.apply {
+                        data = Uri.parse(page)
+                        putExtra(AuthTabIntent.EXTRA_REDIRECT_SCHEME, "com.unng.serverdeck")
+                    }
+                    loginRequest = args["request"] as String
+                    loginCode = if (loginCode >= 8000) 5831 else loginCode + 1
+                    AuthReturnActivity.watch(this)
+                    login = reply
+                    main.postDelayed(expireLogin, 600000L)
+                    try { activity.startActivityForResult(intent, loginCode) }
+                    catch (_: Exception) { cancelLogin() }
+                }
                 "browser.open" -> {
                     exact(args, setOf("version", "ownerEpoch", "serviceOrigin", "page"))
                     if (!resumed) throw NativeFailure("BROWSER_UNAVAILABLE")
@@ -111,10 +146,10 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
                     picker.start(reply)
                 }
                 "credential.cancelPick" -> { exact(args, setOf("version", "ownerEpoch")); picker.cancel(); reply.success(null) }
-                "platform.stopAdmission" -> { exact(args, setOf("version", "ownerEpoch")); stopped.set(true); picker.cancel(); reply.success(null) }
+                "platform.stopAdmission" -> { exact(args, setOf("version", "ownerEpoch")); stopped.set(true); cancelLogin(); picker.cancel(); reply.success(null) }
                 "platform.drain" -> { exact(args, setOf("version", "ownerEpoch")); queue(reply, true) { null } }
                 "platform.dispose" -> {
-                    exact(args, setOf("version", "ownerEpoch")); stopped.set(true); picker.dispose()
+                    exact(args, setOf("version", "ownerEpoch")); stopped.set(true); cancelLogin(); picker.dispose()
                     queue(reply, true) { releaseLease(); worker.shutdown(); null }
                 }
                 else -> throw NativeFailure("INVALID_ARGUMENT")
@@ -161,10 +196,25 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
     }
     private fun context(): Map<String, Any> = mapOf("version" to 1, "ownerEpoch" to epoch, "dataRoot" to root!!.path, "platform" to "android")
     private fun releaseLease() { lease?.close(); lease = null }
-    fun activityResult(code: Int, result: Int, data: Intent?): Boolean = picker.result(code, result, data)
+    fun receiveLogin(uri: String?, fromTab: Boolean): Boolean {
+        val pending = login ?: return false
+        val ticket = authTicket(uri, loginRequest) ?: return false
+        main.removeCallbacks(expireLogin)
+        login = null
+        loginRequest = null
+        AuthReturnActivity.clear(this)
+        if (!fromTab) activity.finishActivity(loginCode)
+        pending.success(ticket)
+        return true
+    }
+    fun activityResult(code: Int, result: Int, data: Intent?): Boolean {
+        if (code != loginCode || login == null) return picker.result(code, result, data)
+        if (result != AuthTabIntent.RESULT_OK || !receiveLogin(data?.dataString, true)) cancelLogin()
+        return true
+    }
     fun cleanup() {
         if (!live.compareAndSet(true, false)) return
-        stopped.set(true); picker.dispose(); channel.setMethodCallHandler(null)
+        stopped.set(true); cancelLogin(); picker.dispose(); channel.setMethodCallHandler(null)
         try { worker.execute { try { releaseLease() } catch (_: Exception) {} } } catch (_: java.util.concurrent.RejectedExecutionException) {}
         worker.shutdown()
     }

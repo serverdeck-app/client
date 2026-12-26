@@ -268,6 +268,8 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
 String _authError(String? code) => switch (code) {
   'NETWORK_ERROR' ||
   'TIMEOUT' => 'Сервис недоступен. Локальные данные сохранены.',
+  'BROWSER_UNAVAILABLE' =>
+    'Вход отменён или браузер не вернул результат. Повторите вход через VK ID.',
   'access_denied' => 'Подключение не подтверждено в браузере.',
   'expired_token' => 'Время подтверждения истекло. Начните вход заново.',
   'device_limit' => 'Достигнут лимит устройств. Проверьте устройства в вебе.',
@@ -468,7 +470,9 @@ class _SyncAccountViewState extends State<SyncAccountView> {
             SyncAuthPhase.disabled => 'Синхронизация выключена. Локальные серверы доступны без аккаунта.',
             SyncAuthPhase.starting => 'Открываем вход через браузер…',
             SyncAuthPhase.awaitingApproval =>
-              'Подтвердите подключение этого устройства в браузере.',
+              view.userCode == null
+                  ? 'Завершите вход через VK ID. Вы вернётесь в ServerDeck автоматически.'
+                  : 'Подтвердите подключение этого устройства в браузере.',
             SyncAuthPhase.protecting => 'Сохраняем защищённый вход…',
             SyncAuthPhase.signedIn => 'Вход выполнен.',
             SyncAuthPhase.disconnectRequired => 'Выход не завершён. Локальные данные сохранены. Завершите выход в управлении аккаунтом.',
@@ -582,7 +586,11 @@ class _SyncAccountViewState extends State<SyncAccountView> {
                       ? _login
                       : null,
                   pending: _busy,
-                  child: const Text('Войти через браузер для синхронизации'),
+                  child: Text(
+                    widget.platform == 'android'
+                        ? 'Войти через VK ID'
+                        : 'Войти через браузер для синхронизации',
+                  ),
                 ),
               if (inProgress)
                 DeckButton(
@@ -631,8 +639,7 @@ class _SyncSummary extends StatelessWidget {
           SyncVaultPhase.ready => switch (phase) {
             SyncCyclePhase.conflict =>
               'Конфликт данных. Проверьте план и выберите набор ниже.',
-            SyncCyclePhase.consent =>
-              'Проверьте план синхронизации и подтвердите выбор ниже.',
+            SyncCyclePhase.consent => 'Подтвердите синхронизацию ниже.',
             SyncCyclePhase.offlinePending =>
               'Ожидается отправка изменений или повторная сверка.',
             SyncCyclePhase.synced => 'Синхронизация завершена.',
@@ -801,7 +808,9 @@ class _SyncStatusViewState extends State<SyncStatusView> {
           _confirmed = false;
           _stale =
               error is OperationFailure && error.code == FailureCode.conflict;
-          _error = _stale ? 'План устарел. Обновите его и подтвердите заново.' : 'Не удалось выполнить действие. Проверьте состояние синхронизации и повторите попытку.';
+          _error = _stale
+              ? 'Данные изменились. Обновите сведения и подтвердите заново.'
+              : 'Не удалось выполнить действие. Проверьте состояние синхронизации и повторите попытку.';
         });
     } finally {
       if (mounted && owner == widget.owner && generation == _generation)
@@ -809,10 +818,11 @@ class _SyncStatusViewState extends State<SyncStatusView> {
     }
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit(SyncMergePreview shown) async {
     final preview = _preview, choice = _choice;
     if (_stale ||
-        !_confirmed ||
+        !identical(shown, preview) ||
+        (shown.conflicts.isNotEmpty && !_confirmed) ||
         preview == null ||
         choice == null ||
         !identical(preview, widget.owner.view.preview))
@@ -828,7 +838,7 @@ class _SyncStatusViewState extends State<SyncStatusView> {
       SyncCyclePhase.waitingForKey =>
         'Для синхронизации нужно разблокировать хранилище.',
       SyncCyclePhase.checking => 'Сверяем данные между устройством и сервисом…',
-      SyncCyclePhase.consent => 'Нужно согласие на выбранный набор данных.',
+      SyncCyclePhase.consent => 'Синхронизация ожидает подтверждения.',
       SyncCyclePhase.conflict =>
         'Обнаружен конфликт. Выберите целый согласованный набор.',
       SyncCyclePhase.publishing => 'Передаём зашифрованные изменения…',
@@ -868,6 +878,37 @@ class _SyncStatusViewState extends State<SyncStatusView> {
       _ => null,
     };
     final legacy = target?.legacyMetadataOnlyKeys ?? 0;
+    final simple = preview != null && preview.conflicts.isEmpty;
+    final first = simple && preview.remoteRevision == 0;
+    final cancel = DeckButton(
+      key: const ValueKey('sync-merge-cancel'),
+      onPressed: actionable
+          ? () {
+              widget.owner.cancelPreview();
+              setState(() {
+                _confirmed = false;
+                _error = null;
+              });
+            }
+          : null,
+      child: Text(simple ? 'Отмена' : 'Отменить выбор'),
+    );
+    final warnings = <Widget>[
+      if (preview?.baseUnavailable == true)
+        const DeckNotice(
+          message: 'Исходная общая версия недоступна. Проверьте новый состав данных целиком перед согласованием.',
+          tone: DeckTone.warning,
+        ),
+      if (legacy > 0)
+        DeckNotice(
+          message:
+              'Ключей со старым зашифрованным форматом: $legacy. При переносе проверена только открытая метаинформация; окончательная проверка будет при локальном вводе passphrase.',
+          tone: DeckTone.warning,
+        ),
+      const Text(
+        'Значения паролей и приватных ключей не показываются. Доверие к SSH-ключам проверяется отдельно на каждом устройстве.',
+      ),
+    ];
     return DeckFormSection(
       title: 'Состояние синхронизации',
       children: [
@@ -882,18 +923,20 @@ class _SyncStatusViewState extends State<SyncStatusView> {
               ? DeckTone.warning
               : DeckTone.neutral,
         ),
-        DeckKeyValue(
-          label: 'Локальные правки без подтверждения',
-          value: '${view.pendingChanges}',
-        ),
-        DeckKeyValue(
-          label: 'Размер подготовленного зашифрованного набора',
-          value: _bytes(view.pendingBytes),
-        ),
-        DeckKeyValue(
-          label: 'Последний успех',
-          value: _lastSuccess(view.lastSuccessUtc),
-        ),
+        if (!simple) ...[
+          DeckKeyValue(
+            label: 'Локальные правки без подтверждения',
+            value: '${view.pendingChanges}',
+          ),
+          DeckKeyValue(
+            label: 'Размер подготовленного зашифрованного набора',
+            value: _bytes(view.pendingBytes),
+          ),
+          DeckKeyValue(
+            label: 'Последний успех',
+            value: _lastSuccess(view.lastSuccessUtc),
+          ),
+        ],
         if (view.errorCode != null)
           DeckNotice(
             message: _cycleError(view.errorCode),
@@ -906,17 +949,79 @@ class _SyncStatusViewState extends State<SyncStatusView> {
             'Следующий повтор не раньше чем через ${view.retryAfterSeconds} с.',
           ),
         if (_error != null) DeckNotice(message: _error!, tone: DeckTone.error),
-        DeckButton(
-          key: const ValueKey('sync-retry'),
-          onPressed: actionable
-              ? () => _invoke((owner) => owner.retry())
-              : null,
-          pending: _busy,
-          child: Text(
-            preview == null ? 'Повторить синхронизацию' : 'Обновить план',
+        if (!simple || _stale)
+          DeckButton(
+            key: const ValueKey('sync-retry'),
+            onPressed: actionable
+                ? () => _invoke((owner) => owner.retry())
+                : null,
+            pending: _busy,
+            child: Text(
+              preview == null
+                  ? 'Повторить синхронизацию'
+                  : simple
+                  ? 'Обновить сведения'
+                  : 'Обновить план',
+            ),
           ),
-        ),
-        if (preview != null)
+        if (simple) ...[
+          Text(first ? 'Первая синхронизация' : 'Синхронизация с облаком'),
+          if (first) ...[
+            Text(
+              preview.local.profiles == 0 && preview.local.cards == 0
+                  ? 'На устройстве и в облаке пока нет данных. Новые записи будут синхронизироваться автоматически.'
+                  : 'Облачное хранилище пусто. В него будут загружены в зашифрованном виде профили SSH с данными для подключения и карточки ПО.',
+            ),
+            DeckKeyValue(
+              label: 'Будет загружено',
+              value: _counts(preview.local),
+            ),
+            const Text('Локальные данные останутся без изменений.'),
+          ] else ...[
+            const Text(
+              'Совместимые данные будут объединены. Профили SSH с данными для подключения и карточки ПО передаются в зашифрованном виде.',
+            ),
+            DeckKeyValue(
+              label: 'На этом устройстве',
+              value: _counts(preview.local),
+            ),
+            DeckKeyValue(label: 'В сервисе', value: _counts(preview.server)),
+            if (changes != null)
+              DeckKeyValue(
+                label: 'Изменения на устройстве',
+                value: _delta(changes),
+              ),
+            if (serviceChanges != null)
+              DeckKeyValue(
+                label: 'Изменения в сервисе',
+                value: _delta(serviceChanges),
+              ),
+            if (target != null)
+              DeckKeyValue(
+                label: 'После синхронизации',
+                value: _counts(target),
+              ),
+          ],
+          ...warnings,
+          DeckActions(
+            children: [
+              DeckButton(
+                key: const ValueKey('sync-merge-confirm'),
+                kind: DeckButtonKind.primary,
+                onPressed: chooseEnabled && target != null
+                    ? () => _submit(preview)
+                    : null,
+                pending: _busy,
+                child: Text(
+                  preview.baseUnavailable || !preview.requiresConsent
+                      ? 'Подтвердить синхронизацию'
+                      : 'Включить синхронизацию',
+                ),
+              ),
+              cancel,
+            ],
+          ),
+        ] else if (preview != null)
           DeckPlanSummary.content(
             children: [
               DeckKeyValue(
@@ -924,11 +1029,6 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                 value: _counts(preview.local),
               ),
               DeckKeyValue(label: 'В сервисе', value: _counts(preview.server)),
-              if (preview.baseUnavailable)
-                const DeckNotice(
-                  message: 'Исходная общая версия недоступна. Проверьте новый состав данных целиком перед согласованием.',
-                  tone: DeckTone.warning,
-                ),
               if (preview.conflicts.isNotEmpty) ...[
                 Text('Причин конфликта: ${preview.conflicts.length}'),
                 for (final conflict in preview.conflicts.take(
@@ -953,11 +1053,6 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                   labelText: 'Какой набор использовать',
                 ),
                 items: [
-                  if (preview.merged != null)
-                    const DropdownMenuItem(
-                      value: SyncMergeChoice.automatic,
-                      child: Text('Объединить совместимые изменения'),
-                    ),
                   const DropdownMenuItem(
                     value: SyncMergeChoice.local,
                     child: Text('Использовать локальный набор'),
@@ -1016,15 +1111,7 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                     ),
                   ],
                 ),
-              if (legacy > 0)
-                DeckNotice(
-                  message:
-                      'Ключей со старым зашифрованным форматом: $legacy. При переносе проверена только открытая метаинформация; окончательная проверка будет при локальном вводе passphrase.',
-                  tone: DeckTone.warning,
-                ),
-              const Text(
-                'Значения паролей и приватных ключей не показываются. Доверие к SSH-ключам проверяется отдельно на каждом устройстве.',
-              ),
+              ...warnings,
               if (target != null) ...[
                 Text(switch (_choice!) {
                   SyncMergeChoice.server =>
@@ -1061,24 +1148,12 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                     key: const ValueKey('sync-merge-confirm'),
                     kind: DeckButtonKind.primary,
                     onPressed: chooseEnabled && _confirmed && target != null
-                        ? _submit
+                        ? () => _submit(preview)
                         : null,
                     pending: _busy,
                     child: const Text('Применить выбранный набор'),
                   ),
-                  DeckButton(
-                    key: const ValueKey('sync-merge-cancel'),
-                    onPressed: actionable
-                        ? () {
-                            widget.owner.cancelPreview();
-                            setState(() {
-                              _confirmed = false;
-                              _error = null;
-                            });
-                          }
-                        : null,
-                    child: const Text('Отменить выбор'),
-                  ),
+                  cancel,
                 ],
               ),
             ],

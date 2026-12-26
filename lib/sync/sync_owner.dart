@@ -84,9 +84,10 @@ final class _DeviceLogin {
       polling = false,
       suspended = false,
       invalid = false;
-  String? browserError;
+  String? browserError, ticket;
   void cancel() {
     invalid = true;
+    ticket = null;
     if (!browserFinished.isCompleted) browserFinished.complete();
   }
 }
@@ -262,8 +263,8 @@ final class SyncOwner implements SyncCycleAccess {
       accountId: _fence?.identity.accountId,
       deviceId: _fence?.identity.deviceId,
       vaultId: _fence?.identity.vaultId,
-      userCode: flow?.userCode,
-      activationUri: flow?.completeUri,
+      userCode: flow?.authTab == true ? null : flow?.userCode,
+      activationUri: flow?.authTab == true ? null : flow?.completeUri,
       errorCode: error,
     );
     _changes.add(_view);
@@ -273,6 +274,7 @@ final class SyncOwner implements SyncCycleAccess {
     OperationFailure() => error.code.wire,
     SyncRemoteFailure() => error.code,
     SyncTransportCancelled() => 'SYNC_CANCELLED',
+    CodedPlatformFailure(code: 'BROWSER_UNAVAILABLE') => 'BROWSER_UNAVAILABLE',
     _ => 'AUTH_FAILED',
   };
   SyncTransport _makeTransport(SyncServiceOrigin origin) {
@@ -287,6 +289,13 @@ final class SyncOwner implements SyncCycleAccess {
   void _dropDeviceLogin() {
     final login = _deviceLogin;
     _deviceLogin = null;
+    if (login != null &&
+        login.authorization.authTab &&
+        !login.browserFinished.isCompleted) {
+      (browser as AuthTabPort)
+          .cancelSignIn(login.authorization.userCode)
+          .ignore();
+    }
     login?.cancel();
     _cancelPoll?.call();
     _cancelPoll = null;
@@ -472,7 +481,11 @@ final class SyncOwner implements SyncCycleAccess {
     _DeviceLogin? created;
     try {
       final start = _now();
+      final tab = platform == 'android' && browser is AuthTabPort
+          ? browser as AuthTabPort
+          : null;
       final flow = await _transport!.beginDevice(
+        authTab: tab != null,
         platform: platform,
         name: name,
         cancel: _cancel,
@@ -492,17 +505,29 @@ final class SyncOwner implements SyncCycleAccess {
       _emit(SyncAuthPhase.awaitingApproval, flow: flow);
       _deviceGuard(epoch, login);
       try {
-        await browser.openServicePage(
-          serviceOrigin: Uri.parse(origin.value),
-          page: flow.completeUri,
-        );
+        if (tab != null) {
+          _armTabExpiry(epoch, login);
+          final ticket = await Future.any<String?>([
+            tab.signIn(origin: origin.value, request: flow.userCode),
+            login.browserFinished.future.then<String?>((_) => null),
+          ]);
+          if (login.invalid) return;
+          if (!identical(login, _deviceLogin))
+            throw const SyncTransportCancelled();
+          login.ticket = SyncWire.token(ticket);
+        } else
+          await browser.openServicePage(
+            serviceOrigin: Uri.parse(origin.value),
+            page: flow.completeUri,
+          );
         // The same frame may be suspended or waiting for browser acknowledgement
         // in a later foreground epoch. Only record the private open outcome here.
         if (identical(login, _deviceLogin) && !login.invalid && !_disposed) {
           login.browserOpened = true;
-          login.nextAt = _now() + login.interval * 1000000;
+          login.nextAt = _now() + (flow.authTab ? 0 : login.interval * 1000000);
         }
       } catch (error) {
+        if (tab != null && login.invalid) return;
         if (identical(login, _deviceLogin) && !login.invalid)
           login.browserError = _safe(error);
         rethrow;
@@ -524,6 +549,21 @@ final class SyncOwner implements SyncCycleAccess {
       }
       rethrow;
     }
+  }
+
+  void _armTabExpiry(int epoch, _DeviceLogin login) {
+    _cancelPoll?.call();
+    _cancelPoll = _authPollSchedule(
+      Duration(microseconds: login.expires - _now()),
+      () {
+        if (_current(epoch) &&
+            identical(login, _deviceLogin) &&
+            !login.browserFinished.isCompleted) {
+          _dropDeviceLogin();
+          _emit(SyncAuthPhase.loginRequired, error: 'expired_token');
+        }
+      },
+    );
   }
 
   void _schedulePoll(int epoch, _DeviceLogin login) {
@@ -556,6 +596,7 @@ final class SyncOwner implements SyncCycleAccess {
           true; // cancellation after this point may have consumed code
       final session = await _transport!.pollDevice(
         login.authorization.deviceCode,
+        ticket: login.ticket,
         cancel: _cancel,
       );
       _deviceGuard(epoch, login);
@@ -628,6 +669,7 @@ final class SyncOwner implements SyncCycleAccess {
         return;
       }
       if (error is SyncRemoteFailure &&
+          !login.authorization.authTab &&
           {'authorization_pending', 'slow_down'}.contains(error.code)) {
         if (error.code == 'slow_down')
           login.interval = (login.interval + 5).clamp(5, 60);
@@ -995,7 +1037,24 @@ final class SyncOwner implements SyncCycleAccess {
           return;
         }
         _emit(SyncAuthPhase.awaitingApproval, flow: login.authorization);
-        await login.browserFinished.future;
+        if (login.authorization.authTab && !login.browserFinished.isCompleted) {
+          _armTabExpiry(epoch, login);
+          // A new pause ends this foreground pass, but keeps the original tab.
+          final interrupted = Completer<void>();
+          final unsubscribe = _cancel.listen(interrupted.complete);
+          try {
+            await Future.any([
+              login.browserFinished.future,
+              interrupted.future,
+            ]);
+          } finally {
+            unsubscribe();
+          }
+          if (login.invalid || epoch != _epoch) return;
+        } else {
+          await login.browserFinished.future;
+          if (login.authorization.authTab && login.invalid) return;
+        }
         _deviceGuard(epoch, login);
         if (!login.browserOpened) {
           _dropDeviceLogin();

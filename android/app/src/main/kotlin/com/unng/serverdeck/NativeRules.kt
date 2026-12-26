@@ -130,3 +130,16 @@ internal fun sleepBounds(awakeBeforeNanos: Long, elapsedNanos: Long, awakeAfterN
     return Pair((elapsedNanos - awakeAfterNanos) / 1000 - 1,
         (elapsedNanos - awakeBeforeNanos) / 1000 + 1)
 }
+
+internal fun authTabPage(origin: String, request: String): String {
+    servicePage(origin, "$origin/devices")
+    if (!Regex("[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}").matches(request)) throw NativeFailure("INVALID_ARGUMENT")
+    return "$origin/v1/web/vk/android?user_code=$request"
+}
+
+internal fun authTicket(uri: String?, request: String?): String? {
+    if (request == null || !Regex("[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}").matches(request)) return null
+    val prefix = "com.unng.serverdeck://vk/$request?ticket="
+    if (uri == null || !uri.startsWith(prefix)) return null
+    return uri.substring(prefix.length).takeIf { Regex("[A-Za-z0-9_-]{43}").matches(it) }
+}

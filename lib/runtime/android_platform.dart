@@ -37,6 +37,7 @@ final class AndroidPlatform
         PlatformSecretPort,
         PlatformKeyPickerPort,
         PlatformBrowserPort,
+        AuthTabPort,
         PlatformStoragePort,
         PlatformLifecyclePort {
   AndroidPlatform({
@@ -294,6 +295,23 @@ final class AndroidPlatform
     } finally {
       _picking = false;
     }
+  }
+
+  @override
+  Future<void> cancelSignIn(String request) async {
+    await _invoke('browser.cancelLogin', {'request': request});
+  }
+
+  @override
+  Future<String> signIn({
+    required String origin,
+    required String request,
+  }) async {
+    final result = await _invoke('browser.login', {
+      'serviceOrigin': SyncServiceOrigin(origin).value,
+      'request': request,
+    });
+    return SyncWire.token(result);
   }
 
   @override

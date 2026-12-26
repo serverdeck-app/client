@@ -221,33 +221,45 @@ final class SyncDeviceAuthorization {
     this.deviceCode,
     this.userCode,
     this.verificationUri,
-    this.completeUri,
-  );
+    this.completeUri, {
+    this.authTab = false,
+  });
+  final bool authTab;
   final SyncBoundSecret deviceCode;
   final String userCode;
   final Uri verificationUri, completeUri;
   factory SyncDeviceAuthorization.parse(
     Object? value,
-    SyncServiceOrigin origin,
-  ) {
+    SyncServiceOrigin origin, {
+    bool authTab = false,
+  }) {
     final map = SyncWire.exact(value, {
       'device_code',
       'user_code',
-      'verification_uri',
-      'verification_uri_complete',
       'expires_in',
-      'interval',
+      if (authTab)
+        'return_mode'
+      else ...[
+        'verification_uri',
+        'verification_uri_complete',
+        'interval',
+      ],
     });
     if (SyncWire.integer(map['expires_in']) != 600 ||
-        SyncWire.integer(map['interval']) != 5)
+        (authTab
+            ? map['return_mode'] != 'auth_tab'
+            : SyncWire.integer(map['interval']) != 5))
       throw syncInvalidWire;
     final code = SyncWire.text(map['user_code'], max: 10);
     if (!RegExp(r'^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}$').hasMatch(code))
       throw syncInvalidWire;
-    final verification = Uri.parse('${origin.value}/activate');
+    final verification = Uri.parse(
+      '${origin.value}${authTab ? '/v1/web/vk/android' : '/activate'}',
+    );
     final complete = verification.replace(queryParameters: {'user_code': code});
-    if (map['verification_uri'] != verification.toString() ||
-        map['verification_uri_complete'] != complete.toString())
+    if (!authTab &&
+        (map['verification_uri'] != verification.toString() ||
+            map['verification_uri_complete'] != complete.toString()))
       throw syncInvalidWire;
     return SyncDeviceAuthorization._(
       SyncBoundSecret(
@@ -258,6 +270,7 @@ final class SyncDeviceAuthorization {
       code,
       verification,
       complete,
+      authTab: authTab,
     );
   }
 }

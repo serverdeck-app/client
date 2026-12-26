@@ -95,6 +95,40 @@ void main() {
     expect(h.timerCount, 1);
   });
 
+  test(
+    'first publication with seven servers, 83 cards and 449 local edits',
+    () async {
+      h.freshCloud();
+      final feature = h.apply.feature;
+      for (var i = 1; i < 7; i++) {
+        await feature.create(host: 'host$i.invalid');
+      }
+      final domain = feature.repository.state;
+      final profiles = domain.profiles.values.toList();
+      for (var i = 0; i < 83; i++) {
+        final card = legacyMaxCard(profiles[i % 7], feature.newId())
+          ..dataPaths = []
+          ..configPaths = []
+          ..name = 'Card $i';
+        domain.softwareCards[card.softwareId] = card;
+      }
+      domain.syncState.syncGeneration = 449;
+      await h.cycle.resume();
+      final preview = h.cycle.view.preview!;
+      expect(preview.local.profiles, 7);
+      expect(preview.local.cards, 83);
+      expect(h.server.publications, 0);
+      await h.cycle.confirm(preview, SyncMergeChoice.automatic);
+      expect(
+        h.cycle.view.phase,
+        SyncCyclePhase.synced,
+        reason: h.cycle.view.errorCode,
+      );
+      expect(h.server.head.manifest!.objects, hasLength(90));
+      expect(h.cycle.view.pendingChanges, 0);
+    },
+  );
+
   test('first empty cloud requires explicit composition consent before declaration', () async {
     h.freshCloud();
     await h.cycle.resume();
@@ -405,6 +439,28 @@ void main() {
     expect(h.server.publications, 1);
   });
 
+  for (final change in ['local-only', 'record', 'cloud', 'generation']) {
+    test(
+      'first approval revalidates after unrelated revision bump: $change',
+      () async {
+        h.freshCloud();
+        await h.cycle.resume();
+        final preview = h.cycle.view.preview!;
+        final domain = h.apply.feature.repository.state;
+        domain.settings.dataRevision++;
+        if (change == 'record')
+          domain.profiles[h.localId]!.displayName = 'Different';
+        if (change == 'generation') domain.syncState.syncGeneration++;
+        if (change == 'cloud') await h.cloud([mergeProfile(31)]);
+        await h.cycle.confirm(preview, SyncMergeChoice.automatic);
+        expect(h.server.publications, change == 'local-only' ? 1 : 0);
+        if (change == 'local-only')
+          expect(h.cycle.view.phase, SyncCyclePhase.synced);
+        else
+          expect(h.server.leases, isEmpty);
+      },
+    );
+  }
   test('local edit invalidates consent before any declaration', () async {
     h.freshCloud();
     await h.cycle.resume();

@@ -554,6 +554,53 @@ final class SyncCycleOwner implements RuntimeCapability, SyncCycleActions {
   ) async {
     final context = prepared.context, crypto = prepared.crypto;
     _guard(epoch, context, crypto);
+    // SSH trust observations also advance dataRevision. Re-export once for
+    // initial upload only. Keep the final transaction's full revision checks.
+    final initial = prepared.snapshots;
+    final source = initial.local.localFence!;
+    if (choice == SyncMergeChoice.automatic &&
+        initial.remote.revision == 0 &&
+        initial.base == null &&
+        prepared.preview.conflicts.isEmpty &&
+        repository.domain.read(
+          (r) => r.settings.dataRevision != source.dataRevision,
+        )) {
+      const stale = OperationFailure(FailureCode.conflict);
+      void checkInitial() {
+        _guard(epoch, context, crypto);
+        if (!repository.domain.read((r) {
+          final state = r.syncState;
+          return state.syncGeneration == source.syncGeneration &&
+              state.baseRevision == 0 &&
+              state.baseRootId == null &&
+              state.candidateRootId == null &&
+              state.pendingRootId == null &&
+              !state.pendingUploadRetiring;
+        }))
+          throw stale;
+      }
+
+      checkInitial();
+      final head = await access.readVaultHead(context, cancel);
+      checkInitial();
+      if (head.revision != 0 || head.manifest != null) throw stale;
+      final fresh = await reader.read(
+        context,
+        crypto,
+        head,
+        cancel: cancel,
+        isCurrent: () => _current(epoch, context, crypto),
+      );
+      checkInitial();
+      if (!initial.local.sameExportAs(fresh.local)) throw stale;
+      final preview = await merge.propose(
+        local: fresh.local,
+        remote: fresh.remote,
+      );
+      checkInitial();
+      if (preview.conflicts.isNotEmpty) throw stale;
+      prepared = _PreparedCycle(context, crypto, fresh, preview);
+    }
     var rebuild = false;
     final beforeApply = _rootPointers();
     await merge.confirm(prepared.preview, choice, (authority) async {

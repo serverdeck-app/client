@@ -164,26 +164,32 @@ final class SyncTransport {
   Future<SyncDeviceAuthorization> beginDevice({
     required String platform,
     required String name,
+    bool authTab = false,
     SyncCancellation? cancel,
   }) async {
-    if (!{'windows', 'android'}.contains(platform)) throw syncInvalidWire;
+    if (authTab && platform != 'android' ||
+        !{'windows', 'android'}.contains(platform))
+      throw syncInvalidWire;
     return SyncDeviceAuthorization.parse(
       await _json(
         'POST',
         '/v1/device-authorizations',
         body: {
           'platform': platform,
+          if (authTab) 'return_mode': 'auth_tab',
           'device_name': SyncWire.deviceName(name.trim()),
         },
         statuses: {201},
         cancel: cancel,
       ),
       origin,
+      authTab: authTab,
     );
   }
 
   Future<SyncNativeSession> pollDevice(
     SyncBoundSecret code, {
+    String? ticket,
     SyncCancellation? cancel,
   }) async {
     _bound(code, SyncSecretKind.deviceCode);
@@ -191,7 +197,10 @@ final class SyncTransport {
       await _json(
         'POST',
         '/v1/device-token',
-        body: {'device_code': code.value},
+        body: {
+          'device_code': code.value,
+          if (ticket != null) 'ticket': SyncWire.token(ticket),
+        },
         cancel: cancel,
       ),
       origin,

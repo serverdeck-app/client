@@ -25,6 +25,18 @@ class _Foreground implements PlatformLifecyclePort {
   }
 }
 
+class _AuthBrowser extends LifecycleBrowser implements AuthTabPort {
+  final cancelled = <String>[];
+  var ticket = Completer<String>();
+  @override
+  Future<String> signIn({required String origin, required String request}) =>
+      ticket.future;
+  @override
+  Future<void> cancelSignIn(String request) async {
+    cancelled.add(request);
+  }
+}
+
 void main() {
   late FeatureHarness feature;
   late _Foreground foreground;
@@ -33,17 +45,26 @@ void main() {
   late SyncRuntime runtime;
   var samples = 0, fail = false;
   Future<void> Function()? sampling;
-  setUp(() {
+  void configure(LifecycleBrowser adapter) {
     feature = FeatureHarness();
     foreground = _Foreground();
-    browser = LifecycleBrowser();
+    browser = adapter;
     samples = 0;
     fail = false;
     sampling = null;
     http = wire.FakeHttp(
       (request, _) async => switch (request.uri.path) {
         '/v1/device-authorizations' => wire.jsonResponse(
-          wire.authorization(),
+          adapter is _AuthBrowser
+              ? {
+                  'device_code': wire.token(adapter.cancelled.isEmpty ? 2 : 3),
+                  'user_code': adapter.cancelled.isEmpty
+                      ? 'ABCDEFGHJK'
+                      : 'ABCDEFGHJL',
+                  'expires_in': 600,
+                  'return_mode': 'auth_tab',
+                }
+              : wire.authorization(),
           status: 201,
         ),
         '/v1/device-token' => wire.jsonResponse(wire.session()),
@@ -71,12 +92,65 @@ void main() {
         if (fail) throw StateError('synthetic-private-clock-error');
       },
     );
-  });
-  tearDown(() async {
+  }
+
+  setUp(() => configure(LifecycleBrowser()));
+  Future<void> release() async {
     await runtime.dispose();
     await foreground.controller.close();
     await feature.dispose();
-  });
+  }
+
+  tearDown(release);
+  test(
+    'second pause releases resume and resamples original Auth Tab deadline',
+    () async {
+      await release();
+      final tab = _AuthBrowser();
+      configure(tab);
+      await runtime.initialize();
+      Future<void> start() => runtime.owner.beginLogin(
+        origin: wire.origin,
+        platform: 'android',
+        name: 'Phone',
+      );
+      final first = start();
+      await featureTurns();
+      foreground.emit(PlatformLifecyclePhase.paused);
+      foreground.emit(PlatformLifecyclePhase.resumed);
+      await featureTurns();
+      expect(samples, 2);
+      expect(runtime.owner.hasPendingLogin, isTrue);
+      foreground.emit(PlatformLifecyclePhase.paused);
+      sampling = () async =>
+          feature.clock.advance(const Duration(seconds: 601));
+      foreground.emit(PlatformLifecyclePhase.resumed);
+      await featureTurns();
+      expect(samples, 3);
+      expect(runtime.owner.view.errorCode, 'expired_token');
+      expect(tab.cancelled, ['ABCDEFGHJK']);
+      await first;
+      final old = tab.ticket;
+      tab.ticket = Completer<String>();
+      final second = start();
+      await featureTurns();
+      old.complete(wire.token(7));
+      await featureTurns();
+      expect(
+        http.requests.where((r) => r.uri.path == '/v1/device-token'),
+        isEmpty,
+      );
+      tab.ticket.complete(wire.token(8));
+      await second;
+      feature.clock.advance(Duration.zero);
+      await featureTurns();
+      expect(runtime.owner.view.phase, SyncAuthPhase.signedIn);
+      expect(
+        http.requests.where((r) => r.uri.path == '/v1/device-token'),
+        hasLength(1),
+      );
+    },
+  );
   test(
     'one shared pipeline starts only after clock and never auto starts login',
     () async {

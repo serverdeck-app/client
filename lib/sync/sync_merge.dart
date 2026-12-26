@@ -75,6 +75,18 @@ final class SyncMergeSnapshot {
   final SyncTransferSnapshot? localFence;
   final SyncManifest? manifest;
   final Map<String, _MergeRecord> _records;
+
+  /// Rebind only an identical outgoing snapshot, never just matching counts.
+  bool sameExportAs(SyncMergeSnapshot other) =>
+      isLocal &&
+      other.isLocal &&
+      identical(context, other.context) &&
+      localFence!.syncGeneration == other.localFence!.syncGeneration &&
+      _sameSet(_records, other._records) &&
+      _records.entries.every(
+        (e) => e.value.proof == other._records[e.key]!.proof,
+      );
+
   bool get isLocal => localFence != null;
   int get revision => manifest?.revision ?? 0;
   SyncMergeCounts get counts => _counts(_records.values);
