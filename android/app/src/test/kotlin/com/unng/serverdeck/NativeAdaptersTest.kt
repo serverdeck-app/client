@@ -253,8 +253,25 @@ class NativeAdaptersTest {
     }
 
 
+    @org.junit.Test fun customTabRestoresTheInitiatingTaskEvenIfCloseFails() {
+        for (fail in listOf(false, true)) {
+            val calls = mutableListOf<String>()
+            returnFromCustomTab({
+                calls.add("close")
+                if (fail) throw SecurityException()
+            }, { flags ->
+                assertEquals(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP, flags)
+                calls.add("owner")
+                if (fail) throw SecurityException()
+            })
+            assertEquals(listOf("close", "owner"), calls)
+        }
+    }
+
     @org.junit.Test fun authTabUsesOnlyFixedOriginAndCallback() {
         val token = "A".repeat(43)
+        val nonCanonical = "A".repeat(42) + "B"
+        org.junit.Assert.assertNull(authTicket("com.unng.serverdeck://vk/ABCDEFGHJK?ticket=$nonCanonical", "ABCDEFGHJK"))
         assertEquals("https://sync.example.test/v1/web/vk/android?user_code=ABCDEFGHJK", authTabPage("https://sync.example.test", "ABCDEFGHJK"))
         fails("INVALID_ARGUMENT") { authTabPage("https://sync.example.test/r", "ABCDEFGHJK") }
         fails("INVALID_ARGUMENT") { authTabPage("https://sync.example.test", "ABCDEFGHJK&") }

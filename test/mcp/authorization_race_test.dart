@@ -6,6 +6,37 @@ import '../fixtures/feature_harness.dart';
 
 void main() {
   test(
+    'clock-only grant checks preserve sync revision, rollback invalidates it',
+    () async {
+      final h = FeatureHarness();
+      try {
+        final g = await h.grants.issue(h.actors.ui, 'A', confirmed: true);
+        await h.grants.setEnabled(h.actors.ui, true);
+        final a = h.actors.mcp(clientId: g.clientId, grantVersion: 1);
+        final before = h.repository.state.settings.dataRevision;
+        final epoch = h.repository.state.security.authorizationEpoch;
+        for (var i = 0; i < 3; i++) {
+          h.clock.utc += 1000;
+          await h.grants.list(h.actors.ui);
+          await h.grants.authorize(a, AuthorizationPoint.admission);
+          expect(h.repository.state.settings.dataRevision, before);
+          expect(h.repository.state.security.minimumClockUtc, h.clock.utc);
+          expect(h.repository.state.security.lastAuthorizationUtc, h.clock.utc);
+        }
+        h.clock.utc--;
+        await h.grants.list(h.actors.ui);
+        expect(h.repository.state.security.authorizationEpoch, epoch + 1);
+        expect(h.repository.state.settings.dataRevision, before + 1);
+        expect(
+          () => h.grants.isAuthorizedNow(a),
+          throwsA(featureFailure(FailureCode.accessRevoked)),
+        );
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+  test(
     'operation consent for an old grant cannot revoke its replacement',
     () async {
       final h = FeatureHarness();

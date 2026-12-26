@@ -141,5 +141,5 @@ internal fun authTicket(uri: String?, request: String?): String? {
     if (request == null || !Regex("[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}").matches(request)) return null
     val prefix = "com.unng.serverdeck://vk/$request?ticket="
     if (uri == null || !uri.startsWith(prefix)) return null
-    return uri.substring(prefix.length).takeIf { Regex("[A-Za-z0-9_-]{43}").matches(it) }
+    return uri.substring(prefix.length).takeIf { Regex("[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]").matches(it) }
 }

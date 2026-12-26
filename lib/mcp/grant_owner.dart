@@ -179,7 +179,8 @@ final class GrantOwner
             s.authorizationEpoch >= 9007199254740991 ||
             now.abs() > 9007199254740991 - lifetimeMs)
           throw const OperationFailure(FailureCode.storageUnavailable);
-        if (now < s.minimumClockUtc) {
+        final rollback = now < s.minimumClockUtc;
+        if (rollback) {
           s.authorizationEpoch = nextRevision(s.authorizationEpoch);
           s.lastClockRollbackAt = now;
           obsolete = r
@@ -191,7 +192,9 @@ final class GrantOwner
         s.minimumClockUtc = now;
         s.lastAuthorizationUtc = now;
         r.putSecurity(s);
-        _advance(r);
+        // Persist every clock check, but only epoch changes invalidate
+        // domain snapshots. Settings polls and reads can run during sync.
+        if (rollback) _advance(r);
       });
       if (serial >= _appliedGuard) {
         _appliedGuard = serial;

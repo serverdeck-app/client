@@ -203,8 +203,20 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
         login = null
         loginRequest = null
         AuthReturnActivity.clear(this)
-        if (!fromTab) activity.finishActivity(loginCode)
+        // Deliver first. Chrome can leave a Custom Tab above the paused owner
+        // even after finishActivity, preventing the foreground-only exchange.
+        val code = loginCode
         pending.success(ticket)
+        if (!fromTab && !activity.isFinishing && !activity.isDestroyed) {
+            returnFromCustomTab(
+                closeTab = { activity.finishActivity(code) },
+                showOwner = { flags ->
+                    // Use the initiating activity's task, never the browsable
+                    // receiver's task. No URI, ticket or extras enter Flutter.
+                    activity.startActivity(Intent(activity, MainActivity::class.java).setFlags(flags))
+                }
+            )
+        }
         return true
     }
     fun activityResult(code: Int, result: Int, data: Intent?): Boolean {
@@ -218,4 +230,14 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
         try { worker.execute { try { releaseLease() } catch (_: Exception) {} } } catch (_: java.util.concurrent.RejectedExecutionException) {}
         worker.shutdown()
     }
+}
+
+
+internal fun returnFromCustomTab(closeTab: () -> Unit, showOwner: (Int) -> Unit) {
+    // Either operation may be unavailable on a particular browser or device.
+    // The result was already delivered and manual foregrounding remains valid.
+    try { closeTab() } catch (_: RuntimeException) {}
+    try {
+        showOwner(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    } catch (_: RuntimeException) {}
 }
