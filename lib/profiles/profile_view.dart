@@ -22,6 +22,7 @@ import '../monitoring/monitoring_view.dart';
 import 'profile_controller.dart';
 import '../monitoring/monitoring_models.dart';
 import '../monitoring/monitoring_history.dart';
+import '../monitoring/network_traffic.dart';
 
 import 'overview_events.dart';
 

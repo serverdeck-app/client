@@ -15,6 +15,7 @@ import 'monitoring_job.dart';
 import 'monitoring_history.dart';
 import 'monitoring_models.dart';
 import 'monitoring_port.dart';
+import 'network_traffic.dart';
 
 /// Owns only monitoring projections/work. SSH authority remains in ConnectionOwner.
 final class MonitoringOwner implements Listenable, RuntimeCapability {
@@ -152,9 +153,11 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       }
       if (expired ||
           _entries.values.any(
-            (s) => s.readings.values.any(
-              (r) => r.isFresh(_lastNotification) != r.isFresh(at),
-            ),
+            (s) =>
+                s.traffic.fresh(_lastNotification) != s.traffic.fresh(at) ||
+                s.readings.values.any(
+                  (r) => r.isFresh(_lastNotification) != r.isFresh(at),
+                ),
           ))
         _notify();
       unawaited(reconcile());
@@ -236,6 +239,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       if (changedRevision || newSession != state.sessionId) {
         state.job?.cancel();
         state.baseline = null;
+        state.traffic.reset();
         state.unsupportedSession = null;
         if (changedRevision || newSession != null)
           state.readings = {
@@ -451,6 +455,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
     }
     state.reason = null;
     final received = now, display = _utc();
+    state.traffic.sample(sample.network, received);
     void value(MetricKind kind, double? percent, MonitoringReason? reason) {
       if (percent == null) {
         state.readings[kind] = state.readings[kind]!.unavailable(
@@ -726,9 +731,25 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
   }) {
     if (!preserveServerReason) state.reason = reason;
     state.baseline = null;
+    state.traffic.reset();
     state.readings = state.readings.map(
       (kind, reading) => MapEntry(kind, reading.unavailable(reason)),
     );
+  }
+
+  List<NetworkRate> traffic(String id, int revision) {
+    final state = _entries[id];
+    if (!active ||
+        state == null ||
+        state.profile.connectionRevision != revision ||
+        state.sessionId == null ||
+        _syncBlocked(id))
+      return const [];
+    final view = _connection(id);
+    if (view.state != ConnectionState.connected ||
+        view.sessionId != state.sessionId)
+      return const [];
+    return state.traffic.rates(now);
   }
 
   MonitoringSnapshot snapshot(String id) {
@@ -825,6 +846,7 @@ final class _ProfileMonitoring {
   Duration dueAt = Duration.zero;
   MonitoringJob? job;
   CpuCounters? baseline;
+  final traffic = TrafficWindow();
   MonitoringReason? reason;
   Map<MetricKind, MetricReading> readings = {
     for (final k in MetricKind.values) k: const MetricReading.missing(),

@@ -2,17 +2,18 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'monitoring_models.dart';
+import 'network_traffic.dart';
 
 // No interpolation, user values, installation, sudo, PTY or stdin. sh is explicit
 // so the collector grammar does not depend on the SSH account's interactive shell.
 const linuxMonitoringCommand = r'''sh -c '
 LC_ALL=C
 export LC_ALL
-printf "SDM1\nOS\n"
+printf "SDM2\nOS\n"
 os=$(uname -s 2>/dev/null)
 printf "%s\n" "$os"
 if [ "$os" != "Linux" ]; then
-  printf "CPU\nMEM\nDISK\nEND\n"
+  printf "CPU\nMEM\nDISK\nNET\nEND\n"
   exit 0
 fi
 printf "CPU\n"
@@ -25,12 +26,34 @@ printf "MEM\n"
 done < /proc/meminfo; } 2>/dev/null
 printf "DISK\n"
 df -Pk / 2>/dev/null || :
+printf "NET\n"
+set -f
+{
+  IFS= read -r header && IFS= read -r header || :
+  n=0
+  while IFS= read -r line; do
+    set -- ${line%%:*}
+    iface=$1
+    case "$iface" in
+      lo) continue;;
+      ""|*[!A-Za-z0-9_.@-]*) printf "INVALID\n"; break;;
+    esac
+    n=$((n+1))
+    set -- ${line#*:}
+    if [ "$n" -gt 256 ] || [ "$#" -ne 16 ]; then
+      printf "INVALID\n"
+      break
+    fi
+    printf "%s %s %s\n" "$iface" "$1" "$9"
+  done
+} 2>/dev/null < /proc/net/dev
 printf "END\n"
 ' ''';
 
 /// A normalized owner-only sample: no raw output or remote error text.
 final class LinuxSample {
   const LinuxSample({
+    this.network,
     this.cpu,
     this.memoryPercent,
     this.diskPercent,
@@ -39,12 +62,14 @@ final class LinuxSample {
     this.diskReason,
   }) : failure = null;
   const LinuxSample.failed(this.failure)
-    : cpu = null,
+    : network = null,
+      cpu = null,
       memoryPercent = null,
       diskPercent = null,
       cpuReason = null,
       memoryReason = null,
       diskReason = null;
+  final NetworkCounters? network;
   final CpuCounters? cpu;
   final double? memoryPercent, diskPercent;
   final MonitoringReason? failure, cpuReason, memoryReason, diskReason;
@@ -74,7 +99,16 @@ LinuxSample parseLinuxMetrics(Uint8List stdout, {required int? exitCode}) {
     final lines = text.split('\n');
     if (lines.last.isEmpty) lines.removeLast();
     if (lines.any((line) => utf8.encode(line).length > 4096)) return invalid;
-    const markers = ['SDM1', 'OS', 'CPU', 'MEM', 'DISK', 'END'];
+    final hasNetwork = lines.firstOrNull == 'SDM2';
+    final markers = [
+      hasNetwork ? 'SDM2' : 'SDM1',
+      'OS',
+      'CPU',
+      'MEM',
+      'DISK',
+      if (hasNetwork) 'NET',
+      'END',
+    ];
     if (markers.any(
       (marker) => lines.where((line) => line == marker).length != 1,
     ))
@@ -100,6 +134,7 @@ LinuxSample parseLinuxMetrics(Uint8List stdout, {required int? exitCode}) {
     final (memory, memoryReason) = _memory(section(3));
     final (disk, diskReason) = _disk(section(4));
     return LinuxSample(
+      network: hasNetwork ? parseNetworkCounters(section(5)) : null,
       cpu: cpu,
       memoryPercent: memory,
       diskPercent: disk,

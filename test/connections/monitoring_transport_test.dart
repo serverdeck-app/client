@@ -52,7 +52,7 @@ void main() {
               recipientChannel: channelId,
               data: Uint8List.fromList(
                 utf8.encode(
-                  'SDM1\nOS\nLinux\nCPU\ncpu 1 2 3 4 5 6 7 8\nMEM\nMemTotal: 1000 kB\nMemAvailable: 250 kB\nDISK\nheader\nroot 1000 400 400 50% /\nEND\n',
+                  'SDM2\nOS\nLinux\nCPU\ncpu 1 2 3 4 5 6 7 8\nMEM\nMemTotal: 1000 kB\nMemAvailable: 250 kB\nDISK\nheader\nroot 1000 400 400 50% /\nNET\neth0 110 220\nEND\n',
                 ),
               ),
             ),
@@ -92,6 +92,8 @@ void main() {
         await transport.authenticated;
         final sample = await transport.collectMonitoring(WorkCancellation());
         expect(sample.failure, isNull);
+        expect(sample.network!['eth0']!.rx, BigInt.from(110));
+        expect(sample.network!['eth0']!.tx, BigInt.from(220));
         expect(sample.memoryPercent, 75);
         expect(sample.diskPercent, 50);
         expect(sample.cpu!.values, [1, 2, 3, 4, 5, 6, 7, 8]);

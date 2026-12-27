@@ -17,7 +17,15 @@ class _OverviewState {
 }
 
 class _ServerRow {
-  _ServerRow(this.profile, this.online, this.label, this.tone, this.readings);
+  _ServerRow(
+    this.profile,
+    this.online,
+    this.label,
+    this.tone,
+    this.readings,
+    this.traffic,
+  );
+  final List<NetworkRate> traffic;
   final ProfileView profile;
   final bool online;
   final String label;
@@ -34,8 +42,13 @@ class _ServerRow {
         .where((k) => k.name == sort?.column)
         .firstOrNull;
     final int result;
-    if (kind != null) {
-      final a = readings[kind]?.percent, b = other.readings[kind]?.percent;
+    if (kind != null || sort?.column == 'rx' || sort?.column == 'tx') {
+      double? value(_ServerRow row) => kind != null
+          ? row.readings[kind]?.percent
+          : sort?.column == 'rx'
+          ? row.traffic.lastOrNull?.rx
+          : row.traffic.lastOrNull?.tx;
+      final a = value(this), b = value(other);
       if (a == null && b != null) return 1;
       if (b == null && a != null) return -1;
       result = a?.compareTo(b!) ?? 0;
@@ -112,7 +125,16 @@ class _OverviewBody extends State<_Overview> {
             'Высокая нагрузка · ${readings.entries.where((e) => e.value.isCritical(now)).map((e) => e.key.label).join(', ')}';
       }
     }
-    return _ServerRow(p, online, label, tone, readings);
+    return _ServerRow(
+      p,
+      online,
+      label,
+      tone,
+      readings,
+      current && online
+          ? monitor!.traffic(p.profileId, p.connectionRevision)
+          : const [],
+    );
   }
 
   void _open(_ServerRow row, _ServerSection section) =>
@@ -123,9 +145,10 @@ class _OverviewBody extends State<_Overview> {
     MetricKind kind,
     List<HistoryPoint> points,
     int end,
+    double maximum,
   ) {
     final reading = row.readings[kind];
-    if (reading == null) return const Text('—');
+    if (reading == null) return const Center(child: Text('—'));
     final colors = Theme.of(context).extension<BrandColors>()!;
     final critical = reading.percent! >= 90;
     final role = switch (kind) {
@@ -151,10 +174,99 @@ class _OverviewBody extends State<_Overview> {
         samples: samples,
         endMs: end,
         current: reading.percent!,
+        maximum: maximum,
+        caption: '${reading.formattedPercent} %',
         observedMs: reading.displayAt!,
         color: colors[critical ? 'error' : role],
         label:
-            '${kind.label} · ${reading.formattedPercent} %${critical ? ' · Высокая нагрузка' : ''}\n${row.profile.displayName} · Последние 5 минут',
+            '${kind.label} · ${reading.formattedPercent} %${critical ? ' · Высокая нагрузка' : ''}\n${row.profile.displayName} · Последние 5 минут · 0–${maximum.toInt()} %',
+      ),
+    );
+  }
+
+  Widget _traffic(_ServerRow row, bool incoming, int end) {
+    final points = row.traffic;
+    final title = incoming ? 'Вход' : 'Выход';
+    if (points.isEmpty)
+      return Tooltip(
+        message: row.online
+            ? 'Нет свежих данных. Для расчёта нужны два замера сетевых счётчиков.'
+            : 'Нет подключения',
+        child: const Center(child: Text('—')),
+      );
+    double rate(NetworkRate p) => incoming ? p.rx : p.tx;
+    var peak = 1.0;
+    for (final point in points) {
+      if (point.rx > peak) peak = point.rx;
+      if (point.tx > peak) peak = point.tx;
+    }
+    final value = rate(points.last);
+    final text = formatRate(value);
+    return DeckResourceTrend(
+      samples: [
+        for (final p in points)
+          (at: p.at.inMilliseconds, value: rate(p), breakBefore: p.breakBefore),
+      ],
+      endMs: end,
+      observedMs: points.last.at.inMilliseconds,
+      current: value,
+      maximum: peak,
+      color: Theme.of(context)
+          .extension<BrandColors>()![incoming ? 'running' : 'chart2'],
+      caption: '${incoming ? '↓' : '↑'} $text',
+      label:
+          '$title · $text · ${row.profile.displayName}\nОбщая шкала входа и выхода до ${formatRate(peak)} за 5 минут.\nСумма интерфейсов без lo. Туннели и мосты могут учитывать один поток повторно.',
+    );
+  }
+
+  Widget _serverName(_ServerRow r) {
+    final attention = r.rank < 2;
+    return InkWell(
+      onTap: () => _open(r, _ServerSection.software),
+      child: Row(
+        children: [
+          DeckStatus(
+            iconOnly: true,
+            label: '${r.profile.displayName} · ${r.label}',
+            icon: attention
+                ? Icons.warning_amber_rounded
+                : r.online
+                ? Icons.circle
+                : Icons.circle_outlined,
+            tone: r.tone,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text.rich(
+                  TextSpan(
+                    text: r.profile.displayName,
+                    children: [
+                      TextSpan(
+                        text: '\n${r.profile.host}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (attention)
+                  Text(
+                    r.label,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context)
+                          .extension<
+                            BrandColors
+                          >()![r.tone == DeckTone.error ? 'error' : 'warning'],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -162,7 +274,8 @@ class _OverviewBody extends State<_Overview> {
   Widget _table(List<_ServerRow> rows) {
     final monitor = config.monitoring;
     final end = monitor?.historyUtcNow ?? 0;
-    // Load only rows materialized by C06 and reuse the same window for all columns.
+    final trafficEnd = monitor?.now.inMilliseconds ?? 0;
+    // Reuse a single five-minute window for all three resource series.
     final cache = <String, List<HistoryPoint>>{};
     List<HistoryPoint> window(_ServerRow row) => row.readings.isEmpty
         ? const []
@@ -173,6 +286,23 @@ class _OverviewBody extends State<_Overview> {
                 .where((p) => p.utcMs > end - 300000 && p.utcMs <= end)
                 .toList(),
           );
+    var high = 0.0;
+    for (final r in rows) {
+      final cpu = r.readings[MetricKind.cpu]?.percent;
+      if (cpu == null) continue;
+      if (cpu > high) high = cpu;
+      for (final p in window(r)) {
+        if ((p.cpu ?? 0) > high) high = p.cpu!;
+      }
+      if (high > 50) break;
+    }
+    final scale = const [
+      5.0,
+      10.0,
+      25.0,
+      50.0,
+      100.0,
+    ].firstWhere((ceiling) => ceiling >= high);
     final visible =
         rows
             .where(
@@ -189,7 +319,7 @@ class _OverviewBody extends State<_Overview> {
       rows: visible,
       idOf: (r) => r.id,
       fitContent: true,
-      maxBodyHeight: 370,
+      maxBodyHeight: 650,
       message: 'Нет серверов по этому фильтру',
       sort: prefs.sort,
       onSortChanged: (v) => setState(() => prefs.sort = v),
@@ -198,69 +328,63 @@ class _OverviewBody extends State<_Overview> {
           id: 'name',
           label: 'Сервер',
           sortable: true,
-          minimumWidth: 146,
+          minimumWidth: 172,
           value: (r) => r.profile.displayName,
-          builder: (_, r) => InkWell(
-            onTap: () => _open(r, _ServerSection.software),
-            child: Text.rich(
-              TextSpan(
-                text: r.profile.displayName,
-                children: [
-                  TextSpan(
-                    text: '\n${r.profile.host}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
+          builder: (_, r) => _serverName(r),
         ),
         for (final k in MetricKind.values)
           DeckColumn(
             id: k.name,
-            label: k.label,
-            minimumWidth: 118,
+            label: k == MetricKind.cpu ? 'CPU · 0–${scale.toInt()}%' : k.label,
+            minimumWidth: k == MetricKind.cpu ? 134 : 104,
             sortable: true,
             value: (r) => r.readings[k]?.formattedPercent,
-            builder: (_, r) => _metric(r, k, window(r), end),
-          ),
-        DeckColumn(
-          id: 'state',
-          label: 'Состояние',
-          sortable: true,
-          minimumWidth: 154,
-          value: (r) => r.label,
-          builder: (_, r) => InkWell(
-            onTap: () => _open(r, _ServerSection.software),
-            child: DeckStatus(label: r.label, tone: r.tone),
-          ),
-        ),
-        if (config.monitoring != null)
-          DeckColumn(
-            id: 'chart',
-            label: '',
-            minimumWidth: 72,
-            value: (_) => null,
-            builder: (_, r) => IconButton(
-              tooltip: 'Графики · ${r.profile.displayName}',
-              onPressed: () => setState(
-                () => prefs.chart = prefs.chart == r.id ? null : r.id,
-              ),
-              icon: const Icon(Icons.show_chart),
+            builder: (_, r) => _metric(
+              r,
+              k,
+              window(r),
+              end,
+              k == MetricKind.cpu ? scale : 100,
             ),
           ),
-        if (config.consoles != null && config.capabilities.supportsConsole)
+        if (monitor != null)
+          for (final incoming in [true, false])
+            DeckColumn(
+              id: incoming ? 'rx' : 'tx',
+              label: incoming ? 'Вход' : 'Выход',
+              minimumWidth: 128,
+              sortable: true,
+              value: (r) => r.traffic.isEmpty
+                  ? null
+                  : formatRate(
+                      incoming ? r.traffic.last.rx : r.traffic.last.tx,
+                    ),
+              builder: (_, r) => _traffic(r, incoming, trafficEnd),
+            ),
+        if (monitor != null || config.consoles != null)
           DeckColumn(
-            id: 'terminal',
+            id: 'actions',
             label: '',
-            minimumWidth: 72,
+            minimumWidth: 120,
             value: (_) => null,
-            builder: (_, r) => IconButton(
-              tooltip: 'Консоль · ${r.profile.displayName}',
-              onPressed: () => _open(r, _ServerSection.console),
-              icon: const Icon(Icons.terminal),
+            builder: (_, r) => Wrap(
+              children: [
+                if (monitor != null)
+                  IconButton(
+                    tooltip: 'Графики · ${r.profile.displayName}',
+                    onPressed: () => setState(
+                      () => prefs.chart = prefs.chart == r.id ? null : r.id,
+                    ),
+                    icon: const Icon(Icons.show_chart),
+                  ),
+                if (config.consoles != null &&
+                    config.capabilities.supportsConsole)
+                  IconButton(
+                    tooltip: 'Консоль · ${r.profile.displayName}',
+                    onPressed: () => _open(r, _ServerSection.console),
+                    icon: const Icon(Icons.terminal),
+                  ),
+              ],
             ),
           ),
       ],
@@ -270,6 +394,7 @@ class _OverviewBody extends State<_Overview> {
   Widget _tile(
     String title,
     String detail,
+    String value,
     Widget chart,
     VoidCallback tap, {
     bool selected = false,
@@ -279,13 +404,20 @@ class _OverviewBody extends State<_Overview> {
     child: DeckSurface(
       selected: selected,
       onTap: tap,
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
         children: [
-          Text(title, style: Theme.of(context).textTheme.labelLarge),
-          const SizedBox(height: 10),
-          Center(child: chart),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: Theme.of(context).textTheme.labelLarge),
+                Text(value, style: Theme.of(context).textTheme.titleLarge),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(width: 48, child: chart),
         ],
       ),
     ),
@@ -622,6 +754,7 @@ class _OverviewBody extends State<_Overview> {
       _tile(
         'Всего серверов',
         distribution,
+        '$total',
         DeckShareRing(
           icon: Icons.dns_outlined,
           label: distribution,
@@ -637,13 +770,11 @@ class _OverviewBody extends State<_Overview> {
       _tile(
         'Онлайн',
         connected,
-        DeckShareRing(
-          icon: Icons.power_outlined,
-          label: connected,
-          parts: [
-            (count: online, color: colors['available']),
-            (count: total - online, color: colors['border']),
-          ],
+        '$online из $total',
+        Icon(
+          Icons.power_outlined,
+          color: colors[online > 0 ? 'available' : 'muted'],
+          size: 26,
         ),
         () => setState(() => prefs.scope = _Scope.online),
         selected: prefs.scope == _Scope.online,
@@ -651,13 +782,13 @@ class _OverviewBody extends State<_Overview> {
       _tile(
         'Требуют внимания',
         warning,
-        DeckShareRing(
-          icon: attention > 0 ? Icons.warning_amber_rounded : Icons.check,
-          label: warning,
-          parts: [
-            (count: attention, color: colors['warning']),
-            (count: total - attention, color: colors['border']),
-          ],
+        '$attention',
+        Icon(
+          attention > 0
+              ? Icons.warning_amber_rounded
+              : Icons.check_circle_outline,
+          color: colors[attention > 0 ? 'warning' : 'available'],
+          size: 26,
         ),
         () => setState(() => prefs.scope = _Scope.attention),
         selected: prefs.scope == _Scope.attention,
@@ -665,24 +796,23 @@ class _OverviewBody extends State<_Overview> {
       _tile(
         'Ошибок за час',
         errorLabel,
+        unavailable && events.errors == 0 ? 'Нет данных' : '${events.errors}',
         summary.emptyLabel != null
-            ? SizedBox(
-                height: 48,
-                child: Center(
-                  child: DeckStatus(
-                    label: summary.emptyLabel!,
-                    tone: unavailable ? DeckTone.unknown : DeckTone.neutral,
-                  ),
-                ),
+            ? DeckStatus(
+                iconOnly: true,
+                label: summary.emptyLabel!,
+                tone: unavailable
+                    ? DeckTone.unknown
+                    : partial.isNotEmpty || covered.length < total
+                    ? DeckTone.warning
+                    : DeckTone.available,
               )
-            : Row(
+            : Column(
                 children: [
-                  Expanded(
-                    child: DeckCountBars(
-                      counts: events.errorCounts,
-                      label: errorLabel,
-                      color: colors['error'],
-                    ),
+                  DeckCountBars(
+                    counts: events.errorCounts,
+                    label: errorLabel,
+                    color: colors['error'],
                   ),
                   if (failed)
                     const DeckStatus(
@@ -712,9 +842,9 @@ class _OverviewBody extends State<_Overview> {
         const SizedBox(height: 16),
         LayoutBuilder(
           builder: (_, box) {
-            final n = box.maxWidth >= 680
+            final n = box.maxWidth >= 860
                 ? 4
-                : box.maxWidth >= 310
+                : box.maxWidth >= 430
                 ? 2
                 : 1;
             return Wrap(
@@ -733,14 +863,21 @@ class _OverviewBody extends State<_Overview> {
         const SizedBox(height: 20),
         DeckSectionHeader(
           title: 'Нагрузка на серверы',
-          description: 'Последние 5 минут · Шкала 0–100 % · Полоса под графиком показывает текущую нагрузку',
+          description: 'За 5 минут · RAM и диск до 100 % · Вход и выход в байтах в секунду',
           trailing: _choice(
             {
               'state': 'По состоянию',
               'name': 'По имени',
               for (final k in MetricKind.values) k.name: 'По ${k.label}',
+              if (config.monitoring != null) ...{
+                'rx': 'По входящему трафику',
+                'tx': 'По исходящему трафику',
+              },
             },
-            prefs.sort?.column ?? 'state',
+            config.monitoring == null &&
+                    {'rx', 'tx'}.contains(prefs.sort?.column)
+                ? 'state'
+                : prefs.sort?.column ?? 'state',
             (v) => prefs.sort = DeckSort(
               v,
               v == 'name' || v == 'state'

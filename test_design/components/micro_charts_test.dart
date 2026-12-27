@@ -5,6 +5,15 @@ import 'package:serverdeck/ui/deck_components.dart';
 import '../support/component_cases.dart';
 
 void main() {
+  test('C22 custom upper bound preserves byte rates above 100 and zero', () {
+    final samples = <DeckTrendSample>[
+      (at: 1, value: 0, breakBefore: true),
+      (at: 5001, value: 300000, breakBefore: false),
+    ];
+    expect(deckTrendSegments(samples, 5001, maximum: 300000).single, samples);
+    expect(deckTrendSegments(samples, 5001).single, [samples.first]);
+    expect(deckTrendSegments(samples, 5001, maximum: 0), isEmpty);
+  });
   test('C22 segments keep isolated dots and honor time and source breaks', () {
     DeckTrendSample point(int at, {double? value = 50, bool split = false}) =>
         (at: at, value: value, breakBefore: split);

@@ -57,13 +57,13 @@ class OverviewEvents {
               : 'Журналы недоступны'
         : sourcesCovered == 0
         ? 'Источники не настроены. Добавьте их в разделе «Журналы» сервера.'
-        : 'Серверов с источниками: $sourcesCovered из $total · Неполные данные или сбор недоступен: $incomplete · Время получения местное';
+        : 'Журналы настроены на $sourcesCovered из $total серверов · Неполные данные: $incomplete · Местное время';
     final emptyLabel = errors > 0
         ? null
         : failed || sourcesCovered == 0
         ? 'Нет данных'
         : incomplete > 0 || sourcesCovered < total
-        ? 'Нет в выборке'
+        ? 'Ошибок в доступных журналах нет'
         : 'Нет ошибок';
     return (emptyLabel: emptyLabel, coverage: coverage);
   }

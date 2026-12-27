@@ -111,15 +111,21 @@ class DeckCountBars extends StatelessWidget {
 
 typedef DeckTrendSample = ({int at, double? value, bool breakBefore});
 
+bool _validTrend(double? value, double maximum) =>
+    value != null && value.isFinite && value >= 0 && value <= maximum;
+
 /// Segments in source order. A singleton is rendered as an isolated dot.
 Iterable<List<DeckTrendSample>> deckTrendSegments(
   List<DeckTrendSample> samples,
-  int endMs,
-) sync* {
+  int endMs, {
+  double maximum = 100,
+}) sync* {
+  if (!maximum.isFinite || maximum <= 0) return;
   var run = <DeckTrendSample>[];
   for (final sample in samples) {
     final age = endMs - sample.at;
-    final valid = _validValue(sample.value) != null && age >= 0 && age < 300000;
+    final valid =
+        _validTrend(sample.value, maximum) && age >= 0 && age < 300000;
     if (run.isNotEmpty) {
       final delta = sample.at - run.last.at;
       if (!valid || sample.breakBefore || delta <= 0 || delta > 15000) {
@@ -142,35 +148,49 @@ class DeckResourceTrend extends StatelessWidget {
     required this.current,
     required this.label,
     required this.color,
+    this.maximum = 100,
+    this.caption,
   });
   final List<DeckTrendSample> samples;
   final int endMs, observedMs;
-  final double current;
+  final double current, maximum;
   final String label;
+  final String? caption;
   final Color color;
   @override
-  Widget build(BuildContext context) {
-    final grid = Theme.of(context).extension<BrandColors>()!['border'];
-    return Tooltip(
-      message: label,
-      excludeFromSemantics: true,
-      child: Semantics(
-        image: true,
-        label: label,
-        child: CustomPaint(
-          size: const Size(double.infinity, 42),
-          painter: _TrendPainter(
-            samples,
-            endMs,
-            observedMs,
-            current,
-            color,
-            grid,
+  Widget build(BuildContext context) => Tooltip(
+    message: label,
+    excludeFromSemantics: true,
+    child: Semantics(
+      image: true,
+      label: label,
+      excludeSemantics: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (caption != null)
+            Text(
+              caption!,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(color: color),
+            ),
+          CustomPaint(
+            size: const Size(double.infinity, 32),
+            painter: _TrendPainter(
+              samples,
+              endMs,
+              observedMs,
+              current,
+              color,
+              maximum,
+            ),
           ),
-        ),
+        ],
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _TrendPainter extends CustomPainter {
@@ -180,20 +200,20 @@ class _TrendPainter extends CustomPainter {
     this.observedMs,
     this.current,
     this.color,
-    this.grid,
+    this.maximum,
   );
   final List<DeckTrendSample> samples;
   final int endMs, observedMs;
-  final double current;
-  final Color color, grid;
+  final double current, maximum;
+  final Color color;
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.width <= 8 || size.height <= 15) return;
-    final plot = Rect.fromLTRB(3, 3, size.width - 3, size.height - 11);
-    final gridPaint = Paint()..color = grid;
-    for (final y in [plot.top, plot.center.dy, plot.bottom]) {
-      canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), gridPaint);
-    }
+    if (size.width <= 8 ||
+        size.height <= 8 ||
+        !maximum.isFinite ||
+        maximum <= 0)
+      return;
+    final plot = (Offset.zero & size).deflate(3);
     final stroke = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
@@ -209,9 +229,9 @@ class _TrendPainter extends CustomPainter {
     final dot = Paint()..color = color;
     Offset position(DeckTrendSample sample) => Offset(
       plot.right - plot.width * (endMs - sample.at) / 300000,
-      plot.bottom - plot.height * sample.value! / 100,
+      plot.bottom - plot.height * sample.value! / maximum,
     );
-    for (final run in deckTrendSegments(samples, endMs)) {
+    for (final run in deckTrendSegments(samples, endMs, maximum: maximum)) {
       final first = position(run.first);
       if (run.length == 1) {
         canvas.drawCircle(first, 2, dot);
@@ -229,32 +249,16 @@ class _TrendPainter extends CustomPainter {
       canvas.drawPath(area, fill);
       canvas.drawPath(line, stroke);
     }
-    // The marker and lower gauge use the live observation, never a restored point.
-    final value = _validValue(current);
+    final value = current;
     final age = endMs - observedMs;
-    if (value != null && age >= 0 && age < 300000) {
+    if (_validTrend(value, maximum) && age >= 0 && age < 300000) {
       canvas.drawCircle(
         Offset(
           plot.right - plot.width * age / 300000,
-          plot.bottom - plot.height * value / 100,
+          plot.bottom - plot.height * value / maximum,
         ),
         2.8,
         dot,
-      );
-    }
-    final start = Offset(plot.left, size.height - 3);
-    canvas.drawLine(
-      start,
-      Offset(plot.right, start.dy),
-      gridPaint
-        ..strokeWidth = 3
-        ..strokeCap = StrokeCap.round,
-    );
-    if (value != null && value > 0) {
-      canvas.drawLine(
-        start,
-        Offset(plot.left + plot.width * value / 100, start.dy),
-        stroke..strokeWidth = 3,
       );
     }
   }
@@ -266,5 +270,5 @@ class _TrendPainter extends CustomPainter {
       old.observedMs != observedMs ||
       old.current != current ||
       old.color != color ||
-      old.grid != grid;
+      old.maximum != maximum;
 }
