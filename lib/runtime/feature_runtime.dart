@@ -137,7 +137,10 @@ final class FeatureRuntime implements RuntimeCapability {
               ? 'libserverdeck_crypto.so'
               : '${_windows.context.runtimeRoot}\\serverdeck_crypto.dll'),
     );
+    final diagnostics = LocalDiagnostics(_dataRoot);
     connections = ConnectionOwner(
+      onMonitoringFailure: (reason, phase) =>
+          diagnostics.record('monitoring.$phase', reason, StackTrace.current),
       actors: actors,
       repository: repository,
       getGate: () => gate,
@@ -162,7 +165,6 @@ final class FeatureRuntime implements RuntimeCapability {
       grants: _GrantPolicy(() => grantOwner),
       connections: connections,
     );
-    final diagnostics = LocalDiagnostics(_dataRoot);
     gate = DomainCommandGate(
       actors: actors,
       state: state,

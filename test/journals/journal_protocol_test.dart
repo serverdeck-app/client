@@ -20,6 +20,7 @@ void main() {
     );
     expect(result.events, hasLength(200));
     expect(result.cursor, 'c199');
+    expect(result.hasMore, isTrue);
   });
   test('bounded prefixes drain over 200 records including split UTF-8', () {
     final rows = List.generate(
@@ -48,6 +49,7 @@ void main() {
       );
       expect(reply.failure, isNull);
       expect(reply.events, isNotEmpty);
+      expect(reply.hasMore, data.length > journalPageBytes);
       expect(reply.cursor, reply.events.last.id);
       seen.addAll(reply.events.map((e) => e.id));
     }

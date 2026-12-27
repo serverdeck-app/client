@@ -330,6 +330,10 @@ void main() {
       await h.tick();
       await tester.pumpAndSettle();
       expect(find.text('server message'), findsOneWidget);
+      expect(
+        find.textContaining('Задержка последней записи при получении'),
+        findsOneWidget,
+      );
       expect(h.owner.sources('a').single.target, 'good.service');
     },
   );

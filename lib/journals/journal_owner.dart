@@ -577,7 +577,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       final payload = JournalPayload.decode(source.payload),
           fresh = !_sessions.containsKey(id);
       final isFile = source.kind == 'file';
-      final request = isFile
+      var request = isFile
           ? JournalRequest.file(
               source.target,
               identity: fresh
@@ -592,32 +592,68 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
                   : payload.checkpoint['cursor'] as String?,
             );
       final cancellation = WorkCancellation();
-      final job = connections.beginJournal(
-        actor,
-        source.profileId,
-        session,
-        expectedConnectionRevision: source.connectionRevision,
-        request: request,
-        cancellation: cancellation,
-      );
-      final work = _JournalWork(id, job, cancellation);
-      _jobs[id] = (work, session);
-      final reply = await job.result;
       bool current() =>
           !_stopped &&
           !cancellation.isCancelled &&
           (_epoch[id] ?? 0) == epoch &&
           _connection(source.profileId).state == ConnectionState.connected &&
           _connection(source.profileId).sessionId == session;
+      // A burst shares one storage transaction, but each SSH page goes
+      // through normal admission and queues behind waiting monitoring work.
+      final started = _now;
+      final pages = <(JournalReply, int)>[];
+      final cursors = <String>{if (request.cursor != null) request.cursor!};
+      JournalStatus? failure;
+      while (current()) {
+        final job = connections.beginJournal(
+          actor,
+          source.profileId,
+          session,
+          expectedConnectionRevision: source.connectionRevision,
+          request: request,
+          cancellation: cancellation,
+        );
+        final work = _JournalWork(id, job, cancellation);
+        _jobs[id] = (work, session);
+        final page = await job.result;
+        if (!current()) return;
+        if (page.failure != null) {
+          failure = page.failure;
+          // The gate can revoke access while the SSH socket still looks live.
+          if (failure == JournalStatus.disconnected ||
+              failure == JournalStatus.paused) {
+            _status[id] = failure!;
+            return;
+          }
+          // Only a rejection of the durable cursor warrants a reset.
+          if (pages.isEmpty && page.cursorRejected) _resetCursor.add(id);
+          break;
+        }
+        if (!isFile &&
+            page.hasMore &&
+            (page.cursor == null ||
+                page.events.isEmpty ||
+                !cursors.add(page.cursor!))) {
+          failure = JournalStatus.invalidResponse;
+          break;
+        }
+        pages.add((page, now));
+        if (isFile ||
+            !page.hasMore ||
+            pages.length >= 4 ||
+            _now - started >= const Duration(seconds: 5))
+          break;
+        request = JournalRequest.journal(source.target, cursor: page.cursor);
+      }
       if (!current()) return;
-      if (reply.failure != null) {
-        _status[id] = reply.failure!;
-        if (reply.cursorRejected) _resetCursor.add(id);
-
+      if (pages.isEmpty) {
+        _status[id] = failure ?? JournalStatus.invalidResponse;
         return;
       }
+      final reply = pages.first.$1;
       final at = now;
       final arrival = <JournalEntry>[];
+      late JournalPayload updated;
       void Function()? publishPrune;
       final committed = await repository.write((r) {
         final saved = r.journalSource(id),
@@ -631,10 +667,13 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         final endpoint = r.endpoint(profile!.endpointId);
         if (endpoint?.acceptedKeyBytes == null || endpoint!.changed)
           return false;
-        final p = JournalPayload.decode(saved.payload);
+        final p = updated = JournalPayload.decode(saved.payload);
         final before = p.entries.length;
         p.partial =
-            p.partial || reply.partial || fresh || _resetCursor.contains(id);
+            p.partial ||
+            pages.any((p) => p.$1.partial) ||
+            fresh ||
+            _resetCursor.contains(id);
         if (isFile) {
           if (fresh) {
             final seq = p.checkpoint['sequence'];
@@ -644,10 +683,12 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
           applyFileReply(p, reply, id, at);
         } else {
           final known = p.entries.map((e) => e.id).toSet();
-          for (final event in reply.events) {
-            if (known.add(event.id)) p.entries.add(event.received(at));
+          for (final (page, received) in pages) {
+            for (final event in page.events) {
+              if (known.add(event.id)) p.entries.add(event.received(received));
+            }
+            if (page.cursor != null) p.checkpoint['cursor'] = page.cursor;
           }
-          p.checkpoint['cursor'] = reply.cursor ?? p.checkpoint['cursor'];
           if (reply.cursor == null && _resetCursor.contains(id))
             p.checkpoint.remove('cursor');
         }
@@ -663,10 +704,13 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       if (!current() || !committed) return;
       _sessions[id] = session;
       _resetCursor.remove(id);
-      final p = this.payload(id);
-      _status[id] = p.partial
+      if (failure != null) {
+        _status[id] = failure;
+        return;
+      }
+      _status[id] = updated.partial
           ? JournalStatus.partial
-          : p.entries.isEmpty
+          : updated.entries.isEmpty
           ? JournalStatus.empty
           : JournalStatus.ready;
     } catch (_) {
@@ -772,10 +816,11 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       );
     }
     final remaining = <_PruneEntry>[];
+    final evicted = <JournalEntry>{};
     for (final e in all) {
       final id = e.source.profileId;
       if (counts[id]! > 10000 || sizes[id]! > 8 * 1024 * 1024) {
-        e.payload.entries.remove(e.event);
+        evicted.add(e.event);
         e.payload.partial = true;
         counts[id] = counts[id]! - 1;
         sizes[id] = sizes[id]! - e.bytes;
@@ -787,12 +832,13 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         count = remaining.length;
     for (final e in remaining) {
       if (count <= 50000 && total <= 32 * 1024 * 1024) break;
-      e.payload.entries.remove(e.event);
+      evicted.add(e.event);
       e.payload.partial = true;
       count--;
       total -= e.bytes;
     }
     for (final value in values.values) {
+      if (evicted.isNotEmpty) value.$2.entries.removeWhere(evicted.contains);
       final encoded = value.$2.encode();
       if (encoded != value.$1.payload) {
         value.$1.payload = encoded;

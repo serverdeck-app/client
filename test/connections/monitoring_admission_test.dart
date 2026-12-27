@@ -9,6 +9,44 @@ import 'package:serverdeck/runtime/owned_work.dart';
 import 'connection_owner_test.dart' as fixture;
 
 void main() {
+  for (final phase in ['ssh', 'response', 'adapter']) {
+    test(
+      'deadline is enforced even before the timer callback: $phase',
+      () async {
+        final h = fixture.Harness();
+        addTearDown(h.dispose);
+        final s = await h.connected();
+        final pending = Completer<LinuxSample>();
+        s.collection = pending;
+        final job = h.owner.beginMonitoring(
+          h.actors.ui,
+          fixture.id(1),
+          h.owner.connection(fixture.id(1)).sessionId!,
+          expectedConnectionRevision: 1,
+          cancellation: WorkCancellation(),
+        );
+        await fixture.turns();
+        if (phase == 'response') {
+          h.state.before = (actor, _) async {
+            if (actor is UiActor) h.clock.current = const Duration(seconds: 6);
+          };
+        }
+        if (phase == 'ssh') h.clock.current = const Duration(seconds: 6);
+        pending.complete(
+          phase == 'adapter'
+              ? const LinuxSample.failed(MonitoringReason.timeout)
+              : const LinuxSample(memoryPercent: 99),
+        );
+        expect((await job.result).failure, MonitoringReason.timeout);
+        await h.owner.drain();
+        expect(h.monitoringFailures, [
+          phase == 'response' ? 'timeout.response' : 'timeout.ssh',
+        ]);
+        expect(s.closed, isFalse);
+      },
+    );
+  }
+
   test(
     'owner accepts only its UI capability and exact live session/revision',
     () async {
@@ -169,6 +207,7 @@ void main() {
       );
       expect((await job.result).failure, MonitoringReason.disconnected);
       expect(s.collectionCancellation!.isCancelled, isTrue);
+      expect(h.monitoringFailures, ['disconnected.ssh']);
       pending.complete(const LinuxSample(memoryPercent: 99));
     },
   );
@@ -192,6 +231,7 @@ void main() {
       await fixture.turns();
       h.clock.advance(const Duration(seconds: 5));
       expect((await job.result).failure, MonitoringReason.timeout);
+      expect(h.monitoringFailures, ['timeout.ssh']);
       expect(s.collectionCancellation!.isCancelled, isTrue);
       expect(
         (await h.owner
@@ -236,6 +276,7 @@ void main() {
       await fixture.turns();
       cancel.cancel();
       expect((await job.result).failure, MonitoringReason.paused);
+      expect(h.monitoringFailures, ['paused.admission']);
       release.complete();
       await fixture.turns();
       expect(s.collections, 0);

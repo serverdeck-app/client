@@ -36,6 +36,7 @@ final class JournalReply {
     Uint8List? body,
     this.partial = false,
     this.cursorRejected = false,
+    this.hasMore = false,
   }) : body = body ?? Uint8List(0);
   final JournalStatus? failure;
   final List<String> units;
@@ -43,7 +44,7 @@ final class JournalReply {
   final String? cursor, identity;
   final int size;
   final Uint8List body;
-  final bool partial, cursorRejected;
+  final bool partial, cursorRejected, hasMore;
 }
 
 String shellQuote(String value) => "'${value.replaceAll("'", "'\"'\"'")}'";
@@ -117,15 +118,22 @@ JournalReply parseJournalExec(
   // record from its predecessor on the next poll.
   final end = output.lastIndexOf(10) + 1;
   if (end == 0) return JournalReply(failure: JournalStatus.outputLimit);
-  return parseJournalReply(request, output.sublist(0, end), errors, 0);
+  return parseJournalReply(
+    request,
+    output.sublist(0, end),
+    errors,
+    0,
+    byteLimit: true,
+  );
 }
 
 JournalReply parseJournalReply(
   JournalRequest request,
   Uint8List output,
   Uint8List errors,
-  int? status,
-) {
+  int? status, {
+  bool byteLimit = false,
+}) {
   try {
     if (output.length + errors.length > 65536)
       return JournalReply(failure: JournalStatus.outputLimit);
@@ -226,6 +234,7 @@ JournalReply parseJournalReply(
     }
     return JournalReply(
       events: events,
+      hasMore: byteLimit || lines.length > journalTailLines,
       cursor: cursor,
       partial:
           partial || request.cursor == null && lines.length >= journalTailLines,

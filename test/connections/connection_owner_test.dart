@@ -294,9 +294,12 @@ final class Policy implements ConnectionTrustPolicy {
 }
 
 final class Harness {
+  final monitoringFailures = <String>[];
   Harness({this.autoDial = true, double Function()? reconnectRandom}) {
     policy = Policy(this);
     owner = ConnectionOwner(
+      onMonitoringFailure: (reason, phase) =>
+          monitoringFailures.add('${reason.name}.$phase'),
       actors: actors,
       repository: repository,
       getGate: () => gate,

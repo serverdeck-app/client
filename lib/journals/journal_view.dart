@@ -312,9 +312,19 @@ class _JournalViewState extends State<JournalView> {
 
       final serviceState = owner.serviceStates[widget.profileId];
       var partial = false;
+      int? delaySeconds;
       if (source != null) {
         try {
-          partial = owner.payload(source.sourceId).partial;
+          final payload = owner.payload(source.sourceId);
+          partial = payload.partial;
+          final cursor = payload.checkpoint['cursor'];
+          final last = payload.entries.where((e) => e.id == cursor).firstOrNull;
+          final timestamp = last?.sourceAt;
+          if (last != null &&
+              timestamp != null &&
+              last.receivedAt >= timestamp) {
+            delaySeconds = (last.receivedAt - timestamp) ~/ 1000;
+          }
         } catch (_) {
           partial = true;
         }
@@ -444,6 +454,10 @@ class _JournalViewState extends State<JournalView> {
           if (source != null) ...[
             Text('Источник: ${source.name}'),
             Text(journalStatusLabel(owner.status(source))),
+            if (delaySeconds != null)
+              Text(
+                'Задержка последней записи при получении ≈ $delaySeconds с (по часам сервера и ПК)',
+              ),
             if (partial)
               const DeckNotice(
                 title: 'История неполная',

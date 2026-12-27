@@ -199,6 +199,7 @@ final class ConnectionOwner
     required this.verifier,
     required this.signer,
     this.pqCrypto,
+    this.onMonitoringFailure,
     required this.newId,
     required this.utcNow,
     BeginSshDial? beginDial,
@@ -220,6 +221,7 @@ final class ConnectionOwner
   final HostSignatureVerifier verifier;
   final PrivateSigner signer;
   final PqCryptoPool? pqCrypto;
+  final void Function(MonitoringReason, String)? onMonitoringFailure;
   final String Function() newId;
   final int Function() utcNow;
   final BeginSshDial? _beginDial;
@@ -382,9 +384,16 @@ final class ConnectionOwner
       return rejected(MonitoringReason.cleanupPending);
     }
     final child = WorkCancellation(), result = Completer<LinuxSample>();
+    var phase = 'queue';
     void fail(MonitoringReason reason) {
-      if (!result.isCompleted) result.complete(LinuxSample.failed(reason));
+      if (result.isCompleted) return;
+      result.complete(LinuxSample.failed(reason));
       child.cancel();
+      try {
+        onMonitoringFailure?.call(reason, phase);
+      } catch (_) {
+        // Diagnostics must not change completion or cleanup.
+      }
     }
 
     _monitoringJobs[profileId] = fail;
@@ -413,10 +422,16 @@ final class ConnectionOwner
             expectedConnectionRevision,
             child,
             remaining,
-            () => fail(MonitoringReason.disconnected),
+            fail,
+            (next) => phase = next,
           ),
         );
-        if (!result.isCompleted) result.complete(sample);
+        if (remaining() <= Duration.zero ||
+            sample.failure == MonitoringReason.timeout) {
+          fail(MonitoringReason.timeout);
+        } else if (!result.isCompleted) {
+          result.complete(sample);
+        }
       } on WorkCancelled {
         fail(MonitoringReason.paused);
       } on OperationFailure catch (error) {
@@ -448,8 +463,14 @@ final class ConnectionOwner
     int expectedRevision,
     WorkCancellation cancellation,
     Duration Function() remaining,
-    void Function() disconnected,
+    void Function(MonitoringReason) fail,
+    void Function(String) setPhase,
   ) async {
+    if (remaining() <= Duration.zero) {
+      fail(MonitoringReason.timeout);
+      return const LinuxSample.failed(MonitoringReason.timeout);
+    }
+    setPhase('admission');
     cancellation.check();
     _ConnectionEntry? captured;
     Future<LinuxSample>? pending;
@@ -469,6 +490,7 @@ final class ConnectionOwner
 
     try {
       await getGate().prepare(actor, (context) {
+        if (cancellation.isCancelled) return;
         _validateProfile(profileId);
         final e = _entries[profileId];
         if (e == null) throw const OperationFailure(FailureCode.conflict);
@@ -483,12 +505,13 @@ final class ConnectionOwner
           } else {
             final budget = remaining();
             if (budget <= Duration.zero) {
-              pending = Future.value(
-                const LinuxSample.failed(MonitoringReason.timeout),
-              );
+              fail(MonitoringReason.timeout);
             } else {
-              unlistenParent = e.cancellation.listen(disconnected);
+              unlistenParent = e.cancellation.listen(
+                () => fail(MonitoringReason.disconnected),
+              );
               cancellation.check();
+              setPhase('ssh');
               pending = (transport as MonitoringSshConnection)
                   .collectMonitoring(cancellation, timeout: budget);
             }
@@ -497,10 +520,20 @@ final class ConnectionOwner
           return _view(e);
         }, fence: e.fence);
       });
+      cancellation.check();
       final sample = await pending!;
+      cancellation.check();
+      if (sample.failure == MonitoringReason.timeout ||
+          remaining() <= Duration.zero) {
+        fail(MonitoringReason.timeout);
+        return const LinuxSample.failed(MonitoringReason.timeout);
+      }
+      setPhase('response');
       return await getGate().prepare(
         actor,
         (context) => context.read(() {
+          if (cancellation.isCancelled)
+            return const LinuxSample.failed(MonitoringReason.paused);
           check(captured!);
           return sample;
         }),
@@ -558,7 +591,7 @@ final class ConnectionOwner
     }
 
     _journalJobs[profileId] = fail;
-    final elapsed = Stopwatch()..start();
+    final expires = _elapsed + const Duration(seconds: 5);
     final unlisten = cancellation.listen(() => fail(JournalStatus.paused));
     final deadline = _schedule(
       const Duration(seconds: 5),
@@ -580,7 +613,7 @@ final class ConnectionOwner
       }
 
       try {
-        await _withCollectionSlot(profileId, child, () async {
+        final reply = await _withCollectionSlot(profileId, child, () async {
           await getGate().prepare(actor, (context) {
             _validateProfile(profileId);
             final e = _entries[profileId];
@@ -588,8 +621,7 @@ final class ConnectionOwner
             captured = e;
             context.linearize(() {
               check(e);
-              final transport = e.transport,
-                  budget = const Duration(seconds: 5) - elapsed.elapsed;
+              final transport = e.transport, budget = expires - _elapsed;
               if (transport is! JournalSshConnection) {
                 pending = Future.value(
                   JournalReply(failure: JournalStatus.unavailable),
@@ -621,8 +653,15 @@ final class ConnectionOwner
               return sample;
             }),
           );
-          if (!result.isCompleted) result.complete(sample);
+          return sample;
         });
+        // Publish only after releasing the FIFO. The caller can immediately
+        // request another page without racing the previous job's cleanup.
+        if (_elapsed >= expires) {
+          fail(JournalStatus.timeout);
+        } else if (!result.isCompleted) {
+          result.complete(reply);
+        }
       } on WorkCancelled {
         fail(JournalStatus.paused);
       } on OperationFailure {
@@ -633,7 +672,6 @@ final class ConnectionOwner
         unlisten();
         unlistenParent?.call();
         deadline();
-        elapsed.stop();
         if (identical(_journalJobs[profileId], fail))
           _journalJobs.remove(profileId);
       }

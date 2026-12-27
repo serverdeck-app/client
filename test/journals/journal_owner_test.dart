@@ -82,6 +82,94 @@ class JournalHarness {
 }
 
 void main() {
+  for (final failure in [JournalStatus.paused, JournalStatus.disconnected]) {
+    test('discard uncommitted pages when access is lost: $failure', () async {
+      final h = JournalHarness();
+      addTearDown(h.dispose);
+      await h.owner.start();
+      final id = await h.owner.add('a', JournalKind.journal, 'a.service', 'A');
+      h.connection.respond = (_) async => JournalReply(cursor: 'original');
+      await h.tick();
+      h.connection.respond = (r) async => r.cursor == 'original'
+          ? JournalReply(
+              events: const [JournalEntry(id: 'p', receivedAt: 0, text: 'one')],
+              cursor: 'p',
+              hasMore: true,
+            )
+          : JournalReply(failure: failure);
+      await h.tick();
+      expect(h.connection.connected, isTrue);
+      expect(h.owner.payload(id).checkpoint['cursor'], 'original');
+      expect(h.owner.payload(id).entries, isEmpty);
+      expect(h.owner.status(h.owner.sources('a').single), failure);
+    });
+  }
+
+  test('drains bounded pages, resuming after each durable burst', () async {
+    final h = JournalHarness();
+    addTearDown(h.dispose);
+    await h.owner.start();
+    final id = await h.owner.add('a', JournalKind.journal, 'a.service', 'A');
+    h.connection.requests.clear();
+    h.connection.respond = (r) async {
+      final start = int.parse(r.cursor ?? '0');
+      final end = start + 80;
+      return JournalReply(
+        events: [
+          for (var i = start + 1; i <= end; i++)
+            JournalEntry(id: '$i', receivedAt: 0, text: 'x' * 500),
+        ],
+        cursor: '$end',
+        hasMore: end < 480,
+      );
+    };
+    await h.tick();
+    expect(h.connection.requests.map((r) => r.cursor), [
+      null,
+      '80',
+      '160',
+      '240',
+    ]);
+    expect(h.owner.payload(id).checkpoint['cursor'], '320');
+    await h.tick();
+    expect(h.connection.requests.last.cursor, '400');
+    expect(h.owner.payload(id).entries.map((e) => e.id).toSet(), {
+      for (var i = 1; i <= 480; i++) '$i',
+    });
+  });
+  test(
+    'saves only successful prefix on failure and stops on stalled cursor',
+    () async {
+      final h = JournalHarness();
+      addTearDown(h.dispose);
+      await h.owner.start();
+      final id = await h.owner.add('a', JournalKind.journal, 'a.service', 'A');
+      h.connection.requests.clear();
+      final page = JournalReply(
+        events: const [JournalEntry(id: 'p', receivedAt: 0, text: 'one')],
+        cursor: 'p',
+        hasMore: true,
+      );
+      h.connection.respond = (r) async => r.cursor == null
+          ? page
+          : JournalReply(failure: JournalStatus.timeout);
+      await h.tick();
+      expect(h.owner.payload(id).checkpoint['cursor'], 'p');
+      expect(
+        h.owner.status(h.owner.sources('a').single),
+        JournalStatus.timeout,
+      );
+      h.connection.respond = (_) async => page;
+      await h.tick();
+      expect(h.connection.requests.length, 3);
+      expect(h.owner.payload(id).entries.length, 1);
+      expect(
+        h.owner.status(h.owner.sources('a').single),
+        JournalStatus.invalidResponse,
+      );
+    },
+  );
+
   test(
     'ensureService serializes duplicates and preserves paused source at quota',
     () async {

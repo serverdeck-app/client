@@ -6,10 +6,98 @@ import 'package:serverdeck/journals/journal_models.dart';
 import 'package:serverdeck/journals/journal_protocol.dart';
 import 'package:serverdeck/runtime/owned_work.dart';
 import 'package:serverdeck/monitoring/linux_metrics.dart';
+import 'package:serverdeck/monitoring/monitoring_models.dart';
 
 import 'connection_owner_test.dart' as fixture;
 
 void main() {
+  test(
+    'a journal result expiring during response admission is discarded',
+    () async {
+      final h = fixture.Harness();
+      addTearDown(h.dispose);
+      final s = await h.connected();
+      final pending = Completer<JournalReply>();
+      s.journalReply = pending;
+      final profile = fixture.id(1);
+      final job = h.owner.beginJournal(
+        h.actors.ui,
+        profile,
+        h.owner.connection(profile).sessionId!,
+        expectedConnectionRevision: 1,
+        request: const JournalRequest.journal('a.service'),
+        cancellation: WorkCancellation(),
+      );
+      await fixture.turns();
+      h.state.before = (actor, _) async {
+        if (actor is UiActor) h.clock.current = const Duration(seconds: 6);
+      };
+      pending.complete(JournalReply(cursor: 'late'));
+      final reply = await job.result;
+      expect(reply.failure, JournalStatus.timeout);
+      expect(reply.cursor, isNull);
+      expect(s.closed, isFalse);
+    },
+  );
+
+  test('a completed journal page immediately releases admission', () async {
+    final h = fixture.Harness();
+    addTearDown(h.dispose);
+    final s = await h.connected();
+    final profile = fixture.id(1);
+    for (var i = 0; i < 4; i++) {
+      final reply = await h.owner
+          .beginJournal(
+            h.actors.ui,
+            profile,
+            h.owner.connection(profile).sessionId!,
+            expectedConnectionRevision: 1,
+            request: JournalRequest.journal('a.service', cursor: 'c$i'),
+            cancellation: WorkCancellation(),
+          )
+          .result;
+      expect(reply.failure, isNull);
+    }
+    expect(s.journalCalls, 4);
+  });
+  test(
+    'monitoring deadline in FIFO reports queue and never dispatches late',
+    () async {
+      final h = fixture.Harness();
+      addTearDown(h.dispose);
+      final s = await h.connected();
+      final profile = fixture.id(1),
+          session = h.owner.connection(fixture.id(1)).sessionId!;
+      final held = Completer<JournalReply>();
+      s.journalReply = held;
+      final journal = h.owner.beginJournal(
+        h.actors.ui,
+        profile,
+        session,
+        expectedConnectionRevision: 1,
+        request: const JournalRequest.discover(),
+        cancellation: WorkCancellation(),
+      );
+      await fixture.turns();
+      final job = h.owner.beginMonitoring(
+        h.actors.ui,
+        profile,
+        session,
+        expectedConnectionRevision: 1,
+        cancellation: WorkCancellation(),
+      );
+      await fixture.turns();
+      h.clock.advance(const Duration(seconds: 5));
+      expect((await job.result).failure, MonitoringReason.timeout);
+      expect(h.monitoringFailures, ['timeout.queue']);
+      held.complete(JournalReply());
+      await journal.result;
+      await h.owner.drain();
+      expect(s.collections, 0);
+      expect(s.closed, isFalse);
+    },
+  );
+
   test(
     'FIFO gives both collectors progress across repeated phase collisions',
     () async {
