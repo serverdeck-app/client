@@ -65,3 +65,12 @@ to exactly that new tag, then clear it. No workflow configures those values.
 Upload requires both catalogs and the last-written `catalog-pair.json` with matching
 hashes. Publishing remains an explicit operator action. Compromised old roots need
 an independently trusted installer; re-signing a catalog cannot restore that trust.
+
+## macOS and Ubuntu previews
+
+Download the artifacts from [Desktop previews](https://github.com/serverdeck-app/client/actions/workflows/desktop-preview.yml). Extract the inner archive together with its bundled libraries. These builds support local profiles, SSH, console, monitoring and journals. They do not include sync, MCP, tray or automatic updates.
+
+- macOS 12 or later on Apple Silicon and Intel — extract the ZIP and open ServerDeck.app. The preview has an ad hoc signature and no Apple notarization. Gatekeeper may block it. Allow access to the login Keychain for local secrets.
+- Ubuntu Desktop 24.04 x86-64 — use a desktop session with GTK 3, libsecret-1-0, an unlocked Secret Service keyring and zenity. Extract the tar.gz and run ./ServerDeck/serverdeck.
+
+Both builds use a separate ~/.serverdeck-preview directory and the OS keyring. Run one instance at a time. For a local build, use a fresh checkout with the pinned Flutter SDK, native Flutter build tools and CMake. Ubuntu also requires libsecret-1-dev. Run bash tools/build-desktop-preview.sh. Archives and SHA256SUMS appear under output/preview.

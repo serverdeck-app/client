@@ -20,6 +20,13 @@ typedef _Dec = Int32 Function(
   IntPtr,
 );
 
+String unixLibraryPath(String name) {
+  final dir = File(Platform.resolvedExecutable).parent;
+  if (Platform.isMacOS) return '${dir.parent.path}/Frameworks/lib$name.dylib';
+  if (Platform.isLinux) return '${dir.path}/lib/lib$name.so';
+  throw const NativeCryptoFailure();
+}
+
 /// Internal fixed-size ABI. Construct inside a bounded crypto worker. The caller
 /// supplies an absolute verified Windows runtime path, or Android's packaged SO.
 /// No PATH/current-directory lookup, downloaded library or installed provider.
@@ -31,6 +38,9 @@ final class NativeCrypto {
             !path.startsWith(r'\\')) {
           throw const NativeCryptoFailure();
         }
+      } else if (Platform.isMacOS || Platform.isLinux) {
+        if (path != unixLibraryPath('serverdeck_crypto'))
+          throw const NativeCryptoFailure();
       } else if (!Platform.isAndroid || path != 'libserverdeck_crypto.so') {
         throw const NativeCryptoFailure();
       }

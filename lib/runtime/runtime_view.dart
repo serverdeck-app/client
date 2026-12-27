@@ -46,6 +46,10 @@ class _RuntimeViewState extends State<RuntimeView> {
   OwnedSettingsRoute _applicationSettings = OwnedSettingsRoute();
   MonitoringOwner? get _monitoring =>
       widget.monitoring ?? widget.features?.monitoringOwner;
+  bool get _hasSettings =>
+      _updates != null ||
+      widget.features?.sync != null ||
+      widget.features?.terminalSettings != null;
   UpdateOwner? get _updates => widget.updates ?? widget.features?.updateOwner;
   @override
   void initState() {
@@ -196,7 +200,7 @@ class _RuntimeViewState extends State<RuntimeView> {
     if (_applicationSettings.isOpen ||
         _restartPrompt != null ||
         !runtime.acceptsOperations ||
-        (_updates == null && widget.features?.sync == null))
+        !_hasSettings)
       return;
     final session = _applicationSettings;
     await session.show(
@@ -362,9 +366,7 @@ class _RuntimeViewState extends State<RuntimeView> {
               },
         software: widget.features?.software,
         applicationStatus: status,
-        onApplicationSettings: _updates == null && widget.features?.sync == null
-            ? null
-            : _openApplicationSettings,
+        onApplicationSettings: !_hasSettings ? null : _openApplicationSettings,
         runtimeNotice:
             widget.capabilities.supportsTray && !runtime.trayAvailable
             ? Column(
@@ -391,8 +393,7 @@ class _RuntimeViewState extends State<RuntimeView> {
           children: [
             body,
             if (widget.capabilities == PlatformCapabilities.android) status,
-            if (runtime.acceptsOperations &&
-                (_updates != null || widget.features?.sync != null))
+            if (runtime.acceptsOperations && _hasSettings)
               DeckButton(
                 onPressed: _openApplicationSettings,
                 child: const Text('Настройки приложения'),

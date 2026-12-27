@@ -68,6 +68,8 @@ class _ServerDeckAppState extends State<ServerDeckApp> {
               activity: widget.runtime.updateActivity,
               child: child!,
             )
+          : widget.capabilities == PlatformCapabilities.unixPreview
+          ? child!
           : MediaQuery(
               data: MediaQuery.of(context).copyWith(
                 textScaler: _AndroidTextScaler(

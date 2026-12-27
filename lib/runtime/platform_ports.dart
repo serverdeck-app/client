@@ -11,6 +11,14 @@ enum PlatformCapabilities {
     supportsUpdates: true,
     supportsTray: true,
   ),
+  unixPreview(
+    supportsMcp: false,
+    supportsMonitoring: true,
+    supportsJournals: true,
+    supportsConsole: true,
+    supportsUpdates: false,
+    supportsTray: false,
+  ),
   android(
     supportsMcp: false,
     supportsMonitoring: false,

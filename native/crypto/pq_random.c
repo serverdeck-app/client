@@ -2,7 +2,9 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <bcrypt.h>
-#elif defined(__ANDROID__)
+#elif defined(__APPLE__)
+#include <stdlib.h>
+#elif defined(__ANDROID__) || defined(__linux__)
 #include <errno.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -24,6 +26,9 @@ int sd_random_bytes(uint8_t* output, size_t length) {
       BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0) return 0;
   sd_crypto_wipe(output, length);
   return -1;
+#elif defined(__APPLE__)
+  arc4random_buf(output, length);
+  return 0;
 #else
   size_t offset = 0;
   while (offset < length) {

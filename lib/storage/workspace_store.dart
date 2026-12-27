@@ -56,16 +56,24 @@ class IsarStoreBackend implements StoreBackend {
       }
       return initializeCore(const {}, false);
     }
-    if (abi != Abi.windowsX64) {
+    if (!{
+      Abi.windowsX64,
+      Abi.linuxX64,
+      Abi.macosArm64,
+      Abi.macosX64,
+    }.contains(abi)) {
       throw const StoreFailure('UNSUPPORTED_STORAGE_ABI');
     }
-    return initializeCore({Abi.windowsX64: libraryPath}, false);
+    return initializeCore({abi: libraryPath}, false);
   }
 
   @override
   Future<Isar> open(String path) {
     if (!{
       Abi.windowsX64,
+      Abi.linuxX64,
+      Abi.macosArm64,
+      Abi.macosX64,
       Abi.androidArm64,
       Abi.androidX64,
     }.contains(currentAbi())) {

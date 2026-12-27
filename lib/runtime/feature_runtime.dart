@@ -97,15 +97,45 @@ final class FeatureRuntime implements RuntimeCapability {
     _buildShared();
   }
 
-  void _buildShared() {
+  FeatureRuntime.unixPreview({
+    required this.secrets,
+    required this.keyPicker,
+    required String ownerEpoch,
+    required String dataRoot,
+    required this.repository,
+    required this.signer,
+    required this.isRunning,
+    required String cryptoPath,
+  }) : _windows = null,
+       updateActivity = null,
+       _ownerEpoch = ownerEpoch,
+       _dataRoot = dataRoot,
+       _beginDial = null,
+       _createTransport = null,
+       _connectionClock = null,
+       _connectionSchedule = null,
+       capabilities = PlatformCapabilities.unixPreview {
+    _buildShared(cryptoPath: cryptoPath);
+    _buildInteractive();
+    _capabilities.insertAll(1, [
+      consoles,
+      consoleSettings,
+      journals,
+      monitoring,
+    ]);
+  }
+
+  void _buildShared({String? cryptoPath}) {
     actors = ActorAuthority(_ownerEpoch);
     parser = CancellableKeyParser();
     verifier = HostSignatureVerifier();
     privateSigner = PrivateSigner();
     pqCrypto = PqCryptoPool(
-      libraryPath: _windows == null
-          ? 'libserverdeck_crypto.so'
-          : '${_windows.context.runtimeRoot}\\serverdeck_crypto.dll',
+      libraryPath:
+          cryptoPath ??
+          (_windows == null
+              ? 'libserverdeck_crypto.so'
+              : '${_windows.context.runtimeRoot}\\serverdeck_crypto.dll'),
     );
     connections = ConnectionOwner(
       actors: actors,
@@ -230,6 +260,24 @@ final class FeatureRuntime implements RuntimeCapability {
       schedule: _connectionSchedule ?? ((d, f) => Timer(d, f).cancel),
       recordFault: grants.recordFault,
     );
+    _buildInteractive();
+    updates = UpdateOwner(
+      port: NativeUpdatePort(platform),
+      currentVersion: platform.context.release,
+    );
+    _capabilities.insertAll(1, [
+      commands,
+      consoles,
+      consoleSettings,
+      updates,
+      journals,
+      monitoring,
+      pipe,
+      grants,
+    ]);
+  }
+
+  void _buildInteractive() {
     consoleSettings = ConsoleSettingsOwner(
       actors: actors,
       gate: gate,
@@ -237,8 +285,9 @@ final class FeatureRuntime implements RuntimeCapability {
       onChanged: () => consoles.configurationChanged(),
     );
     consoles = ConsoleOwner(
-      onFault: (actor, code) =>
-          grants.recordFault(actor, McpFault.classify('console.open', code)),
+      onFault: (actor, code) {
+        grantOwner?.recordFault(actor, McpFault.classify('console.open', code));
+      },
       actors: actors,
       gate: gate,
       state: state,
@@ -264,20 +313,6 @@ final class FeatureRuntime implements RuntimeCapability {
       utcNow: utcNow,
       updateActivity: updateActivity,
     );
-    updates = UpdateOwner(
-      port: NativeUpdatePort(platform),
-      currentVersion: platform.context.release,
-    );
-    _capabilities.insertAll(1, [
-      commands,
-      consoles,
-      consoleSettings,
-      updates,
-      journals,
-      monitoring,
-      pipe,
-      grants,
-    ]);
   }
 
   final NativePlatform? _windows;
@@ -395,12 +430,13 @@ final class FeatureRuntime implements RuntimeCapability {
     }
     await sync?.initialize();
     if (_stopped) return;
+    await journalsOwner?.start();
+    if (_stopped) return;
     if (!capabilities.supportsMcp) {
       _initialized = true;
       sync?.activate();
       return;
     }
-    await journals.start();
     try {
       router = McpRouter(
         admin: AdminTools(commands, journals, monitoring),
