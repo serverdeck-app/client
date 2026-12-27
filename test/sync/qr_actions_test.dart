@@ -184,6 +184,47 @@ void main() {
     () => TestWidgetsFlutterBinding.ensureInitialized()
         .handleAppLifecycleStateChanged(AppLifecycleState.resumed),
   );
+  for (final unknown in [false, true]) {
+    testWidgets(
+      'Windows transfer (unknown: $unknown) explains refusal and needs a fresh click',
+      (tester) async {
+        final h = await prepare(tester, unlocked: true);
+        final calls = h.http.requests.length;
+        if (unknown) {
+          tester.binding.resetInternalState();
+        } else {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+        }
+        await tester.tap(find.text('Передать ключ'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Активируйте окно ServerDeck'),
+          findsOneWidget,
+        );
+        expect(h.http.requests.length, calls);
+        expect(find.byType(QrImageView), findsNothing);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(h.http.requests.length, calls);
+        expect(find.byType(QrImageView), findsNothing);
+        await tester.tap(find.text('Передать ключ'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Активируйте окно ServerDeck'),
+          findsNothing,
+        );
+        expect(find.byType(QrImageView), findsOneWidget);
+        await tester.ensureVisible(find.text('Скрыть ключ'));
+        await tester.tap(find.text('Скрыть ключ'));
+        await tester.pumpAndSettle();
+        await actions.finish(tester, h);
+      },
+    );
+  }
   testWidgets('Windows explicit QR hides after60s without locking the vault', (
     tester,
   ) async {

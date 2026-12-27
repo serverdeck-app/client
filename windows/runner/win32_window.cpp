@@ -4,6 +4,7 @@
 #include <flutter_windows.h>
 
 #include "resource.h"
+#include "../../native/include/window_focus.h"
 
 namespace {
 
@@ -150,7 +151,19 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  const bool was_visible = ShowWindow(window_handle_, SW_SHOWNORMAL) != FALSE;
+  FocusChildIfActive();
+  return was_visible;
+}
+
+void Win32Window::FocusChildIfActive() {
+  const sd::WindowFocus focus{
+      child_content_ != nullptr && IsWindow(child_content_),
+      GetActiveWindow() == window_handle_,
+      IsWindowVisible(window_handle_) != FALSE,
+      IsIconic(window_handle_) != FALSE,
+      GetFocus() == child_content_};
+  if (focus.ShouldForward()) SetFocus(child_content_);
 }
 
 // static
@@ -208,9 +221,13 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
-        SetFocus(child_content_);
+      if (LOWORD(wparam) != WA_INACTIVE && !HIWORD(wparam)) {
+        FocusChildIfActive();
       }
+      return 0;
+
+    case WM_SETFOCUS:
+      FocusChildIfActive();
       return 0;
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
@@ -246,7 +263,8 @@ void Win32Window::SetChildContent(HWND content) {
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
              frame.bottom - frame.top, true);
 
-  SetFocus(child_content_);
+  // The host may still be hidden (including a tray-only startup).
+  FocusChildIfActive();
 }
 
 RECT Win32Window::GetClientArea() {

@@ -51,9 +51,11 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
   final _routes = <(SyncVaultOwner, DialogRoute<void>, NavigatorState)>{};
   bool _busy = false;
   bool _qrError = false;
+  bool _needsFocus = false;
   int _qrIntent = 0;
   bool get _foreground =>
-      WidgetsBinding.instance.lifecycleState == null ||
+      (widget.platform != 'windows' &&
+          WidgetsBinding.instance.lifecycleState == null) ||
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -110,6 +112,7 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
       _closeRoutes();
       _cancelPending(old.owner);
       _busy = false;
+      _needsFocus = false;
       _listen();
     }
   }
@@ -139,12 +142,21 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
 
   Future<void> _qr({required bool scan, bool paste = false}) async {
     if (_busy) return;
-    if (!_foreground) return;
+    if (!_foreground) {
+      if (widget.platform == 'windows') {
+        setState(() {
+          _needsFocus = true;
+          _qrError = false;
+        });
+      }
+      return;
+    }
     final intent = ++_qrIntent;
     final owner = widget.owner, navigator = Navigator.of(context);
     final generation = owner.actionGeneration;
     setState(() {
       _busy = true;
+      _needsFocus = false;
       _qrError = false;
     });
     SyncKeyTransfer? transfer;
@@ -215,6 +227,11 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
         const Text(
           'Ключ хранится на ваших устройствах. Если потерять все копии, вход через VK ID не восстановит данные. После разблокировки данные из облака загрузятся автоматически, если на новом устройстве нет серверов и карточек ПО.',
         ),
+        if (_needsFocus)
+          const DeckNotice(
+            message: 'Активируйте окно ServerDeck и нажмите кнопку ещё раз.',
+            tone: DeckTone.error,
+          ),
         if (_qrError)
           const DeckNotice(
             message: 'Не удалось подготовить передачу ключа. Завершите первую синхронизацию и проверьте хранилище.',

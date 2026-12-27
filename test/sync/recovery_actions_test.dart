@@ -64,6 +64,7 @@ void main() {
   testWidgets(
     'unlock field obscures recovery input; invalid code retains saved data',
     (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final h = await signedIn(tester);
       recovery.serveRoot(
         h,

@@ -1,3 +1,4 @@
+#include "window_focus.h"
 #include "runtime_owners.h"
 #include <stdexcept>
 #include <vector>
@@ -19,6 +20,24 @@ struct Platform {
   }
 };
 int main() {
+  // Synthetic transitions only. No desktop, HWND or engine required.
+  sd::WindowFocus focus{true, true, false, false, false};
+  if (focus.ShouldForward()) return 10;  // attached before first show
+  focus.visible = true;
+  if (!focus.ShouldForward()) return 11;
+  focus.child_focused = true;
+  if (focus.ShouldForward()) return 12;
+  focus.child_focused = false;
+  focus.active = false;
+  if (focus.ShouldForward()) return 13;
+  focus.active = true;
+  focus.minimized = true;
+  if (focus.ShouldForward()) return 14;
+  focus.minimized = false;
+  if (!focus.ShouldForward()) return 15;
+  focus.has_child = false;
+  if (focus.ShouldForward()) return 16;
+
   bool alive = false, invalid = false;
   std::vector<int> order;
   try {

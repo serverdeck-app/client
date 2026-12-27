@@ -40,8 +40,10 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(runtime_.engine->engine());
+  PlatformChannelHooks hooks;
+  hooks.focusRestoredChild = [this]() { FocusChildIfActive(); };
   runtime_.platform = std::make_unique<PlatformChannel>(GetHandle(),
-    runtime_.engine->engine()->messenger(), args_, PlatformChannelHooks{}, visibleResume_, automaticSkip_);
+    runtime_.engine->engine()->messenger(), args_, hooks, visibleResume_, automaticSkip_);
   SetChildContent(runtime_.engine->view()->GetNativeWindow());
 
   runtime_.engine->engine()->SetNextFrameCallback([&]() {

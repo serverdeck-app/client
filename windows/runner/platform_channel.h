@@ -30,6 +30,7 @@ struct PlatformChannelHooks {
     [](HWND window, UINT_PTR id, UINT interval) { return SetTimer(window, id, interval, nullptr); };
   std::function<void(HWND, UINT_PTR)> stopTrayMonitor =
     [](HWND window, UINT_PTR id) { KillTimer(window, id); };
+  std::function<void()> focusRestoredChild;
   std::function<void(HWND)> restoreWindow = [](HWND window) {
     ShowWindow(window, SW_RESTORE);
     SetForegroundWindow(window);

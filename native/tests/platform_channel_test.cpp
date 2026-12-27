@@ -356,6 +356,10 @@ int main() {
         ++restorations;
         if (restoreWorks) { visible = true; minimized = false; }
       };
+      int visibleFocusChecks = 0;
+      resumeHooks.focusRestoredChild = [&]() {
+        if (visible && !minimized) ++visibleFocusChecks;
+      };
       resumeHooks.isWindowPresented = [&](HWND) { return visible && !minimized; };
       auto trayArgs = args;
       trayArgs.launchMode = SD_HOST_RESUME_TRAY;
@@ -381,6 +385,8 @@ int main() {
         if (restorations != 1 || channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, current) != 2) return 67;
         channel.OnMessage(kActivationMessage, current, 0, &result);
         channel.EndActivationDispatch();
+        // No activation message from the synthetic window during restore.
+        if (visibleFocusChecks != 1) return 101;
         if (!channel.ShouldShowFirstFrame() || restorations != 2 || !channel.CanActivate(sd::kReadyActivationVersion) ||
             channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, current) != 1 ||
             channel.ActivationStatusAfterDispatch(sd::kReadyActivationVersion, expired) != 2) return 62;

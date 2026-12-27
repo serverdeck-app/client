@@ -204,6 +204,7 @@ bool PlatformChannel::Restore(RestoreReason reason) {
   hooks_.restoreWindow(window_);
   if (window_ && !IsWindowVisible(window_)) return false;
   hidden_ = false;
+  if (hooks_.focusRestoredChild) hooks_.focusRestoredChild();
   ObservePresentedFrame();
   return true;
 }
