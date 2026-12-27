@@ -4,6 +4,7 @@ import 'dart:collection';
 import 'package:flutter/foundation.dart';
 
 import '../domain/actor.dart';
+import '../runtime/background_timing.dart';
 import '../domain/app_operations.dart';
 import '../domain/models.dart';
 import '../runtime/capability.dart';
@@ -84,7 +85,9 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
   @override
   void removeListener(VoidCallback listener) =>
       _notifier.removeListener(listener);
+  Duration _lastNotification = Duration.zero;
   void _notify() {
+    _lastNotification = now;
     if (!_disposed) _notifier.changed();
   }
 
@@ -136,7 +139,23 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
     _cancelTick = _schedule(const Duration(seconds: 1), () {
       _cancelTick = null;
       if (!active) return;
-      _notify();
+      // Staleness must reach the UI even if profile enumeration is blocked.
+      final at = now, utc = _utc();
+      var expired = false;
+      for (final state in _entries.values) {
+        final history = state.history;
+        if (history.points.any((p) => HistoryCodec.expired(p, utc, at))) {
+          _pruneHistory(history);
+          expired = true;
+        }
+      }
+      if (expired ||
+          _entries.values.any(
+            (s) => s.readings.values.any(
+              (r) => r.isFresh(_lastNotification) != r.isFresh(at),
+            ),
+          ))
+        _notify();
       unawaited(reconcile());
       _armTick();
     });
@@ -151,7 +170,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       return running;
     }
     final epoch = _epoch;
-    final work = _reconcile(epoch)
+    final work = timeBackground('monitoring.refresh', () => _reconcile(epoch))
         .catchError((Object _) {
           if (_current(epoch)) {
             error = MonitoringReason.sourceUnavailable;
@@ -172,6 +191,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
     return work;
   }
 
+  List<Object> _lastRefresh = const [];
   Future<void> _reconcile(int epoch) async {
     final profiles = <ProfileView>[], cursors = <String>{};
     String? cursor;
@@ -198,6 +218,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       _autoJobs[state]?.cancel();
       _order.remove(id);
     }
+    final recovered = error != null;
     _profiles = List.unmodifiable(profiles);
     error = null;
     for (final profile in profiles) {
@@ -283,7 +304,23 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
         _startCollection(state, view, epoch);
       }
     }
-    _notify();
+    final state = <Object>[
+      for (final p in profiles)
+        (
+          p.profileId,
+          p.revision,
+          p.connectionRevision,
+          _entries[p.profileId]!.sessionId,
+          _entries[p.profileId]!.reason,
+          _entries[p.profileId]!.job != null,
+
+          _entries[p.profileId]!.history.error,
+        ),
+    ];
+    if (recovered || !listEquals(state, _lastRefresh)) {
+      _lastRefresh = state;
+      _notify();
+    }
   }
 
   int _autoBusy() {
@@ -363,7 +400,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
         _connection(state.profile.profileId).state ==
             ConnectionState.connected &&
         _connection(state.profile.profileId).sessionId == sessionId;
-    final work = job.result
+    final work = timeBackground('monitoring.ssh', () => job.result)
         .then(
           (sample) {
             if (!valid()) return;
@@ -521,12 +558,26 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
         identical(state.history, history) &&
         state.profile.connectionRevision == revision;
     history.saving = true;
-    final version = history.version;
-    final work = Future<void>.sync(() async {
+    final version = history.version, hadError = history.error;
+    final work = timeBackground<void>('monitoring.persist', () async {
       var success = false;
       try {
-        final payload = HistoryCodec.encode(history.points);
-        await historyStore.saveHistory(id, revision, payload, current);
+        final store = historyStore;
+        if (store is PointHistoryStore) {
+          await (store as PointHistoryStore).savePoints(
+            id,
+            revision,
+            List.of(history.points),
+            current,
+          );
+        } else {
+          await store.saveHistory(
+            id,
+            revision,
+            HistoryCodec.encode(history.points),
+            current,
+          );
+        }
         if (!current()) return;
         history.savedVersion = version;
         history.error = false;
@@ -536,7 +587,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       } finally {
         history.saving = false;
         if (current()) {
-          _notify();
+          if (hadError != history.error) _notify();
           if (success && history.version != history.savedVersion)
             _persistHistory(state);
         }

@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import '../domain/actor.dart';
+import '../runtime/background_timing.dart';
 import '../domain/app_operations.dart';
 import '../domain/models.dart';
 import '../runtime/update_activity.dart';
@@ -73,14 +75,31 @@ final class ProfileController extends ChangeNotifier {
   Future<void> _reload() async {
     do {
       _refreshAgain = false;
-      await _load();
+      await timeBackground('profiles.refresh', _load);
     } while (_refreshAgain && !_disposed);
   }
 
+  bool _loaded = false;
+  // Include local reconnect reasons, which are deliberately omitted by MCP.
+  String _projection() => jsonEncode([
+    for (final item in items)
+      [
+        item.toJson(),
+        trusts[item.profileId]?.toJson(),
+        connections[item.profileId]?.toJson(),
+        connections[item.profileId]?.reconnectReason?.name,
+      ],
+    selected,
+    details?.toJson(),
+    details?.connection.reconnectReason?.name,
+    error?.toJson(),
+  ]);
+
   Future<void> _load() async {
     if (_disposed) return;
-    loading = items.isEmpty;
-    _notify();
+    final before = _projection();
+    loading = items.isEmpty && !_loaded;
+    if (loading) _notify();
     try {
       final values = <ProfileView>[];
       String? cursor;
@@ -144,8 +163,10 @@ final class ProfileController extends ChangeNotifier {
         connections = const {};
       }
     } finally {
+      final initial = loading;
+      _loaded = true;
       loading = false;
-      _notify();
+      if (initial || before != _projection()) _notify();
     }
   }
 

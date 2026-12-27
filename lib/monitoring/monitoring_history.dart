@@ -11,6 +11,16 @@ abstract interface class MonitoringHistoryStore {
   );
 }
 
+/// A store able to prepare changed time buckets outside the UI isolate.
+abstract interface class PointHistoryStore {
+  Future<void> savePoints(
+    String id,
+    int revision,
+    List<HistoryPoint> points,
+    bool Function() canCommit,
+  );
+}
+
 final class HistoryPoint {
   const HistoryPoint({
     required this.utcMs,
@@ -54,7 +64,10 @@ abstract final class HistoryCodec {
         value['points'] is! List) {
       throw const FormatException('History format');
     }
-    final rows = value['points'] as List;
+    return _validate(value['points'] as List);
+  }
+
+  static List<HistoryPoint> _validate(List rows) {
     if (rows.length > maxPoints) throw const FormatException('History count');
     double? percent(Object? v) {
       if (v == null) return null;
@@ -87,13 +100,19 @@ abstract final class HistoryCodec {
   }
 
   static String encode(List<HistoryPoint> points) {
-    final payload = jsonEncode({
-      'version': 1,
-      'points': [for (final point in points) point.toRow()],
-    });
-    decode(payload); // Same strict current contract for reads and writes.
+    final rows = [for (final point in points) point.toRow()];
+    final payload = jsonEncode({'version': 1, 'points': rows});
+    if (utf8.encode(payload).length > maxBytes)
+      throw const FormatException('History size');
+    _validate(rows);
     return payload;
   }
+
+  static bool expired(HistoryPoint point, int utcMs, Duration monotonicNow) =>
+      point.utcMs > utcMs ||
+      utcMs - point.utcMs >= retention.inMilliseconds ||
+      (point.monotonicAt != null &&
+          monotonicNow - point.monotonicAt! >= retention);
 
   static List<HistoryPoint> prune(
     Iterable<HistoryPoint> points,
@@ -102,10 +121,7 @@ abstract final class HistoryCodec {
   ) {
     final unique = <(int, String), HistoryPoint>{};
     for (final point in points) {
-      if (point.utcMs > utcMs ||
-          utcMs - point.utcMs >= retention.inMilliseconds ||
-          (point.monotonicAt != null &&
-              monotonicNow - point.monotonicAt! >= retention)) {
+      if (expired(point, utcMs, monotonicNow)) {
         continue;
       }
       unique[(point.utcMs, point.segment)] = point;

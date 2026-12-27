@@ -3,11 +3,65 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/monitoring/linux_metrics.dart';
+import 'package:serverdeck/monitoring/monitoring_history.dart';
 import 'package:serverdeck/monitoring/monitoring_models.dart';
 
 import '../fixtures/monitoring_harness.dart';
 
 void main() {
+  test(
+    'disconnected history expires on its tick and persists on the minute',
+    () async {
+      final store = MemoryHistoryStore();
+      final h = MonitoringHarness(historyStore: store);
+      addTearDown(h.dispose);
+      h.add(1);
+      store.values[(mid(1), 1)] = HistoryCodec.encode([
+        HistoryPoint(
+          utcMs: h.clock.utc() - 3598000,
+          segment: 'previous',
+          cpu: 12,
+        ),
+      ]);
+      h.owner.setActive(true);
+      await settle();
+      var visible = h.owner.history(mid(1), 1).length;
+      final changes = <int>[];
+      h.owner.addListener(() {
+        visible = h.owner.history(mid(1), 1).length;
+        changes.add(visible);
+      });
+      expect(visible, 1);
+      await h.tick();
+      expect(changes, isEmpty);
+      await h.tick();
+      expect(changes, [0]);
+      expect(store.writes, 0);
+      await h.tick(58);
+      expect(store.writes, 1);
+      expect(HistoryCodec.decode(store.values[(mid(1), 1)]!), isEmpty);
+    },
+  );
+  test(
+    'idle ticks do not rebuild unchanged views or postpone collection',
+    () async {
+      final h = MonitoringHarness();
+      addTearDown(h.dispose);
+      h.add(1, connected: true);
+      h.owner.setActive(true);
+      await settle();
+      var updates = 0;
+      h.owner.addListener(() => updates++);
+      for (var i = 0; i < 4; i++) {
+        await h.tick();
+      }
+      expect(updates, 0);
+      expect(h.port.collected, hasLength(1));
+      await h.tick();
+      expect(h.port.collected, hasLength(2));
+      expect(updates, greaterThan(0));
+    },
+  );
   test('completed pre-generation failure is not retried after hide crosses result delivery', () async {
     final h = MonitoringHarness();
     addTearDown(h.dispose);

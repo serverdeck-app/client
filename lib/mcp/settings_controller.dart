@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../domain/actor.dart';
+import '../runtime/background_timing.dart';
 import '../domain/models.dart';
 import 'grant_owner.dart';
 
@@ -37,7 +38,11 @@ final class McpSettingsController extends ChangeNotifier {
 
   Future<void> refresh() => _disposed
       ? Future<void>.value()
-      : _refresh ??= _load().whenComplete(() => _refresh = null);
+      : _refresh ??= timeBackground(
+          'mcp.settings',
+          _load,
+        ).whenComplete(() => _refresh = null);
+  Object? _lastState;
   Future<void> _load() async {
     try {
       final result = await owner.list(actor);
@@ -48,8 +53,27 @@ final class McpSettingsController extends ChangeNotifier {
       if (!_disposed)
         error = const OperationFailure(FailureCode.storageUnavailable);
     }
-    _notify();
+    if (_disposed) return;
+    final state = (enabled, transportError(), error?.code, error?.reason);
+    if (_lastState != state ||
+        !listEquals(_lastGrants, grants.map(_key).toList())) {
+      _lastState = state;
+      _lastGrants = grants.map(_key).toList();
+      _notify();
+    }
   }
+
+  List<Object> _lastGrants = [];
+  static Object _key(GrantInfo g) => (
+    g.clientId,
+    g.name,
+    g.version,
+    g.expiresAt,
+    g.revoked,
+    g.exportPending,
+    g.cleanupRequired,
+    g.clockRollback,
+  );
 
   Future<void> _action(Future<void> Function() action) async {
     if (_disposed || pending) return;

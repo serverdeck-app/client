@@ -20,6 +20,13 @@ void main() {
     c.dispose();
     await h.dispose();
   });
+  test('unchanged refresh does not invalidate the profile view', () async {
+    await c.refresh();
+    var updates = 0;
+    c.addListener(() => updates++);
+    await c.refresh();
+    expect(updates, 0);
+  });
   test('CRUD controller reads saved data, leaves credentials out of projections and confirms delete', () async {
     final secret = PasswordInput(' synthetic password ');
     try {

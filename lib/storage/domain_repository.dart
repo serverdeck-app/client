@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 
 import 'package:isar_community/isar.dart';
 
@@ -166,7 +167,8 @@ abstract interface class DomainRepository implements MonitoringHistoryStore {
 }
 
 /// Uses the existing single WorkspaceStore; no cache, second DB or direct open.
-final class WorkspaceDomainRepository implements DomainRepository {
+final class WorkspaceDomainRepository
+    implements DomainRepository, PointHistoryStore {
   WorkspaceDomainRepository(this.store);
   final WorkspaceStore store;
   @override
@@ -191,6 +193,58 @@ final class WorkspaceDomainRepository implements DomainRepository {
     final value = records.history(id);
     return value?.connectionRevision == revision ? value!.payload : null;
   });
+  // Serialize preparations to bound the number of simultaneous isolates on
+  // reconnect. Each profile owner already coalesces pending samples.
+  Future<void> _historyTail = Future.value();
+  @override
+  Future<void> savePoints(
+    String id,
+    int revision,
+    List<HistoryPoint> points,
+    bool Function() canCommit,
+  ) {
+    final work = _historyTail.then((_) async {
+      if (!canCommit()) return;
+      final snapshot = store.readSync(
+        (db) => (
+          header: db.monitoringHistoryRecords.getByProfileIdSync(id)?.payload,
+          blocks: _IsarRecords(db).blocksFor('h:$id'),
+        ),
+      );
+      final delta = await _prepareHistory(points, snapshot.blocks);
+      if (!canCommit()) return;
+      await store.write((db) {
+        final r = _IsarRecords(db);
+        if (!canCommit() || r.profile(id)?.connectionRevision != revision)
+          return;
+        final previous = db.monitoringHistoryRecords.getByProfileIdSync(id);
+        if (previous?.payload != snapshot.header)
+          throw StateError('History changed during preparation');
+        final value = previous ?? MonitoringHistoryRecord();
+        value
+          ..profileId = id
+          ..connectionRevision = revision
+          ..payload = r._blocks('h:$id', 'points').commit(delta);
+        db.monitoringHistoryRecords.putSync(value);
+      });
+    });
+    _historyTail = work.then<void>((_) {}, onError: (Object _) {});
+    return work;
+  }
+
+  static Future<BlockDelta> _prepareHistory(
+    List<HistoryPoint> points,
+    List<PayloadBlock> blocks,
+  ) => Isolate.run(() {
+    HistoryCodec.encode(points);
+    return PayloadBlocks.prepare(
+      'points',
+      {'version': 1},
+      [for (final p in points) p.toRow()],
+      blocks,
+    );
+  }, debugName: 'monitoring.history');
+
   @override
   Future<void> saveHistory(
     String id,
@@ -227,7 +281,29 @@ final class WorkspaceDomainRepository implements DomainRepository {
   }
 }
 
-final class _IsarRecords implements DomainTransaction {
+abstract interface class BlockRecords {
+  List<JournalSource> journalHeaders();
+  JournalSource? journalHeader(String id);
+  List<PayloadBlock> blocksFor(String owner);
+  void commitJournal(JournalSource source, BlockDelta delta);
+}
+
+final class _IsarRecords implements DomainTransaction, BlockRecords {
+  @override
+  List<JournalSource> journalHeaders() =>
+      db.journalSources.where().findAllSync();
+  @override
+  JournalSource? journalHeader(String id) =>
+      db.journalSources.getBySourceIdSync(id);
+  @override
+  List<PayloadBlock> blocksFor(String owner) =>
+      db.payloadBlocks.where().ownerEqualTo(owner).findAllSync();
+  @override
+  void commitJournal(JournalSource source, BlockDelta delta) {
+    source.payload = _blocks('j:${source.sourceId}', 'entries').commit(delta);
+    db.journalSources.putSync(source);
+  }
+
   _IsarRecords(this.db);
   final Isar db;
   @override

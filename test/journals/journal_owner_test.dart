@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/actor.dart';
@@ -82,6 +83,73 @@ class JournalHarness {
 }
 
 void main() {
+  test(
+    'unrelated deletion replans a collected page without a second SSH read',
+    () async {
+      final h = JournalHarness();
+      addTearDown(h.dispose);
+      await h.owner.start();
+      final a = await h.owner.add('a', JournalKind.journal, 'a.service', 'A');
+      final b = await h.owner.add('a', JournalKind.journal, 'b.service', 'B');
+      await h.owner.setEnabled(b, false);
+      h.connection.respond = (_) async {
+        h.repository.beforeWrite = () async {
+          h.repository.beforeWrite = null;
+          h.repository.state.journalSources.remove(b);
+        };
+        return JournalReply(
+          cursor: 'kept',
+          events: [const JournalEntry(id: 'kept', receivedAt: 0, text: 'line')],
+        );
+      };
+      await h.tick();
+      expect(h.connection.requests, hasLength(1));
+      expect(h.owner.payload(a).checkpoint['cursor'], 'kept');
+      expect(
+        h.owner.status(h.owner.sources('a').single),
+        JournalStatus.partial,
+      );
+      expect(h.repository.state.journalSources.containsKey(b), isFalse);
+    },
+  );
+  test(
+    'expired file fragment cannot join a line after failed cleanup',
+    () async {
+      final h = JournalHarness();
+      addTearDown(h.dispose);
+      await h.owner.start();
+      final id = await h.owner.add(
+        'a',
+        JournalKind.file,
+        '/tmp/test.log',
+        'File',
+      );
+      var step = 0;
+      h.connection.respond = (_) async {
+        final body = ['', 'prefix', 'suffix\nnext\n'][step++];
+        return JournalReply(
+          identity: '1:1',
+          size: step == 1
+              ? 0
+              : step == 2
+              ? 6
+              : 18,
+          body: Uint8List.fromList(body.codeUnits),
+        );
+      };
+      await h.tick();
+      await h.tick();
+      expect(h.owner.payload(id).checkpoint['fragment'], isNotNull);
+      h.clock.utc += 3595000;
+      h.repository.failCommit = true;
+      await h.tick();
+      final rows = h.owner.entries(id);
+      expect(rows.map((e) => e.text), containsAll(['', 'next']));
+      expect(rows.singleWhere((e) => e.text.isEmpty).truncated, isTrue);
+      expect(rows.every((e) => e.receivedAt == h.clock.utc), isTrue);
+      expect(h.owner.payload(id).checkpoint['fragment'], isNull);
+    },
+  );
   for (final failure in [JournalStatus.paused, JournalStatus.disconnected]) {
     test('discard uncommitted pages when access is lost: $failure', () async {
       final h = JournalHarness();

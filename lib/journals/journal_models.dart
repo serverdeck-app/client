@@ -100,13 +100,19 @@ void validateJournalTarget(JournalKind kind, String value) {
       continue;
     if ((rune < 32 && rune != 9 && rune != 10) || (rune >= 127 && rune <= 159))
       rune = 0xfffd;
-    final text = String.fromCharCode(rune),
-        size = utf8.encode(String.fromCharCode(rune)).length;
+    // Count UTF-8 bytes without allocating a string and byte array per rune.
+    final size = rune <= 0x7f
+        ? 1
+        : rune <= 0x7ff
+        ? 2
+        : rune <= 0xffff
+        ? 3
+        : 4;
     if (bytes + size > 16384) {
       truncated = true;
       break;
     }
-    output.write(text);
+    output.writeCharCode(rune);
     bytes += size;
   }
   return (output.toString(), truncated);

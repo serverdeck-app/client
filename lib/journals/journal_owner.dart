@@ -1,18 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 
 import '../domain/actor.dart';
+import '../runtime/background_timing.dart';
 import '../domain/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
 import '../runtime/update_activity.dart';
 import '../storage/domain_repository.dart';
+import '../storage/payload_blocks.dart';
 import '../storage/records.dart';
 import 'journal_models.dart';
 import 'journal_port.dart';
 import 'journal_protocol.dart';
+part 'journal_batch.dart';
 
 /// Sole journal scheduler/storage owner. UI receives detached local projections.
 final class JournalsOwner implements Listenable, RuntimeCapability {
@@ -169,52 +173,37 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     try {
       final at = now;
       int? nearest;
-      repository.read((r) {
-        for (final source in r.journalSources()) {
-          if (r.profile(source.profileId)?.connectionRevision !=
-              source.connectionRevision)
-            continue;
-          JournalPayload p;
-          try {
-            p = JournalPayload.decode(source.payload);
-          } catch (_) {
-            continue;
-          }
-          for (final receipt in [
-            for (final e in (List<JournalEntry>.of(
-              p.entries,
-            )..sort(compareJournalEntries)).skip(journalTailLines))
-              e.receivedAt,
-            if (p.checkpoint['fragmentAt'] is int)
-              p.checkpoint['fragmentAt'] as int,
-          ]) {
-            final expiry = receipt + 3600000;
-            if (expiry > at && (nearest == null || expiry < nearest!))
-              nearest = expiry;
-          }
-        }
-      });
+      for (final entry in _cache.values) {
+        final expiry = entry.expiry;
+        if (expiry != null && (nearest == null || expiry < nearest))
+          nearest = expiry;
+      }
       if (nearest == null) return;
-      _cancelExpiry = _schedule(Duration(milliseconds: nearest! - at), () {
-        _cancelExpiry = null;
-        if (_stopped) return;
-        _notify();
-        final work = _prune().then((_) => _notify());
-        _track(work);
-      });
+      _cancelExpiry = _schedule(
+        Duration(milliseconds: nearest > at ? nearest - at : 1),
+        () {
+          _cancelExpiry = null;
+          if (_stopped) return;
+          _notify();
+          final work = _prune().then((_) => _notify());
+          _track(work);
+        },
+      );
     } catch (_) {
       error = JournalStatus.storageError;
     }
   }
 
-  JournalSource? _source(String id) =>
-      repository.read((r) => r.journalSource(id));
+  JournalSource? _source(String id) => repository.read(
+    (r) => r is BlockRecords
+        ? (r as BlockRecords).journalHeader(id)
+        : r.journalSource(id),
+  );
   List<JournalSource> sources(String profileId) {
     try {
       return repository.read((r) {
         final revision = r.profile(profileId)?.connectionRevision;
-        return r
-            .journalSources()
+        return _headers(r)
             .where(
               (s) =>
                   s.profileId == profileId && s.connectionRevision == revision,
@@ -245,7 +234,16 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
   JournalPayload payload(String id) {
     final source = _source(id);
     if (source == null) return JournalPayload();
-    final p = JournalPayload.decode(source.payload);
+    final cached = _cached(source);
+    if (cached != null)
+      return JournalPayload(
+        checkpoint: Map.of(cached.payload.checkpoint),
+        entries: List.of(cached.payload.entries),
+        partial: cached.payload.partial,
+      );
+    final p = JournalPayload.decode(
+      repository.read((r) => r.journalSource(id)!.payload),
+    );
     for (final e in p.entries) {
       _observeUtc(e.receivedAt);
     }
@@ -254,6 +252,11 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
 
   List<JournalEntry> entries(String id) {
     try {
+      final source = _source(id);
+      if (source == null) return [];
+      final cached = _cached(source);
+      if (cached != null && (cached.expiry == null || cached.expiry! > now))
+        return List.unmodifiable(cached.payload.entries);
       final p = payload(id), at = now;
       return retainedJournalEntries(p.entries, at);
     } catch (_) {
@@ -340,7 +343,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
           profile.connectionRevision != expectedRevision) {
         throw StateError('Контекст сервера изменился');
       }
-      final all = r.journalSources();
+      final all = _headers(r);
       if (reuse) {
         for (final source in all) {
           if (source.profileId == profileId &&
@@ -386,6 +389,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
 
   void _forget(String id) {
     if (_retrySource == id) _retrySource = null;
+    _cache.remove(id);
     _orders.remove(id);
     _status.remove(id);
     _epoch.remove(id);
@@ -533,7 +537,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
   Future<void> _reconcile() async {
     await _prune();
     if (_stopped) return;
-    final all = repository.read((r) => r.journalSources());
+    final all = repository.read(_headers);
     if (all.isEmpty) return;
     final busyProfiles = <String>{..._discovery.keys};
     for (final work in _jobs.values) {
@@ -574,7 +578,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     _status[id] = JournalStatus.loading;
     _notify();
     try {
-      final payload = JournalPayload.decode(source.payload),
+      final payload = _cached(source)?.payload ?? this.payload(id),
           fresh = !_sessions.containsKey(id);
       final isFile = source.kind == 'file';
       var request = isFile
@@ -615,7 +619,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         );
         final work = _JournalWork(id, job, cancellation);
         _jobs[id] = (work, session);
-        final page = await job.result;
+        final page = await timeBackground('journals.ssh', () => job.result);
         if (!current()) return;
         if (page.failure != null) {
           failure = page.failure;
@@ -650,58 +654,20 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         _status[id] = failure ?? JournalStatus.invalidResponse;
         return;
       }
-      final reply = pages.first.$1;
-      final at = now;
-      final arrival = <JournalEntry>[];
-      late JournalPayload updated;
-      void Function()? publishPrune;
-      final committed = await repository.write((r) {
-        final saved = r.journalSource(id),
-            profile = r.profile(source.profileId);
-        if (!current() ||
-            saved == null ||
-            !saved.enabled ||
-            saved.connectionRevision != source.connectionRevision ||
-            profile?.connectionRevision != source.connectionRevision)
-          return false;
-        final endpoint = r.endpoint(profile!.endpointId);
-        if (endpoint?.acceptedKeyBytes == null || endpoint!.changed)
-          return false;
-        final p = updated = JournalPayload.decode(saved.payload);
-        final before = p.entries.length;
-        p.partial =
-            p.partial ||
-            pages.any((p) => p.$1.partial) ||
-            fresh ||
-            _resetCursor.contains(id);
-        if (isFile) {
-          if (fresh) {
-            final seq = p.checkpoint['sequence'];
-            p.checkpoint.clear();
-            if (seq != null) p.checkpoint['sequence'] = seq;
-          }
-          applyFileReply(p, reply, id, at);
-        } else {
-          final known = p.entries.map((e) => e.id).toSet();
-          for (final (page, received) in pages) {
-            for (final event in page.events) {
-              if (known.add(event.id)) p.entries.add(event.received(received));
-            }
-            if (page.cursor != null) p.checkpoint['cursor'] = page.cursor;
-          }
-          if (reply.cursor == null && _resetCursor.contains(id))
-            p.checkpoint.remove('cursor');
-        }
-        arrival.addAll(p.entries.skip(before));
-        // Compare with committed data once, after applying retention.
-        publishPrune = _pruneRecords(r, pending: {id: p});
-        return true;
-      });
-      if (committed) {
-        _orders[id]?.add(arrival);
-        publishPrune!();
-      }
+      final batch = (
+        id: id,
+        fresh: fresh,
+        reset: _resetCursor.contains(id),
+        isFile: isFile,
+        pages: pages,
+      );
+      final committed = await _update(
+        batch: batch,
+        expected: source,
+        current: current,
+      );
       if (!current() || !committed) return;
+      final updated = _cache[id]!.payload;
       _sessions[id] = session;
       _resetCursor.remove(id);
       if (failure != null) {
@@ -717,6 +683,8 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       if (!_stopped) _status[id] = JournalStatus.storageError;
     } finally {
       _jobs.remove(id);
+      if (_status[id] == JournalStatus.loading)
+        _status[id] = JournalStatus.waiting;
       try {
         if (_source(id) == null) _forget(id);
       } catch (_) {}
@@ -725,12 +693,20 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     }
   }
 
-  void Function() _pruneRecords(
-    DomainTransaction r, {
-    Map<String, JournalPayload> pending = const {},
-  }) {
-    final values = <String, (JournalSource, JournalPayload)>{};
-    final sources = r.journalSources();
+  final _cache = <String, _Cached>{};
+  _Cached? _cached(JournalSource source) {
+    final item = _cache[source.sourceId];
+    return item?.header == source.payload &&
+            item?.revision == source.connectionRevision
+        ? item
+        : null;
+  }
+
+  static List<JournalSource> _headers(DomainRead r) => r is BlockRecords
+      ? (r as BlockRecords).journalHeaders()
+      : r.journalSources();
+
+  void _cleanup(DomainRead r, List<JournalSource> sources) {
     final ids = sources
         .where((s) => r.profile(s.profileId) != null)
         .map((s) => s.sourceId)
@@ -763,109 +739,230 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         _discovery[id]?.job.cancel();
       }
     }
-    for (final source in sources) {
-      final profile = r.profile(source.profileId);
-      if (profile == null) {
-        r.deleteJournalSource(source.sourceId);
-        continue;
-      }
-      if (profile.connectionRevision != source.connectionRevision) continue;
-      try {
-        final p =
-            pending[source.sourceId] ?? JournalPayload.decode(source.payload);
-        final fragmentAt = p.checkpoint['fragmentAt'] as int?;
-        if (fragmentAt != null) _observeUtc(fragmentAt);
-        for (final e in p.entries) {
-          _observeUtc(e.receivedAt);
+
+    _cache.removeWhere((id, _) => !ids.contains(id));
+    _orders.removeWhere((id, _) => !ids.contains(id));
+  }
+
+  // At most one retention plan is in flight, even when SSH pages arrive
+  // together. No storage transaction is held across an await.
+  Future<void> _tail = Future.value();
+  Future<bool> _update({
+    _Batch? batch,
+    JournalSource? expected,
+    bool Function()? current,
+  }) {
+    final work = _tail.then(
+      (_) => timeBackground(
+        batch == null ? 'journals.prune' : 'journals.merge',
+        () => _apply(batch, expected, current),
+      ),
+    );
+    _tail = work.then<void>((_) {}, onError: (Object _) {});
+    return work;
+  }
+
+  Future<bool> _apply(
+    _Batch? batch,
+    JournalSource? expected,
+    bool Function()? current, {
+    bool retry = true,
+  }) async {
+    bool valid() => !_stopped && (current?.call() ?? true);
+    if (!valid()) return false;
+    final at = now;
+    final sources = <String, JournalSource>{};
+    final orphan = <String>{};
+    final dirty = <String>{};
+    repository.read((r) {
+      final headers = _headers(r);
+      if (batch == null) _cleanup(r, headers);
+      for (final source in headers) {
+        final id = source.sourceId;
+        final profile = r.profile(source.profileId);
+        if (profile == null) {
+          orphan.add(id);
+          continue;
         }
-        values[source.sourceId] = (source, p);
-      } catch (_) {
-        _status[source.sourceId] = JournalStatus.storageError;
+        if (profile.connectionRevision != source.connectionRevision) {
+          _cache.remove(id);
+          continue;
+        }
+        sources[id] = source;
+        final item = _cached(source);
+        if (item == null || (item.expiry != null && item.expiry! <= at))
+          dirty.add(id);
       }
-    }
-    final at = now, all = <_PruneEntry>[];
-    for (final item in values.values) {
-      final fragmentAt = item.$2.checkpoint['fragmentAt'] as int?;
-      if (fragmentAt != null && fragmentAt <= at - 3600000) {
-        item.$2.checkpoint.remove('fragment');
-        item.$2.checkpoint.remove('fragmentAt');
-        item.$2.checkpoint['discard'] = true;
-        item.$2.partial = true;
-      }
-      final retained = retainedJournalEntries(item.$2.entries, at);
-      item.$2.entries
-        ..clear()
-        ..addAll(retained);
-      for (final event in item.$2.entries) {
-        all.add(
-          _PruneEntry(item.$1, item.$2, event, utf8.encode(event.text).length),
-        );
-      }
-    }
-    all.sort((a, b) {
-      final c = a.event.receivedAt.compareTo(b.event.receivedAt);
-      return c != 0 ? c : a.event.id.compareTo(b.event.id);
     });
-    final counts = <String, int>{}, sizes = <String, int>{};
-    for (final e in all) {
-      counts.update(e.source.profileId, (n) => n + 1, ifAbsent: () => 1);
-      sizes.update(
-        e.source.profileId,
-        (n) => n + e.bytes,
-        ifAbsent: () => e.bytes,
+    if (batch != null) {
+      final s = sources[batch.id];
+      if (s == null ||
+          !s.enabled ||
+          s.connectionRevision != expected!.connectionRevision ||
+          s.profileId != expected.profileId)
+        return false;
+      final cached = _cached(s);
+      // An empty journal poll with no checkpoint change needs no block reads.
+      if (cached == null ||
+          (batch.isFile &&
+              (batch.pages.first.$1.body.isNotEmpty ||
+                  batch.pages.first.$1.identity !=
+                      cached.payload.checkpoint['identity'] ||
+                  batch.pages.first.$1.size !=
+                      cached.payload.checkpoint['offset'])) ||
+          batch.fresh ||
+          batch.reset ||
+          batch.pages.any(
+            (x) =>
+                x.$1.events.isNotEmpty ||
+                x.$1.partial ||
+                (x.$1.cursor != null &&
+                    x.$1.cursor != cached.payload.checkpoint['cursor']),
+          ))
+        dirty.add(batch.id);
+    }
+    if (dirty.isEmpty && orphan.isEmpty) {
+      if (batch == null) return true;
+      return repository.read((r) {
+        final profile = r.profile(sources[batch.id]!.profileId);
+        if (profile == null) return false;
+        final trust = r.endpoint(profile.endpointId);
+        return valid() && trust?.acceptedKeyBytes != null && !trust!.changed;
+      });
+    }
+    Future<_Plan> prepare(Iterable<String> ids) {
+      final inputs = repository.read(
+        (r) => [
+          for (final id in ids)
+            (
+              source: sources[id]!,
+              blocks: r is BlockRecords
+                  ? (_cached(sources[id]!) == null
+                        ? (r as BlockRecords).blocksFor('j:$id')
+                        : <PayloadBlock>[])
+                  : null,
+              cached: _cached(sources[id]!),
+            ),
+        ],
       );
+      return _prepare(inputs, dirty.contains(batch?.id) ? batch : null, at);
     }
-    final remaining = <_PruneEntry>[];
-    final evicted = <JournalEntry>{};
-    for (final e in all) {
-      final id = e.source.profileId;
-      if (counts[id]! > 10000 || sizes[id]! > 8 * 1024 * 1024) {
-        evicted.add(e.event);
-        e.payload.partial = true;
-        counts[id] = counts[id]! - 1;
-        sizes[id] = sizes[id]! - e.bytes;
-      } else {
-        remaining.add(e);
+
+    _Plan plan = (
+      results: {},
+      damaged: {},
+      arrival: [],
+      at: at,
+      evicted: false,
+    );
+    if (dirty.isNotEmpty) {
+      plan = await prepare(dirty);
+      if (!valid()) return false;
+      // Local pruning is sufficient unless a shared quota can be crossed.
+      if (dirty.length < sources.length && _needsAll(sources, plan)) {
+        plan = await prepare(sources.keys);
       }
     }
-    var total = remaining.fold<int>(0, (n, e) => n + e.bytes),
-        count = remaining.length;
-    for (final e in remaining) {
-      if (count <= 50000 && total <= 32 * 1024 * 1024) break;
-      evicted.add(e.event);
-      e.payload.partial = true;
-      count--;
-      total -= e.bytes;
-    }
-    for (final value in values.values) {
-      if (evicted.isNotEmpty) value.$2.entries.removeWhere(evicted.contains);
-      final encoded = value.$2.encode();
-      if (encoded != value.$1.payload) {
-        value.$1.payload = encoded;
-        r.putJournalSource(value.$1);
+    if (!valid()) return false;
+    var replan = false;
+    final committed = await repository.write((r) {
+      if (!valid()) return false;
+      final live = {for (final s in _headers(r)) s.sourceId: s};
+      for (final s in sources.values) {
+        final actual = live[s.sourceId];
+        if (actual == null ||
+            actual.payload != s.payload ||
+            actual.connectionRevision != s.connectionRevision ||
+            actual.profileId != s.profileId ||
+            actual.target != s.target ||
+            actual.kind != s.kind ||
+            r.profile(s.profileId)?.connectionRevision !=
+                s.connectionRevision) {
+          // Another source changed while the isolate was working. Rebuild
+          // shared quotas once, without reissuing SSH or reusing stale blocks.
+          replan = s.sourceId != batch?.id;
+          return false;
+        }
       }
-    }
-    // Drop evicted ids across all sources only after a successful commit.
-    final retained = {
-      for (final id in _orders.keys)
-        if (values.containsKey(id))
-          id: values[id]!.$2.entries.map((e) => e.id).toSet(),
-    };
-    return () {
-      _orders.removeWhere((key, _) => !ids.contains(key));
-      for (final entry in retained.entries) {
-        _orders[entry.key]?.retain(entry.value);
+      if (batch != null) {
+        final saved = live[batch.id]!;
+        if (!saved.enabled) return false;
+        final profile = r.profile(saved.profileId)!;
+        final endpoint = r.endpoint(profile.endpointId);
+        if (endpoint?.acceptedKeyBytes == null || endpoint!.changed)
+          return false;
       }
-    };
+      for (final id in orphan) {
+        final s = live[id];
+        if (s != null && r.profile(s.profileId) == null)
+          r.deleteJournalSource(id);
+      }
+      for (final entry in plan.results.entries) {
+        final result = entry.value, source = live[entry.key]!;
+        if (result.delta != null) {
+          (r as BlockRecords).commitJournal(source, result.delta!);
+        } else if (result.inline != null) {
+          source.payload = result.inline!;
+          r.putJournalSource(source);
+        }
+        sources[entry.key] = source;
+      }
+      return true;
+    });
+    if (!committed && replan && retry && valid())
+      return _apply(batch, expected, current, retry: false);
+    if (!committed) return false;
+    _observeUtc(plan.at);
+    if (batch != null) _orders[batch.id]?.add(plan.arrival);
+    for (final id in plan.damaged) {
+      _cache.remove(id);
+      _status[id] = JournalStatus.storageError;
+    }
+    for (final entry in plan.results.entries) {
+      final id = entry.key, s = sources[id]!, result = entry.value;
+      _cache[id] = (
+        layout: result.layout,
+        header: s.payload,
+        revision: s.connectionRevision,
+        payload: result.payload,
+        expiry: result.expiry,
+        bytes: result.bytes,
+      );
+      _orders[id]?.retain(result.payload.entries.map((e) => e.id).toSet());
+    }
+    return true;
+  }
+
+  bool _needsAll(Map<String, JournalSource> sources, _Plan plan) {
+    if (plan.evicted) return true;
+    final counts = <String, int>{}, sizes = <String, int>{};
+    var count = 0, size = 0;
+    for (final s in sources.values) {
+      final result = plan.results[s.sourceId], cached = _cached(s);
+      final n =
+          result?.payload.entries.length ?? cached?.payload.entries.length ?? 0;
+      final bytes = result?.bytes ?? cached?.bytes ?? 0;
+      count += n;
+      size += bytes;
+      final id = s.profileId;
+      counts[id] = (counts[id] ?? 0) + n;
+      sizes[id] = (sizes[id] ?? 0) + bytes;
+      if (count > 50000 ||
+          size > 32 * 1024 * 1024 ||
+          counts[id]! > 10000 ||
+          sizes[id]! > 8 * 1024 * 1024 ||
+          (cached?.expiry != null &&
+              cached!.expiry! <= plan.at &&
+              result == null))
+        return true;
+    }
+    return false;
   }
 
   Future<void> _prune() async {
     if (_stopped) return;
     try {
-      final publish = await repository.write(
-        (r) => _stopped ? null : _pruneRecords(r),
-      );
-      publish?.call();
+      if (!await _update()) return;
       error = null;
       _armExpiry();
     } catch (_) {
@@ -907,6 +1004,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     await _subscription?.cancel();
     await drain();
     _orders.clear();
+    _cache.clear();
     _status.clear();
     _epoch.clear();
     _sessions.clear();
@@ -927,14 +1025,6 @@ final class _JournalWork {
   final String sourceId;
   final JournalJob job;
   final WorkCancellation cancellation;
-}
-
-final class _PruneEntry {
-  const _PruneEntry(this.source, this.payload, this.event, this.bytes);
-  final JournalSource source;
-  final JournalPayload payload;
-  final JournalEntry event;
-  final int bytes;
 }
 
 typedef JournalWindow = ({
