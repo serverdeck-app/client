@@ -70,6 +70,7 @@ final class UpdateSnapshot {
     this.preparedVersion,
     this.preparedId,
     this.preparedAuthority,
+    this.startupAttempted = false,
     this.preparedCode,
     this.lastCheckOutcome,
     this.lastOutcome,
@@ -84,6 +85,7 @@ final class UpdateSnapshot {
   final int? total, lastAttempt, lastSuccess, deferredUntil, clockRecoveryUntil;
   final int? lastObservedUtc;
   final String? code;
+  final bool startupAttempted;
   final String? preparedVersion, preparedCode, preparedId, preparedAuthority;
   final UpdateOutcome? lastCheckOutcome, lastOutcome;
   UpdateSnapshot withMode(UpdateMode value) => UpdateSnapshot(
@@ -105,6 +107,7 @@ final class UpdateSnapshot {
     preparedCode: preparedCode,
     preparedId: preparedId,
     preparedAuthority: preparedAuthority,
+    startupAttempted: startupAttempted,
     lastCheckOutcome: lastCheckOutcome,
     lastOutcome: lastOutcome,
   );
@@ -142,7 +145,10 @@ final class UpdateSnapshot {
           code != 'MANUAL_PENDING' &&
           code != 'AUTO_HELPER_UNSUPPORTED');
 
-  factory UpdateSnapshot.decode(Map<Object?, Object?> value) {
+  factory UpdateSnapshot.decode(
+    Map<Object?, Object?> value, {
+    String expectedPlatform = 'windows-x64',
+  }) {
     int number(
       String key, {
       int minimum = 0,
@@ -204,7 +210,7 @@ final class UpdateSnapshot {
     }.contains(state)) {
       final compatibility = text('compatibility', 16);
       final platform = text('platform', 32);
-      if (compatibility != 'compatible' || platform != 'windows-x64') {
+      if (compatibility != 'compatible' || platform != expectedPlatform) {
         throw const FormatException('Invalid offered compatibility');
       }
       offer = UpdateOffer(
@@ -260,6 +266,8 @@ final class UpdateSnapshot {
       preparedCode: preparedCode,
       preparedId: preparedId,
       preparedAuthority: preparedAuthority,
+      startupAttempted:
+          preparedId != null && value['startupAttempt'] == preparedId,
       lastCheckOutcome: outcome('lastCheckOutcome', const {
         'ok',
         'waiting',
@@ -341,6 +349,7 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
               _snapshot.mode == UpdateMode.automatic &&
               _snapshot.policyGeneration > 0));
   bool _started = false, _stopped = false, _disposed = false;
+  bool _scheduledObservation = false;
   bool _snapshotUnreadable = false;
   bool _awaitingModeSnapshot = false;
   bool _backgroundCheck = false;
@@ -387,6 +396,13 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
       final value = await port.snapshot();
       if (_stopped || generation != _generation || sequence != _readSequence)
         return;
+      if (_scheduledObservation &&
+          value.clockRecoveryUntil != null &&
+          value.clockRecoveryUntil != _snapshot.clockRecoveryUntil) {
+        _monotonicRecoveryUntil = _now + _rollbackDelay;
+        _scheduledObservation = false;
+      }
+      if (!value.active) _scheduledObservation = false;
       if (value.clockRecoveryUntil == null &&
           _snapshot.clockRecoveryUntil != null) {
         _monotonicRecoveryUntil = null;
@@ -540,7 +556,10 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
       _backgroundCheck = false;
       return;
     }
-    if (accepted) _monotonicRecoveryUntil = null;
+    if (accepted) {
+      _monotonicRecoveryUntil = null;
+      _scheduledObservation = origin == UpdateCheckOrigin.scheduled;
+    }
     _acknowledge(
       _operation(
         accepted ? UpdateState.checking : UpdateState.failed,
@@ -612,6 +631,7 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
     preparedCode: _snapshot.preparedCode,
     preparedId: _snapshot.preparedId,
     preparedAuthority: _snapshot.preparedAuthority,
+    startupAttempted: _snapshot.startupAttempted,
     lastCheckOutcome: _snapshot.lastCheckOutcome,
     lastOutcome: _snapshot.lastOutcome,
   );
@@ -630,7 +650,7 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
   Future<void> setMode(UpdateMode mode) => _command(() async {
     try {
       _acknowledge(await port.setMode(mode));
-    } on PlatformException {
+    } catch (_) {
       _awaitingModeSnapshot = true;
       await refresh();
       rethrow;

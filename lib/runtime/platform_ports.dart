@@ -11,13 +11,13 @@ enum PlatformCapabilities {
     supportsUpdates: true,
     supportsTray: true,
   ),
-  unixPreview(
-    supportsMcp: false,
+  unixDesktop(
+    supportsMcp: true,
     supportsMonitoring: true,
     supportsJournals: true,
     supportsConsole: true,
-    supportsUpdates: false,
-    supportsTray: false,
+    supportsUpdates: true,
+    supportsTray: true,
   ),
   android(
     supportsMcp: false,
@@ -47,6 +47,17 @@ enum PlatformCapabilities {
 
 abstract interface class PlatformCapabilityPort {
   PlatformCapabilities get capabilities;
+}
+
+final class DesktopBusy implements Exception {
+  const DesktopBusy();
+  static void check({int? helperExit, int? lease}) {
+    if (helperExit == 75 || lease == -2) throw const DesktopBusy();
+  }
+}
+
+final class BundleMismatch implements Exception {
+  const BundleMismatch();
 }
 
 abstract interface class AutomaticUpdatePlatform {

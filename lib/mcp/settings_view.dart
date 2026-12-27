@@ -246,7 +246,7 @@ class _GrantDialogState extends State<McpGrantDialog> {
         ),
         const DeckKeyValue(
           label: 'Срок и отзыв',
-          value: '90 дней в текущей учётной записи Windows. Для отзыва откройте настройки приложения → MCP → Отозвать.',
+          value: '90 дней в текущей учётной записи ОС. Для отзыва откройте настройки приложения → MCP → Отозвать.',
         ),
         const DeckKeyValue(
           label: 'SSH и доверие',

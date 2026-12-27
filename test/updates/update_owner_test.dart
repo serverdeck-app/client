@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:serverdeck/updates/unix_updates.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -198,6 +202,300 @@ final class _LifecyclePort extends _Port implements UpdateLifecyclePort {
 }
 
 void main() {
+  test(
+    'Unix worker first discovers rollback and owner waits a monotonic hour',
+    () async {
+      final clock = _Clock();
+      int checks = 0;
+      int? recovery;
+      final port = UnixUpdates(
+        'synthetic',
+        'synthetic',
+        '1.0.0',
+        control: (args) async {
+          if (args.first == 'check') {
+            checks++;
+            if (checks == 1) {
+              clock.utc -= 120;
+              recovery = clock.utc + 3600;
+            }
+          }
+          return jsonEncode({
+            'currentVersion': '1.0.0',
+            'state': 'current',
+            'policyGeneration': 1,
+            'mode': 'notify',
+            'bytes': 0,
+            'lastAttempt': checks > 1 ? clock.utc : 99940,
+            'clockRecoveryUntil': checks > 1 ? null : recovery,
+            'lastObservedUtc': clock.utc,
+          });
+        },
+      );
+      final owner = UpdateOwner(
+        port: port,
+        currentVersion: '1.0.0',
+        utcNow: () => clock.utc,
+        monotonicNow: () => clock.now,
+        schedule: clock.schedule,
+      );
+      await owner.start();
+      await clock.advance(Duration.zero);
+      await port.drain();
+      await owner.refresh();
+      expect(checks, 1);
+      clock.utc += 7200;
+      await clock.advance(const Duration(minutes: 59), moveUtc: false);
+      expect(checks, 1);
+      await clock.advance(const Duration(minutes: 1), moveUtc: false);
+      expect(checks, 2);
+      await owner.dispose();
+    },
+  );
+  test(
+    'Unix failed mode readback recovers from manual without another write',
+    () async {
+      final clock = _Clock();
+      var fail = false;
+      int writes = 0;
+      final port = UnixUpdates(
+        'synthetic',
+        'synthetic',
+        '1.0.0',
+        control: (args) async {
+          if (args.first == 'mode') {
+            writes++;
+            fail = true;
+            return '';
+          }
+          if (fail) throw const FormatException();
+          return jsonEncode({
+            'currentVersion': '1.0.0',
+            'state': 'current',
+            'policyGeneration': 1,
+            'mode': writes == 0 ? 'manual' : 'automatic',
+            'bytes': 0,
+            'lastAttempt': clock.utc,
+          });
+        },
+      );
+      final owner = UpdateOwner(
+        port: port,
+        currentVersion: '1.0.0',
+        utcNow: () => clock.utc,
+        monotonicNow: () => clock.now,
+        schedule: clock.schedule,
+      );
+      await owner.start();
+      await owner.setMode(UpdateMode.automatic);
+      expect(owner.error, 'STORAGE_IO');
+      fail = false;
+      await clock.advance(const Duration(minutes: 1));
+      expect(owner.snapshot.mode, UpdateMode.automatic);
+      expect(writes, 1);
+      await owner.dispose();
+    },
+  );
+
+  test(
+    'Unix cancelled reservation cannot return after late snapshot',
+    () async {
+      const id = '00000000-0000-4000-8000-000000000001';
+      final gate = Completer<void>();
+      var manual = false;
+      final port = UnixUpdates(
+        'synthetic',
+        'synthetic',
+        '1.0.0',
+        control: (args) async {
+          if (args.first == 'mode') manual = true;
+          if (manual)
+            return jsonEncode({
+              'currentVersion': '1.0.0',
+              'state': 'idle',
+              'policyGeneration': 2,
+              'mode': 'manual',
+              'bytes': 0,
+            });
+          await gate.future;
+          return jsonEncode({
+            'currentVersion': '1.0.0',
+            'state': 'ready',
+            'policyGeneration': 1,
+            'mode': 'automatic',
+            'bytes': 0,
+            'preparedId': id,
+            'preparedVersion': '2.0.0',
+            'preparedAuthority': 'automatic',
+            'offerId': id,
+            'targetVersion': '2.0.0',
+            'platform': Platform.isMacOS
+                ? 'macos-universal'
+                : 'ubuntu-24.04-x64',
+            'compatibility': 'compatible',
+            'compatibilityReason': '',
+            'bootstrapAbi': 1,
+            'storeFormat': 2,
+            'notes': 'test',
+            'publishedUTC': 1,
+            'setupSize': 3,
+          });
+        },
+      );
+      final waiting = port.reserve('2.0.0', id, 1);
+      final revision = port.reservationRevision;
+      port.clearReservation();
+      gate.complete();
+      expect(await waiting, isFalse);
+      expect(port.commitAutomatic(revision), isFalse);
+      expect((await port.setMode(UpdateMode.manual)).mode, UpdateMode.manual);
+    },
+  );
+  test(
+    'Unix policy change waits for a manual download before writing mode',
+    () async {
+      final gate = Completer<void>();
+      final calls = <String>[];
+      final port = UnixUpdates(
+        'synthetic',
+        'synthetic',
+        '1.0.0',
+        control: (args) async {
+          calls.add(args.first);
+          if (args.first == 'download') await gate.future;
+          return jsonEncode({
+            'currentVersion': '1.0.0',
+            'state': 'idle',
+            'policyGeneration': 2,
+            'mode': 'manual',
+            'bytes': 0,
+          });
+        },
+      );
+      expect(await port.download('2.0.0', 'offer'), isTrue);
+      final change = port.setMode(UpdateMode.manual);
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, ['download']);
+      gate.complete();
+      expect((await change).mode, UpdateMode.manual);
+      expect(calls, ['download', 'mode', 'snapshot']);
+    },
+  );
+  test(
+    'Unix worker admission failure cannot reuse a previous ready snapshot',
+    () async {
+      const id = '00000000-0000-4000-8000-000000000001';
+      final port = UnixUpdates(
+        'synthetic',
+        'synthetic',
+        '1.0.0',
+        control: (args) async {
+          if (args.first == 'check') throw StateError('worker busy');
+          return jsonEncode({
+            'currentVersion': '1.0.0',
+            'state': 'ready',
+            'policyGeneration': 1,
+            'mode': 'manual',
+            'bytes': 0,
+            'preparedId': id,
+            'preparedVersion': '2.0.0',
+            'preparedAuthority': 'manual',
+            'offerId': id,
+            'targetVersion': '2.0.0',
+            'platform': Platform.isMacOS
+                ? 'macos-universal'
+                : 'ubuntu-24.04-x64',
+            'compatibility': 'compatible',
+            'compatibilityReason': '',
+            'bootstrapAbi': 1,
+            'storeFormat': 2,
+            'notes': 'test',
+            'publishedUTC': 1,
+            'setupSize': 3,
+          });
+        },
+      );
+      final owner = UpdateOwner(port: port, currentVersion: '1.0.0');
+      await owner.start();
+      expect(owner.canRestart, isTrue);
+      await owner.checkForRestart();
+      await port.drain();
+      await owner.refresh();
+      expect(owner.canRestart, isFalse);
+      expect(owner.snapshot.state, UpdateState.failed);
+      expect(await port.reserve('2.0.0', id, null), isFalse);
+      await owner.dispose();
+    },
+  );
+  test('Unix clock rollback persists an anchor and keeps the monotonic hour across forward jumps', () async {
+    final clock = _Clock();
+    int? recovery;
+    final calls = <String>[];
+    final port = UnixUpdates(
+      'synthetic',
+      'synthetic',
+      '1.0.0',
+      control: (args) async {
+        calls.add(args.join(' '));
+        if (args.first == 'check') {
+          recovery = clock.utc + 3600;
+          return '';
+        }
+        return jsonEncode({
+          'currentVersion': '1.0.0',
+          'state': 'current',
+          'policyGeneration': 1,
+          'mode': 'notify',
+          'bytes': 0,
+          'lastAttempt': 101800,
+          'clockRecoveryUntil': recovery,
+        });
+      },
+    );
+    final owner = UpdateOwner(
+      port: port,
+      currentVersion: '1.0.0',
+      utcNow: () => clock.utc,
+      monotonicNow: () => clock.now,
+      schedule: clock.schedule,
+    );
+    await owner.start();
+    await clock.advance(Duration.zero);
+    expect(calls, contains('check clockRollback'));
+    expect(owner.snapshot.clockRecoveryUntil, 103600);
+    clock.utc += 7200;
+    await clock.advance(const Duration(minutes: 59), moveUtc: false);
+    expect(owner.snapshot.state, UpdateState.current);
+    expect(calls.where((k) => k.startsWith('check')).length, 1);
+    await owner.dispose();
+  });
+  test('Unix version guard remains mandatory but failed binding only blocks updates', () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    await File('${dir.path}/version').writeAsString('1.0.0');
+    var damaged = true;
+    final port = UnixUpdates(
+      dir.path,
+      dir.path,
+      '1.0.0',
+      control: (command) async {
+        if (damaged) throw const FormatException();
+        return command.first == 'bind'
+            ? ''
+            : jsonEncode({
+                'currentVersion': '1.0.0',
+                'state': 'idle',
+                'policyGeneration': 1,
+                'mode': 'manual',
+                'bytes': 0,
+              });
+      },
+    );
+    expect(await port.bindOrRelaunch(exchanged: false), isFalse);
+    await expectLater(port.snapshot(), throwsStateError);
+    damaged = false;
+    expect((await port.snapshot()).mode, UpdateMode.manual);
+  });
   test(
     'local retirement survives native stop failure and drains both owners',
     () async {

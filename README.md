@@ -1,6 +1,6 @@
 # ServerDeck client
 
-Flutter desktop client for Windows and Android, with local SSH profiles,
+Flutter client for Windows, macOS, Ubuntu and Android, with local SSH profiles,
 credentials and software cards, plus optional end-to-end encrypted device sync.
 
 This repository contains client code, assets, native adapters and unit tests.
@@ -66,11 +66,12 @@ Upload requires both catalogs and the last-written `catalog-pair.json` with matc
 hashes. Publishing remains an explicit operator action. Compromised old roots need
 an independently trusted installer; re-signing a catalog cannot restore that trust.
 
-## macOS and Ubuntu previews
+## macOS and Ubuntu
 
-Download the artifacts from [Desktop previews](https://github.com/serverdeck-app/client/actions/workflows/desktop-preview.yml). Extract the inner archive together with its bundled libraries. These builds support local profiles, SSH, console, monitoring and journals. They do not include sync, MCP, tray or automatic updates.
+Download the matching archive from [the stable release](https://github.com/serverdeck-app/client/releases/latest). Each desktop release includes Windows, macOS and Ubuntu. Keep the unpacked application together in its own user-writable directory. The desktop clients share SSH, terminal, monitoring, journals, software management, MCP, encrypted sync and update settings. Close the window to keep sessions running. Choose «Выход» in the tray to quit.
 
-- macOS 12 or later on Apple Silicon and Intel — extract the ZIP and open ServerDeck.app. The preview has an ad hoc signature and no Apple notarization. Gatekeeper may block it. Allow access to the login Keychain for local secrets.
-- Ubuntu Desktop 24.04 x86-64 — use a desktop session with GTK 3, libsecret-1-0, an unlocked Secret Service keyring and zenity. Extract the tar.gz and run ./ServerDeck/serverdeck.
-
-Both builds use a separate ~/.serverdeck-preview directory and the OS keyring. Run one instance at a time. For a local build, use a fresh checkout with the pinned Flutter SDK, native Flutter build tools and CMake. Ubuntu also requires libsecret-1-dev. Run bash tools/build-desktop-preview.sh. Archives and SHA256SUMS appear under output/preview.
+- macOS 12 or later on Apple Silicon and Intel — extract the ZIP and open ServerDeck.app. The application uses an ad hoc signature without Apple notarization. Gatekeeper may block it. Allow login Keychain access. Install Apple Command Line Tools for /usr/bin/python3.
+- Ubuntu Desktop 24.04 x86-64 — use GTK 3, libsecret-1-0, an unlocked Secret Service keyring, zenity, xdg-utils, libayatana-appindicator3-1, a desktop indicator host and systemd user services. Extract the tar.gz and run ./ServerDeck/serverdeck.
+- Updates require /usr/bin/python3 (3.9 or later). New workspaces use ~/.serverdeck. Existing installations retain their original data directory and OS keyring entries. The v1 sync service groups desktop clients under its Windows platform identifier. Device names distinguish macOS and Ubuntu.
+- Update checks default to notifications. Automatic installation is opt-in. The application registers a user LaunchAgent or systemd timer and verifies the signed Unix catalog and archive before replacing the application folder. Keep personal files outside that folder.
+- For local builds use a clean checkout, the pinned Flutter SDK, native Flutter build tools and CMake. Ubuntu also needs libsecret-1-dev, libayatana-appindicator3-dev and patchelf. Run bash tools/build-desktop.sh. Archives and SHA256SUMS appear under output/desktop.

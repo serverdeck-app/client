@@ -43,6 +43,7 @@ class RuntimeCoordinator extends ChangeNotifier {
   WindowState window = WindowState.visible;
   bool trayAvailable = false;
   String? error;
+  bool openingBusy = false;
   bool get acceptsOperations => state == RuntimeState.running;
   bool get admitsNewWork => acceptsOperations && !_reservingAutomatic;
   final updateActivity = UpdateActivity();
@@ -79,6 +80,9 @@ class RuntimeCoordinator extends ChangeNotifier {
     if (owner == null || !owner.canRestart) return null;
     final snapshot = owner.snapshot;
     if (snapshot.preparedAuthority != 'automatic') return null;
+    if (capabilities == PlatformCapabilities.unixDesktop &&
+        snapshot.state != UpdateState.ready)
+      return null;
     return (
       snapshot.preparedVersion!,
       snapshot.preparedId!,
@@ -126,6 +130,8 @@ class RuntimeCoordinator extends ChangeNotifier {
       return;
     }
     if (target == null || native == null) {
+      if (capabilities == PlatformCapabilities.unixDesktop)
+        _attemptedAutomatic = null;
       automaticUpdateWait.value = null;
       return;
     }
@@ -299,16 +305,22 @@ class RuntimeCoordinator extends ChangeNotifier {
       if (state == RuntimeState.starting ||
           state == RuntimeState.storageBlocked) {
         state = RuntimeState.running;
+        openingBusy = false;
         error = null;
       } else {
         // Shutdown may have closed admission while native/Isar open awaited.
         store.stopAdmission();
       }
-    } catch (_) {
+    } catch (failure) {
       if (state == RuntimeState.starting ||
           state == RuntimeState.storageBlocked) {
         state = RuntimeState.storageBlocked;
-        error = 'Не удалось открыть данные. Существующие данные сохранены.';
+        openingBusy = failure is DesktopBusy;
+        error = openingBusy
+            ? 'Дождитесь завершения обновления или закройте другой экземпляр ServerDeck и повторите открытие.'
+            : failure is BundleMismatch
+            ? 'Версии файлов приложения не совпадают. Восстановите комплект из одного архива и повторите открытие. Данные сохранены.'
+            : 'Не удалось открыть данные. Существующие данные сохранены.';
       }
     }
     notifyListeners();

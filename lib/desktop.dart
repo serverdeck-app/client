@@ -6,36 +6,44 @@ import 'dart:ui' show AppExitResponse, AppExitType;
 import 'package:flutter/widgets.dart';
 
 import 'app.dart';
+import 'updates/update_owner.dart';
+import 'mcp/unix_pipe.dart';
 import 'crypto/native_crypto.dart';
 import 'domain/mutation_receipts.dart';
 import 'runtime/capability.dart';
 import 'runtime/feature_runtime.dart';
 import 'runtime/platform_ports.dart';
 import 'runtime/runtime_coordinator.dart';
-import 'runtime/unix_preview.dart';
+import 'runtime/unix_desktop.dart';
 import 'storage/domain_repository.dart';
 import 'storage/workspace_store.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   if (!Platform.isLinux && !Platform.isMacOS)
-    throw UnsupportedError('Unix preview only');
-  final platform = PreviewPlatform(FeatureRuntime.newId());
-  final store = _PreviewStore(platform);
-  const capabilities = PlatformCapabilities.unixPreview;
+    throw UnsupportedError('Unix desktop only');
+  final platform = UnixPlatform(FeatureRuntime.newId());
+  final store = _UnixStore(platform);
+  const capabilities = PlatformCapabilities.unixDesktop;
   final runtime = RuntimeCoordinator(
     platform: platform,
     store: store,
     epoch: platform.epoch,
     capabilities: capabilities,
   );
-  store.running = () => runtime.acceptsOperations;
+  platform.updateActivity = runtime.updateActivity;
+  store.runtime = runtime;
+  startUnixOwnersWhenRunning(
+    runtime,
+    () => store.features!.updates,
+    (value) => store.features!.monitoring.setActive(value),
+  );
   runtime.register(store);
   final binding = WidgetsBinding.instance;
   binding.addObserver(
-    PreviewExit(runtime, () async {
+    UnixExit(runtime, () async {
       await binding.exitApplication(AppExitType.required);
-    }),
+    }, onQuit: () => platform.intent.observe('trayExit')),
   );
   runApp(
     ServerDeckApp(
@@ -45,16 +53,43 @@ void main() {
       capabilities: capabilities,
     ),
   );
-  unawaited(runtime.start());
+  unawaited(runtime.start().then((_) => platform.acknowledgeLaunch()));
+}
+
+/// A hidden Flutter window need not receive a frame after database open.
+/// Activation is driven by the owner lifecycle, independently of RuntimeView.
+void startUnixOwnersWhenRunning(
+  RuntimeCoordinator runtime,
+  UpdateOwner Function() updates,
+  void Function(bool) monitoring,
+) {
+  bool active = false;
+  void changed() {
+    if (runtime.acceptsOperations && !active) {
+      active = true;
+      monitoring(true);
+      unawaited(updates().start());
+    } else if (!runtime.acceptsOperations && active) {
+      runtime.removeListener(changed);
+      active = false;
+      monitoring(false);
+    } else if (runtime.state == RuntimeState.terminated) {
+      runtime.removeListener(changed);
+    }
+  }
+
+  runtime.addListener(changed);
+  changed();
 }
 
 /// A retry from the blocked-shutdown screen has no pending OS exit request.
-class PreviewExit with WidgetsBindingObserver {
-  PreviewExit(this.runtime, this.closeWindow) {
+class UnixExit with WidgetsBindingObserver {
+  UnixExit(this.runtime, this.closeWindow, {this.onQuit}) {
     runtime.addListener(_changed);
   }
   final RuntimeCoordinator runtime;
   final Future<void> Function() closeWindow;
+  final void Function()? onQuit;
   int _pending = 0;
   void _changed() {
     if (runtime.state != RuntimeState.terminated) return;
@@ -64,6 +99,7 @@ class PreviewExit with WidgetsBindingObserver {
 
   @override
   Future<AppExitResponse> didRequestAppExit() async {
+    onQuit?.call();
     _pending++;
     try {
       await runtime.requestExit();
@@ -76,15 +112,15 @@ class PreviewExit with WidgetsBindingObserver {
   }
 }
 
-class _PreviewStore implements RuntimeStore, RuntimeCapability {
-  _PreviewStore(this.platform);
-  final PreviewPlatform platform;
+class _UnixStore implements RuntimeStore, RuntimeCapability {
+  _UnixStore(this.platform);
+  final UnixPlatform platform;
   WorkspaceStore? _store;
   FeatureRuntime? features;
-  late bool Function() running;
+  late RuntimeCoordinator runtime;
   bool _stopped = false;
   @override
-  String get id => 'unix-preview';
+  String get id => 'unix-desktop';
   @override
   String get theme => _store?.theme ?? 'dark';
   @override
@@ -112,15 +148,25 @@ class _PreviewStore implements RuntimeStore, RuntimeCapability {
       try {
         key = await secrets.openReceipt(cipher);
         if (_stopped) return;
-        features = FeatureRuntime.unixPreview(
+        features = FeatureRuntime.unixDesktop(
           secrets: secrets,
           keyPicker: platform,
           ownerEpoch: platform.epoch,
           dataRoot: platform.root,
           repository: repo,
           signer: ReceiptSigner(key),
-          isRunning: running,
+          isRunning: () => runtime.admitsNewWork,
+          context: platform.context,
+          pipePort: UnixPipe(platform.context, secrets),
+          updatePort: platform.updater,
+          updateActivity: runtime.updateActivity,
           cryptoPath: unixLibraryPath('serverdeck_crypto'),
+        );
+        final clock = Stopwatch()..start();
+        features!.configureSync(
+          browser: platform,
+          availableStorageBytes: platform.availableStorageBytes,
+          monotonicMicros: () => clock.elapsedMicroseconds,
         );
       } finally {
         cipher.fillRange(0, cipher.length, 0);
@@ -129,6 +175,11 @@ class _PreviewStore implements RuntimeStore, RuntimeCapability {
       }
     }
     await features!.initialize();
+    if (!_stopped)
+      runtime.bindAutomaticUpdates(
+        features!.updates,
+        features!.automaticUpdateBlocker,
+      );
   }
 
   @override

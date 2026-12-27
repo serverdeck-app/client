@@ -168,6 +168,42 @@ UpdateOwner _readyOwner() => UpdateOwner(
 );
 
 void main() {
+  test('Unix resumes automatic installation of the same ID after failed check recovers', () async {
+    final platform = _AutomaticPlatform()..visible = false;
+    final owner = _readyOwner();
+    final port = owner.port as _Port;
+    final ready = port.projected;
+    final runtime = RuntimeCoordinator(
+      platform: platform,
+      store: FakeStore(),
+      epoch: 'owner',
+      capabilities: PlatformCapabilities.unixDesktop,
+    );
+    addTearDown(platform.controller.close);
+    addTearDown(owner.dispose);
+    addTearDown(runtime.dispose);
+    await runtime.start();
+    runtime.bindAutomaticUpdates(owner, () => null);
+    for (final phase in [UpdateState.failed, UpdateState.checking]) {
+      port.projected = UpdateSnapshot(
+        currentVersion: '0.1.0',
+        state: phase,
+        mode: UpdateMode.automatic,
+        policyGeneration: 7,
+        preparedVersion: '0.2.0',
+        preparedId: _preparedId,
+        preparedAuthority: 'automatic',
+      );
+      await owner.refresh();
+      await settleEvents();
+      expect(platform.reservations, isEmpty);
+    }
+    port.projected = ready;
+    await owner.refresh();
+    await settleEvents();
+    expect(platform.reservations, [('0.2.0', _preparedId, 7)]);
+    expect(platform.begins, 1);
+  });
   for (final reply in [true, false, StateError('Begin failed')]) {
     test(
       'late automatic begin response ($reply) cannot retry a user exit that already failed',

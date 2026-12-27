@@ -32,6 +32,9 @@ int sd_mldsa65_sign_seed(uint8_t* signature, size_t signature_length,
   if (result) sd_crypto_wipe(signature, signature_length);
   return result;
 }
+#if defined(__GNUC__)
+__attribute__((visibility("default")))
+#endif
 int sd_mldsa65_verify(const uint8_t* public_key, size_t public_length,
                      const uint8_t* signature, size_t signature_length,
                      const uint8_t* message, size_t message_length) {

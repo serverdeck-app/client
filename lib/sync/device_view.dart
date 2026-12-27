@@ -358,7 +358,7 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
                   DeckKeyValue(label: 'ID устройства', value: device.id),
                 DeckKeyValue(
                   label: 'Платформа',
-                  value: device.platform == 'windows' ? 'Windows' : 'Android',
+                  value: device.platform == 'windows' ? 'Компьютер' : 'Android',
                 ),
                 _seen(device.lastSeenAt),
                 if (device.id != currentDevice)

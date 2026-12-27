@@ -305,20 +305,8 @@ class NativePlatform
     required Uri serviceOrigin,
     required Uri page,
   }) {
+    final target = validatedServicePage(serviceOrigin, page);
     final origin = SyncServiceOrigin(serviceOrigin.toString()).value;
-    final target = page.toString();
-    final activation = RegExp(
-      '^${RegExp.escape(origin)}/activate\\?user_code=[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}\$',
-    );
-    if (target.length > 2048 ||
-        ![
-              '$origin/activate',
-              '$origin/devices',
-              '$origin/account',
-            ].contains(target) &&
-            !activation.hasMatch(target)) {
-      throw const FormatException('Invalid service page');
-    }
     return _userDialog(
       () => _invoke<void>('browser.openServicePage', {
         'origin': origin,
@@ -349,16 +337,40 @@ class NativePlatform
     return bytes == null ? null : Uint8List.fromList(bytes);
   });
 
-  Future<T> _userDialog<T>(Future<T> Function() action) async {
-    final pending = updateActivity?.pendingAdmission;
-    if (pending != null && !await pending) {
-      throw PlatformException(code: 'CANCELLED');
-    }
-    final release = updateActivity?.begin(UpdateBlocker.dialog);
-    try {
-      return await action();
-    } finally {
-      release?.call();
-    }
+  Future<T> _userDialog<T>(Future<T> Function() action) =>
+      desktopUserDialog(updateActivity, action);
+}
+
+Future<T> desktopUserDialog<T>(
+  UpdateActivity? updateActivity,
+  Future<T> Function() action,
+) async {
+  final pending = updateActivity?.pendingAdmission;
+  if (pending != null && !await pending) {
+    throw PlatformException(code: 'CANCELLED');
   }
+  final release = updateActivity?.begin(UpdateBlocker.dialog);
+  try {
+    return await action();
+  } finally {
+    release?.call();
+  }
+}
+
+String validatedServicePage(Uri serviceOrigin, Uri page) {
+  final origin = SyncServiceOrigin(serviceOrigin.toString()).value;
+  final target = page.toString();
+  final activation = RegExp(
+    '^${RegExp.escape(origin)}/activate\\?user_code=[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}\$',
+  );
+  if (target.length > 2048 ||
+      ![
+            '$origin/activate',
+            '$origin/devices',
+            '$origin/account',
+          ].contains(target) &&
+          !activation.hasMatch(target)) {
+    throw const FormatException('Invalid service page');
+  }
+  return target;
 }

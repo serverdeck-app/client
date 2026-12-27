@@ -16,7 +16,7 @@ int main(void) {
   int other = open(name, O_RDONLY);
   assert(other >= 0);
   close(other);
-  assert(sd_acquire_lease(name) < 0);
+  assert(sd_acquire_lease(name) == -2);
   sd_release_lease(lease);
   lease = sd_acquire_lease(name);
   assert(lease >= 0);

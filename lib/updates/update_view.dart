@@ -25,9 +25,13 @@ int? _releaseOrder(String? version) {
 
 UpdateOutcome? _visibleOutcome(UpdateOutcome? outcome, int? prepared) {
   if (outcome?.state != 'failed' || prepared == null) return outcome;
+  if (outcome?.code == 'RECOVERY_REQUIRED') return outcome;
   final target = _releaseOrder(outcome?.targetVersion);
   return target != null && target < prepared ? null : outcome;
 }
+
+const _explicitRetry =
+    'Обычный запуск не повторит установку. Для повтора нажмите «Обновить и перезапустить».';
 
 String _failure(String? code) => switch (code) {
   'UPDATE_NOT_CONFIGURED' => 'Источник обновлений не настроен для этой сборки.',
@@ -46,16 +50,18 @@ String _failure(String? code) => switch (code) {
   'DISK_SPACE' => 'Недостаточно свободного места для обновления.',
   'OWNER_RUNNING' => 'Для установки выйдите из ServerDeck через меню трея.',
   'BUSY' => 'Другая операция обновления ещё не завершена.',
-  'SCHEDULER_UNAVAILABLE' => 'Windows не подтвердила задачу автообновления.',
+  'SCHEDULER_UNAVAILABLE' => 'Система не подтвердила задачу автообновления.',
   'AUTO_HELPER_UNSUPPORTED' => 'Для этого выпуска доступна ручная загрузка.',
   'LEGACY_HELPER_UNSUPPORTED' => 'Установщик этого выпуска не поддерживает проверку при отзыве последней версии. Повторите проверку позже.',
   'MANUAL_PENDING' => 'Ожидает применения вручную подготовленный выпуск.',
-  'OWNER_OTHER_LOGON' => 'Обновление ждёт активного сеанса Windows.',
+  'OWNER_OTHER_LOGON' => 'Обновление ждёт активного сеанса пользователя.',
   'GUI_LAUNCH_FAILED' => 'Не удалось снова открыть ServerDeck.',
   'UPDATE_INTERRUPTED' => 'Установка обновления прервалась.',
   'CANCELLED' => 'Проверка или скачивание отменены.',
   'RECOVERY_REQUIRED' =>
-    'Файлы установки требуют восстановления полным доверенным установщиком.',
+    defaultTargetPlatform == TargetPlatform.windows
+        ? 'Файлы установки требуют восстановления полным доверенным установщиком.'
+        : 'Завершите ServerDeck через меню трея. Замените каталог приложения сохранённой копией. Путь указан в поле backup файла restore.json в каталоге данных ServerDeck.',
   _ => 'Не удалось прочитать или сохранить состояние обновления.',
 };
 String _modeLabel(UpdateMode mode) => switch (mode) {
@@ -491,7 +497,7 @@ class _UpdateViewState extends State<UpdateView> {
                     : 'Не удалось удалить задачу автообновления',
                 message: snapshot.mode == UpdateMode.automatic
                     ? _failure(snapshot.schedulerCode)
-                    : 'Автообновление выключено. Windows ещё не подтвердила удаление задачи.',
+                    : 'Автообновление выключено. Система ещё не подтвердила удаление задачи.',
                 tone: DeckTone.warning,
               ),
               DeckButton(
@@ -550,7 +556,12 @@ class _UpdateViewState extends State<UpdateView> {
                     snapshot.preparedCode != null))
               DeckNotice(
                 title: 'Ранее подготовлено ${snapshot.preparedVersion}',
-                message: snapshot.preparedCode == null
+                message:
+                    snapshot.startupAttempted &&
+                        snapshot.preparedAuthority == 'manual' &&
+                        snapshot.preparedCode == null
+                    ? _explicitRetry
+                    : snapshot.preparedCode == null
                     ? 'Комплект сохранён для следующего запуска и будет повторно проверен перед применением. '
                           'Подготовка другого выпуска заменит его только после успешного скачивания и проверки.'
                     : '${_failure(snapshot.preparedCode)} Сохранённые файлы остаются на диске. Другой выпуск требует отдельного подтверждения.',
@@ -572,6 +583,8 @@ class _UpdateViewState extends State<UpdateView> {
                 title: 'Установщик проверен',
                 message: snapshot.preparedAuthority == 'automatic'
                     ? 'Выпуск готов к автоматическому применению.'
+                    : snapshot.startupAttempted
+                    ? _explicitRetry
                     : widget.onRestart == null
                     ? 'Когда будете готовы, выйдите из ServerDeck через меню трея, затем снова запустите программу. Обновление применится до открытия данных.'
                     : 'Можно обновить и перезапустить приложение сейчас или продолжить работу и запустить его позже. Обновление применится до открытия данных.',

@@ -23,7 +23,12 @@ if(WIN32)
 elseif(ANDROID)
   target_link_options(serverdeck_crypto PRIVATE "-Wl,-z,max-page-size=16384")
 elseif(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_sources(serverdeck_crypto PRIVATE preview.c preview_lease.c)
+  set(MLD_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../third_party/mldsa-native/mldsa")
+  target_sources(serverdeck_crypto PRIVATE unix.c unix_lease.c pq_signature.c
+    "${MLD_ROOT}/mldsa_native.c")
+  target_include_directories(serverdeck_crypto PRIVATE "${MLD_ROOT}")
+  target_compile_definitions(serverdeck_crypto PRIVATE MLD_CONFIG_PARAMETER_SET=65
+    MLD_CONFIG_NAMESPACE_PREFIX=serverdeck_mldsa65)
   if(APPLE)
     target_link_libraries(serverdeck_crypto PRIVATE "-framework Security" "-framework CoreFoundation")
   else()

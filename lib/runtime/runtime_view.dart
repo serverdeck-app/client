@@ -243,7 +243,9 @@ class _RuntimeViewState extends State<RuntimeView> {
       );
     } else if (runtime.state == RuntimeState.storageBlocked) {
       content = DeckNotice(
-        title: 'Данные недоступны',
+        title: runtime.openingBusy
+            ? 'Приложение временно занято'
+            : 'Данные недоступны',
         message: runtime.error ?? 'Не удалось открыть данные',
         tone: DeckTone.error,
         actions: [

@@ -1,5 +1,9 @@
 #pragma once
 #include <charconv>
+#ifdef __APPLE__
+#include <cstdio>
+#include <cstdlib>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -105,7 +109,15 @@ class JsonReader {
     if (consume('e') || consume('E')) { integral = false; if (!consume('+')) consume('-'); digits(); }
     const auto* begin = text_.data() + start; const auto* end = text_.data() + position_;
     if (integral) { int64_t v = 0; const auto result = std::from_chars(begin, end, v); if (result.ec == std::errc() && result.ptr == end) return Json(v); }
+#ifdef __APPLE__
+    // The standalone bridge retains the C locale. macOS 12 lacks floating charconv.
+    char* stop = nullptr;
+    const auto value = std::strtod(begin, &stop);
+    if (stop != end || !std::isfinite(value)) InvalidJson();
+    return Json(value);
+#else
     double v = 0; const auto result = std::from_chars(begin, end, v); if (result.ec != std::errc() || result.ptr != end || !std::isfinite(v)) InvalidJson(); return Json(v);
+#endif
   }
   void digits() { const size_t start = position_; while (position_ < text_.size() && text_[position_] >= '0' && text_[position_] <= '9') ++position_; if (position_ == start) InvalidJson(); }
 };
@@ -128,7 +140,14 @@ inline void EncodeInto(std::string& out, const Json& v, size_t depth = 0) {
   else if (const auto* boolean = std::get_if<bool>(&v.value)) out += *boolean ? "true" : "false";
   else if (const auto* integer = std::get_if<int64_t>(&v.value)) out += std::to_string(*integer);
   else if (const auto* number = std::get_if<double>(&v.value)) { char buffer[64]; if (!std::isfinite(*number)) InvalidJson();
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), *number); if (result.ec != std::errc()) InvalidJson(); out.append(buffer, result.ptr); }
+#ifdef __APPLE__
+    const auto length = std::snprintf(buffer, sizeof(buffer), "%.17g", *number);
+    if (length <= 0 || static_cast<size_t>(length) >= sizeof(buffer)) InvalidJson();
+    out.append(buffer, length);
+#else
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), *number); if (result.ec != std::errc()) InvalidJson(); out.append(buffer, result.ptr);
+#endif
+  }
   else if (const auto* text = std::get_if<std::string>(&v.value)) Quote(out, *text);
   else if (const auto* object = std::get_if<Json::Object>(&v.value)) { out += '{'; bool first = true;
     for (const auto& [k, item] : *object) { if (!first) out += ','; first = false; Quote(out, k); out += ':'; EncodeInto(out, item, depth + 1); } out += '}'; }

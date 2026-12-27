@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
@@ -257,7 +259,13 @@ final class _SyncSettingsState extends State<_SyncSettings> {
         key: ValueKey(runtime.owner),
         owner: runtime.owner,
         platform: widget.platform,
-        defaultDeviceName: mobile ? 'Android' : 'Windows',
+        defaultDeviceName: mobile
+            ? 'Android'
+            : Platform.isMacOS
+            ? 'macOS'
+            : Platform.isLinux
+            ? 'Ubuntu'
+            : 'Windows',
         separateDevices: mobile,
       );
       if (mobile)

@@ -126,6 +126,81 @@ Future<void> _tap(WidgetTester tester, String text) async {
 }
 
 void main() {
+  testWidgets(
+    'a newer prepared version does not hide a required bundle recovery',
+    (tester) async {
+      final port = _Port()
+        ..value = const UpdateSnapshot(
+          currentVersion: '0.1.0',
+          mode: UpdateMode.manual,
+          state: UpdateState.ready,
+          offer: _offer,
+          preparedAuthority: 'manual',
+          preparedVersion: '0.2.0',
+          preparedId: '20000000-0000-4000-8000-000000000001',
+          lastOutcome: UpdateOutcome(
+            'failed',
+            '0.1.0',
+            'RECOVERY_REQUIRED',
+            100,
+          ),
+        );
+      final owner = await _mount(tester, port);
+      expect(find.text('Обновление не установлено'), findsOneWidget);
+      expect(find.textContaining('restore.json'), findsOneWidget);
+      await owner.dispose();
+    },
+  );
+
+  testWidgets(
+    'Unix failed manual application requires an explicit retry even after refresh',
+    (tester) async {
+      const id = '20000000-0000-4000-8000-000000000001';
+      UpdateSnapshot attempted(UpdateState state) => UpdateSnapshot(
+        currentVersion: '0.1.0',
+        mode: UpdateMode.manual,
+        state: state,
+        offer: state == UpdateState.ready ? _offer : null,
+        preparedVersion: '0.2.0',
+        preparedId: id,
+        preparedAuthority: 'manual',
+        startupAttempted: true,
+      );
+      final port = _Port()..value = attempted(UpdateState.failed);
+      final owner = UpdateOwner(
+        port: port,
+        currentVersion: '0.1.0',
+        schedule: (_, _) => () {},
+      );
+      await owner.start();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.light,
+          home: Scaffold(
+            body: UpdateView(owner: owner, onRestart: (_, _) async => true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Обычный запуск не повторит установку'),
+        findsOneWidget,
+      );
+      expect(find.text('Обновить и перезапустить'), findsOneWidget);
+      port.value = attempted(UpdateState.ready);
+      await owner.refresh();
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Обычный запуск не повторит установку'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Обновить и перезапустить');
+      expect(find.text('Обновить до 0.2.0 и перезапустить?'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await owner.dispose();
+    },
+  );
+
   testWidgets('a newer prepared package supersedes failures, not diagnostics', (
     tester,
   ) async {

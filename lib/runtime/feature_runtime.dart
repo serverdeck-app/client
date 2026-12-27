@@ -70,7 +70,11 @@ final class FeatureRuntime implements RuntimeCapability {
        _connectionSchedule = null,
        capabilities = PlatformCapabilities.windows {
     _buildShared();
-    _buildDesktop();
+    _buildDesktop(
+      platform.context,
+      NativeMcpPipePort(platform),
+      NativeUpdatePort(platform),
+    );
   }
 
   FeatureRuntime.android({
@@ -97,7 +101,7 @@ final class FeatureRuntime implements RuntimeCapability {
     _buildShared();
   }
 
-  FeatureRuntime.unixPreview({
+  FeatureRuntime.unixDesktop({
     required this.secrets,
     required this.keyPicker,
     required String ownerEpoch,
@@ -106,23 +110,20 @@ final class FeatureRuntime implements RuntimeCapability {
     required this.signer,
     required this.isRunning,
     required String cryptoPath,
+    required PlatformContext context,
+    required McpPipePort pipePort,
+    required UpdatePort updatePort,
+    this.updateActivity,
   }) : _windows = null,
-       updateActivity = null,
        _ownerEpoch = ownerEpoch,
        _dataRoot = dataRoot,
        _beginDial = null,
        _createTransport = null,
        _connectionClock = null,
        _connectionSchedule = null,
-       capabilities = PlatformCapabilities.unixPreview {
+       capabilities = PlatformCapabilities.unixDesktop {
     _buildShared(cryptoPath: cryptoPath);
-    _buildInteractive();
-    _capabilities.insertAll(1, [
-      consoles,
-      consoleSettings,
-      journals,
-      monitoring,
-    ]);
+    _buildDesktop(context, pipePort, updatePort);
   }
 
   void _buildShared({String? cryptoPath}) {
@@ -212,18 +213,23 @@ final class FeatureRuntime implements RuntimeCapability {
     ];
   }
 
-  void _buildDesktop() {
-    final platform = this.platform;
+  late final String _desktopRelease;
+  void _buildDesktop(
+    PlatformContext context,
+    McpPipePort pipePort,
+    UpdatePort updatePort,
+  ) {
+    _desktopRelease = context.release;
     operationStore = OperationStore(
       repository: repository,
       utcNow: utcNow,
       newId: newId,
-      protect: platform.protect,
-      unprotect: platform.unprotect,
+      protect: secrets.protect,
+      unprotect: secrets.unprotect,
     );
     pipe = McpPipeAdapter(
-      port: NativeMcpPipePort(platform),
-      ownerEpoch: platform.epoch,
+      port: pipePort,
+      ownerEpoch: _ownerEpoch,
       getGrants: () => grants,
       getRouter: () => router,
       utcNow: utcNow,
@@ -237,13 +243,13 @@ final class FeatureRuntime implements RuntimeCapability {
       getGate: () => gate,
       connections: connections,
       transport: pipe,
-      protect: platform.protect,
-      unprotect: platform.unprotect,
+      protect: secrets.protect,
+      unprotect: secrets.unprotect,
       newId: newId,
       utcNow: utcNow,
-      userSid: platform.context.userSid,
-      logonSid: platform.context.logonSid,
-      exePath: platform.context.exePath,
+      userSid: context.userSid,
+      logonSid: context.logonSid,
+      exePath: context.exePath,
       onClientInvalidated: (clientId) {
         commands.invalidateClient(clientId);
         consoles.invalidateClient(clientId);
@@ -263,10 +269,7 @@ final class FeatureRuntime implements RuntimeCapability {
       recordFault: grants.recordFault,
     );
     _buildInteractive();
-    updates = UpdateOwner(
-      port: NativeUpdatePort(platform),
-      currentVersion: platform.context.release,
-    );
+    updates = UpdateOwner(port: updatePort, currentVersion: context.release);
     _capabilities.insertAll(1, [
       commands,
       consoles,
@@ -449,7 +452,7 @@ final class FeatureRuntime implements RuntimeCapability {
         consoles: consoles,
         grants: grants,
         schemas: await ToolSchemas.load(),
-        release: platform.context.release,
+        release: _desktopRelease,
       );
       if (_stopped) return;
       await pipe.initialize();
