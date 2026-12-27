@@ -440,7 +440,16 @@ bool UpdateService::Check(CheckOrigin origin) {
     auto preferences = snapshot_.preferences;
     const auto now = clock_();
     Timestamp(now);
-    if (origin != CheckOrigin::manual) {
+    if (origin == CheckOrigin::restart) {
+      // A user action, not a scheduled tick. Only an existing automatic
+      // package under the same live policy can be superseded silently.
+      RefreshPolicy();
+      preferences = snapshot_.preferences;
+      if (!restored_ || !prepared_ || snapshot_.preparedId.empty() ||
+          !snapshot_.preparedCode.empty()) throw Failure("SOURCE_CHANGED");
+      automatic = prepared_->consent.policyGeneration;
+      if (automatic && !HasAuthority(preferences, automatic)) throw Failure("CANCELLED");
+    } else if (origin != CheckOrigin::manual) {
       if (preferences.mode == UpdateMode::manual) return false;
       if (preferences.mode == UpdateMode::automatic) automatic = preferences.policyGeneration;
       const auto uptime = uptime_();
@@ -491,7 +500,7 @@ bool UpdateService::Check(CheckOrigin origin) {
     activeAttempt_ = std::move(activeAttempt);
     activePolicyGeneration_ = automatic;
   }
-  Launch([this, generation, automatic, attempt = std::move(attempt)] { Run(generation, attempt, automatic); }); return true;
+  Launch([this, generation, automatic, origin, attempt = std::move(attempt)] { Run(generation, attempt, automatic, origin); }); return true;
 }
 void UpdateService::StartWorker(std::function<void()> work) {
   if (worker_.joinable()) worker_.join();
@@ -593,7 +602,7 @@ void UpdateService::RecordCheck(Snapshot& snapshot, CheckOutcome value, bool def
     snapshot.code = "STORAGE_IO";
   }
 }
-void UpdateService::Run(uint64_t generation, const std::string& attempt, std::optional<int64_t> automatic) {
+void UpdateService::Run(uint64_t generation, const std::string& attempt, std::optional<int64_t> automatic, CheckOrigin origin) {
   std::optional<Version> conflictingVersion;
   bool preparedSetupPublished = false;
   try {
@@ -689,8 +698,11 @@ void UpdateService::Run(uint64_t generation, const std::string& attempt, std::op
     bool stageAutomatic = false;
     if (automatic && offered && pending_ && artifacts_) {
       std::lock_guard<std::mutex> lock(mutex_);
-      const bool samePreparedRelease = prepared_ && prepared_->release.version == offered->version;
-      const bool mayReplace = !prepared_ || (prepared_->consent.policyGeneration && !samePreparedRelease);
+      // Scheduled recovery can replace a withdrawn package with another
+      // compatible release above the installed version.
+      const bool mayReplace = !prepared_ || (prepared_->consent.policyGeneration &&
+        (origin == CheckOrigin::restart ? prepared_->release.version < offered->version
+                                        : !(prepared_->release.version == offered->version)));
       if (!stopped_ && !cancelled_.load() && generation == generation_ && policyKnown_ && HasAuthority(snapshot_.preferences, automatic) &&
           mayReplace && !KnownUnsupported(snapshot_.preferences, *offered)) {
         auto preferences = snapshot_.preferences;

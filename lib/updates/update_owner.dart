@@ -18,7 +18,7 @@ enum UpdateState {
 
 enum UpdateMode { manual, notify, automatic }
 
-enum UpdateCheckOrigin { manual, scheduled, clockRollback }
+enum UpdateCheckOrigin { manual, scheduled, clockRollback, restart }
 
 final class UpdateOffer {
   const UpdateOffer({
@@ -552,6 +552,22 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
     );
   });
   Future<void> check() => _check(automatic: false);
+
+  /// Manual admission bypasses only the schedule. The native worker owns
+  /// catalog selection, policy fencing and automatic replacement.
+  Future<bool> checkForRestart() async {
+    var accepted = false;
+    await _command(() async {
+      if (!canRestart) return;
+      accepted = await port.check(UpdateCheckOrigin.restart);
+      if (!accepted || _stopped) return;
+      _backgroundCheck = false;
+      _monotonicRecoveryUntil = null;
+      _rollbackReportPending = false;
+      _acknowledge(_operation(UpdateState.checking, lastAttempt: _utc()));
+    });
+    return accepted && !_stopped && error == null;
+  }
 
   /// Carry the displayed ID through queued admission and native revalidation.
   Future<void> download(UpdateOffer confirmedOffer) => _command(() async {

@@ -147,6 +147,7 @@ void main() {
     );
     expect((await port.snapshot()).state, UpdateState.current);
     expect(await port.check(UpdateCheckOrigin.scheduled), isTrue);
+    expect(await port.check(UpdateCheckOrigin.restart), isTrue);
     expect(await port.download('0.2.0', id), isTrue);
     await port.cancel();
     expect((await port.setMode(UpdateMode.automatic)).policyGeneration, 3);
@@ -154,6 +155,7 @@ void main() {
     await port.defer();
     expect(calls.map((c) => c.method), [
       'updates.snapshot',
+      'updates.check',
       'updates.check',
       'updates.download',
       'updates.cancel',
@@ -164,6 +166,7 @@ void main() {
     expect(calls.map((c) => c.arguments), [
       {'ownerEpoch': 'unit-owner'},
       {'ownerEpoch': 'unit-owner', 'origin': 'scheduled'},
+      {'ownerEpoch': 'unit-owner', 'origin': 'restart'},
       {'ownerEpoch': 'unit-owner', 'version': '0.2.0', 'offerId': id},
       {'ownerEpoch': 'unit-owner'},
       {'ownerEpoch': 'unit-owner', 'mode': 'automatic'},

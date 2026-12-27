@@ -10,6 +10,58 @@ import '../fixtures/monitoring_harness.dart';
 
 void main() {
   test(
+    'staggered replies fill slots without listing profiles per response',
+    () async {
+      final h = MonitoringHarness();
+      addTearDown(h.dispose);
+      for (var i = 1; i <= 7; i++) {
+        h.add(i, connected: true);
+      }
+      h.port.holdCollections = true;
+      h.owner.setActive(true);
+      await settle();
+      expect(h.port.collected, hasLength(4));
+      var notifications = 0;
+      h.owner.addListener(() => notifications++);
+      for (var i = 0; i < 7; i++) {
+        h.port.pending[i].completer.complete(
+          const LinuxSample(memoryPercent: 20),
+        );
+        await settle();
+        expect(h.operations.lists, 1);
+      }
+      expect(h.port.collected, [for (var i = 1; i <= 7; i++) mid(i)]);
+      for (var i = 0; i < 4; i++) {
+        await h.tick();
+      }
+      expect(h.port.collected, hasLength(7));
+      await h.tick();
+      expect(h.operations.lists, 6);
+      expect(notifications, 8);
+      expect(h.port.collected.skip(7), [mid(1), mid(2), mid(3), mid(4)]);
+    },
+  );
+  test(
+    'free slot skips blocked and replaced sessions until reconciliation',
+    () async {
+      final h = MonitoringHarness();
+      addTearDown(h.dispose);
+      for (var i = 1; i <= 7; i++) {
+        h.add(i, connected: true);
+      }
+      h.port.holdCollections = true;
+      h.owner.setActive(true);
+      await settle();
+      h.syncBlocked.add(mid(5));
+      h.port.connected(mid(6));
+      h.port.pending.first.completer.complete(
+        const LinuxSample(memoryPercent: 20),
+      );
+      await settle();
+      expect(h.port.collected.skip(4), [mid(7)]);
+    },
+  );
+  test(
     'disconnected history expires on its tick and persists on the minute',
     () async {
       final store = MemoryHistoryStore();

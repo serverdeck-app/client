@@ -72,9 +72,44 @@ String _installerSize(int bytes) {
   return '$bytes Б';
 }
 
+DateTime? _date(int? seconds) {
+  if (seconds == null || seconds > 8640000000000) return null;
+  return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+}
+
+List<Widget> _offerDetails(UpdateOffer offer) => [
+  DeckKeyValue(label: 'Новая версия', value: offer.version),
+  DeckKeyValue(
+    label: 'Размер установщика',
+    value: _installerSize(offer.setupSize),
+  ),
+  DeckTimestamp(label: 'Дата выпуска', value: _date(offer.publishedUtc)),
+  DeckKeyValue(label: 'Платформа', value: offer.platform),
+  DeckCapability(
+    title: 'Совместимость выпуска',
+    reason:
+        '${offer.compatibilityReason.isEmpty ? 'Совместим с текущей программой и форматом данных.' : offer.compatibilityReason} ABI ${offer.bootstrapAbi}; формат данных ${offer.storeFormat}.',
+    tone: DeckTone.available,
+    statusLabel: 'Совместимо',
+  ),
+  DeckKeyValue(
+    label: 'Что нового',
+    value: offer.notes.isEmpty ? 'Описание выпуска отсутствует.' : offer.notes,
+  ),
+];
+
+Widget _transferProgress(UpdateSnapshot snapshot) => DeckProgress(
+  label: snapshot.total == null
+      ? '${snapshot.bytes} байт · общий объём загрузки не сообщён'
+      : '${snapshot.bytes} из ${snapshot.total} байт',
+  value: snapshot.total == null || snapshot.total == 0
+      ? null
+      : snapshot.bytes / snapshot.total!,
+);
+
 /// One confirmation is bound to the displayed package and its current owner.
 class UpdateRestartPrompt {
-  DialogRoute<bool>? _route;
+  DialogRoute<UpdateSnapshot>? _route;
   bool _retired = false;
 
   void retire() {
@@ -92,49 +127,27 @@ class UpdateRestartPrompt {
     Future<bool> Function(String, String) callback, {
     required bool Function() isCurrent,
   }) async {
-    final version = owner.snapshot.preparedVersion;
-    final preparedId = owner.snapshot.preparedId;
-    final authority = owner.snapshot.preparedAuthority;
-    final policyGeneration = owner.snapshot.policyGeneration;
+    if (_retired || _route != null || !owner.canRestart || !isCurrent())
+      return null;
     const changedSelection =
         'Готовность выбранного выпуска изменилась. Если установка ещё доступна, подтвердите её заново.';
-    bool matchesSelection() =>
-        owner.snapshot.preparedVersion == version &&
-        owner.snapshot.preparedId == preparedId &&
-        owner.snapshot.preparedAuthority == authority &&
-        (authority != 'automatic' ||
-            owner.snapshot.policyGeneration == policyGeneration);
-    if (_retired ||
-        _route != null ||
-        !owner.canRestart ||
-        version == null ||
-        preparedId == null)
-      return null;
-    final route = DialogRoute<bool>(
+    final route = DialogRoute<UpdateSnapshot>(
       context: context,
-      builder: (dialogContext) => DeckDialogLayout(
-        title: 'Обновить до $version и перезапустить?',
-        child: const Text(
-          'Данные будут сохранены, SSH-подключения и MCP закроются. '
-          'После перезапуска мониторинг начнёт новые подключения.',
-        ),
-        actions: [
-          DeckButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Отмена'),
-          ),
-          DeckButton(
-            kind: DeckButtonKind.primary,
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Обновить и перезапустить'),
-          ),
-        ],
-      ),
+      builder: (_) =>
+          _RestartDialog(owner: owner, current: () => !_retired && isCurrent()),
     );
     _route = route;
     try {
-      final confirmed = await Navigator.of(context).push(route);
-      if (_retired || !isCurrent() || confirmed != true) return null;
+      final selected = await Navigator.of(context).push(route);
+      if (_retired || !isCurrent() || selected == null) return null;
+      final version = selected.preparedVersion!,
+          preparedId = selected.preparedId!;
+      bool matchesSelection() =>
+          owner.snapshot.preparedVersion == version &&
+          owner.snapshot.preparedId == preparedId &&
+          owner.snapshot.preparedAuthority == selected.preparedAuthority &&
+          (selected.preparedAuthority != 'automatic' ||
+              owner.snapshot.policyGeneration == selected.policyGeneration);
       if (!owner.canRestart || !matchesSelection()) return changedSelection;
       final accepted = await callback(version, preparedId);
       if (_retired || !isCurrent() || accepted) return null;
@@ -147,6 +160,158 @@ class UpdateRestartPrompt {
     } finally {
       _route = null;
     }
+  }
+}
+
+/// Keep the same C14 open through the fresh check and any download. Once
+/// displayed, the exact confirmation target never tracks subsequent changes.
+class _RestartDialog extends StatefulWidget {
+  const _RestartDialog({required this.owner, required this.current});
+  final UpdateOwner owner;
+  final bool Function() current;
+  @override
+  State<_RestartDialog> createState() => _RestartDialogState();
+}
+
+class _RestartDialogState extends State<_RestartDialog> {
+  UpdateSnapshot? selected;
+  UpdateOffer? offer;
+  String? failure, requested;
+  bool admitting = true;
+  UpdateOwner get owner => widget.owner;
+
+  @override
+  void initState() {
+    super.initState();
+    owner.addListener(_changed);
+    unawaited(_begin());
+  }
+
+  Future<void> _begin() async {
+    if (!widget.current()) return;
+    final accepted = await owner.checkForRestart();
+    if (!mounted || !widget.current()) return;
+    admitting = false;
+    if (!accepted)
+      failure = _failure(owner.error ?? owner.snapshot.code ?? 'BUSY');
+    _changed();
+  }
+
+  @override
+  void dispose() {
+    owner.removeListener(_changed);
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!mounted || !widget.current() || admitting || selected != null) return;
+    final s = owner.snapshot;
+    setState(() {
+      if (failure != null) return;
+      if (owner.error != null) {
+        failure = _failure(owner.error);
+        return;
+      }
+      offer = null;
+      if (s.active) return;
+      if (s.state == UpdateState.ready &&
+          owner.canRestart &&
+          (requested == null || s.preparedVersion == requested)) {
+        selected = s;
+        return;
+      }
+      final latest = s.offer;
+      if (requested == null &&
+          s.state == UpdateState.available &&
+          latest != null &&
+          s.code != 'LEGACY_HELPER_UNSUPPORTED' &&
+          (_releaseOrder(latest.version) ?? -1) >
+              (_releaseOrder(s.preparedVersion) ?? -1)) {
+        offer = latest;
+        return;
+      }
+      failure = _failure(s.code ?? s.preparedCode ?? 'SOURCE_CHANGED');
+    });
+  }
+
+  Future<void> _download(UpdateOffer target) async {
+    if (admitting || !widget.current() || owner.snapshot.offer?.id != target.id)
+      return;
+    setState(() {
+      admitting = true;
+      requested = target.version;
+      offer = null;
+    });
+    await owner.download(target);
+    if (!mounted || !widget.current()) return;
+    admitting = false;
+    _changed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final package = selected, target = offer, error = failure;
+    final s = owner.snapshot;
+    return DeckDialogLayout(
+      title: package != null
+          ? 'Обновить до ${package.preparedVersion} и перезапустить?'
+          : error != null
+          ? 'Обновление не подготовлено'
+          : target != null
+          ? 'Доступна версия ${target.version}'
+          : s.state == UpdateState.verifying
+          ? 'Проверяем установщик'
+          : s.state == UpdateState.downloading || requested != null
+          ? 'Скачиваем установщик'
+          : 'Проверяем обновления',
+      child: package != null
+          ? const Text(
+              'Данные будут сохранены, SSH-подключения и MCP закроются. После перезапуска мониторинг начнёт новые подключения.',
+            )
+          : error != null
+          ? Text(error)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (target != null) ...[
+                  ..._offerDetails(target),
+                  const Text(
+                    'Проверенное обновление установится при следующем запуске.',
+                  ),
+                ] else ...[
+                  if (s.state == UpdateState.downloading) _transferProgress(s),
+                  const Text(
+                    'SSH и MCP продолжают работать. Закрытие окна отменит перезапуск. Начатая подготовка продолжится.',
+                  ),
+                ],
+              ],
+            ),
+      actions: [
+        DeckButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(
+            error != null
+                ? 'Закрыть'
+                : (package != null || target != null)
+                ? 'Отмена'
+                : 'Отменить перезапуск',
+          ),
+        ),
+        if (package != null)
+          DeckButton(
+            kind: DeckButtonKind.primary,
+            onPressed: () => Navigator.pop(context, package),
+            child: const Text('Обновить и перезапустить'),
+          )
+        else if (error == null && target != null)
+          DeckButton(
+            kind: DeckButtonKind.primary,
+            onPressed: () => _download(target),
+            child: Text('Скачать ${target.version}'),
+          ),
+      ],
+    );
   }
 }
 
@@ -393,40 +558,9 @@ class _UpdateViewState extends State<UpdateView> {
                     ? DeckTone.neutral
                     : DeckTone.warning,
               ),
-            if (offer != null) ...[
-              DeckKeyValue(label: 'Новая версия', value: offer.version),
-              DeckKeyValue(
-                label: 'Размер установщика',
-                value: _installerSize(offer.setupSize),
-              ),
-              DeckTimestamp(
-                label: 'Дата выпуска',
-                value: _date(offer.publishedUtc),
-              ),
-              DeckKeyValue(label: 'Платформа', value: offer.platform),
-              DeckCapability(
-                title: 'Совместимость выпуска',
-                reason:
-                    '${offer.compatibilityReason.isEmpty ? 'Совместим с текущей программой и форматом данных.' : offer.compatibilityReason} ABI ${offer.bootstrapAbi}; формат данных ${offer.storeFormat}.',
-                tone: DeckTone.available,
-                statusLabel: 'Совместимо',
-              ),
-              DeckKeyValue(
-                label: 'Что нового',
-                value: offer.notes.isEmpty
-                    ? 'Описание выпуска отсутствует.'
-                    : offer.notes,
-              ),
-            ],
+            if (offer != null) ..._offerDetails(offer),
             if (snapshot.state == UpdateState.downloading)
-              DeckProgress(
-                label: snapshot.total == null
-                    ? '${snapshot.bytes} байт · общий объём загрузки не сообщён'
-                    : '${snapshot.bytes} из ${snapshot.total} байт',
-                value: snapshot.total == null || snapshot.total == 0
-                    ? null
-                    : snapshot.bytes / snapshot.total!,
-              ),
+              _transferProgress(snapshot),
             if (_restartError != null)
               DeckNotice(
                 title: 'Обновление не начато',
@@ -505,10 +639,5 @@ class _UpdateViewState extends State<UpdateView> {
     String two(int value) => value.toString().padLeft(2, '0');
     return '${two(date.day)}.${two(date.month)}.${date.year}  '
         '${two(date.hour)}:${two(date.minute)}:${two(date.second)} UTC';
-  }
-
-  DateTime? _date(int? seconds) {
-    if (seconds == null || seconds > 8640000000000) return null;
-    return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
   }
 }

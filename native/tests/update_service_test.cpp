@@ -612,6 +612,43 @@ int main() {
     const auto oldCatalog = signer.Catalog(Record()), newCatalog = signer.Catalog(Record("0.3.0") + Record(), 2);
     const auto oldRelease = ParseCatalog(oldCatalog, policy, now).releases.front();
     {
+      Store restartStore; restartStore.value = WithUpdateMode(restartStore.value, UpdateMode::automatic);
+      Backend backend; Artifacts artifacts; Source source; source.bytes = oldCatalog;
+      UpdateService service(policy, current, restartStore, &source, clock, &backend, &artifacts); service.Drain();
+      Reject([&] { service.Check(CheckOrigin::restart); }, "SOURCE_CHANGED");
+      Require(service.Check(CheckOrigin::scheduled), "first automatic check"); service.Drain();
+      const auto first = service.Read();
+      source.bytes = newCatalog;
+      Require(!service.Check(CheckOrigin::scheduled), "scheduled interval bypassed");
+      Require(service.Check(CheckOrigin::restart), "explicit restart check was throttled"); service.Drain();
+      const auto latest = service.Read();
+      Require(latest.state == "ready" && latest.preparedVersion == "0.3.0" &&
+        latest.preparedId != first.preparedId && latest.preparedAutomatic && backend.downloads == 2,
+        "restart did not supersede the prepared automatic release");
+      std::string proof;
+      Reject([&] { service.AcceptRestart(first.preparedVersion, first.preparedId, &proof); }, "SOURCE_CHANGED");
+      Require(service.Check(CheckOrigin::restart), "same release preflight"); service.Drain();
+      Require(service.Read().preparedId == latest.preparedId && backend.downloads == 2, "duplicate download");
+      source.bytes = oldCatalog;
+      now = 100061;
+      Require(service.Check(CheckOrigin::scheduled), "scheduled recovery not admitted"); service.Drain();
+      Require(service.Read().preparedVersion == oldRelease.version.text && backend.downloads == 3 &&
+        service.Read().state == "ready", "revoked pending blocked scheduled recovery");
+      now = 100001;
+    }
+    {
+      Store restartStore; Backend backend; Artifacts artifacts; Source source; source.bytes = oldCatalog;
+      UpdateService service(policy, current, restartStore, &source, clock, &backend, &artifacts); service.Drain();
+      Require(service.Check(), "manual check"); service.Drain();
+      Require(service.Download(oldRelease.version.text, service.Read().offerId), "manual download"); service.Drain();
+      const auto first = service.Read();
+      source.bytes = newCatalog;
+      Require(service.Check(CheckOrigin::restart), "manual restart check"); service.Drain();
+      const auto offer = service.Read();
+      Require(offer.state == "available" && offer.offer && offer.offer->version.text == "0.3.0" &&
+        first.preparedId == offer.preparedId && backend.downloads == 1, "manual package replaced without consent");
+    }
+    {
       Store autoStore; autoStore.value = WithUpdateMode(autoStore.value, UpdateMode::automatic);
       Backend backend; Artifacts artifacts; Source source; source.bytes = oldCatalog;
       std::atomic<uint64_t> utc{100000}; const auto autoClock = [&] { return utc.load(); };

@@ -17,7 +17,7 @@ class Port implements UpdatePort {
   UpdateSnapshot value = const UpdateSnapshot(
     currentVersion: '0.1.2',
     mode: UpdateMode.manual,
-    state: UpdateState.idle,
+    state: UpdateState.ready,
     preparedVersion: '0.1.1',
     preparedId: _prepared,
     preparedAuthority: 'manual',
@@ -43,7 +43,179 @@ class Port implements UpdatePort {
   Future<UpdateSnapshot> retrySchedule() async => value;
 }
 
+class RestartPort extends Port {
+  RestartPort(this.automatic) {
+    value = ready('0.3.39', _prepared);
+  }
+  final bool automatic;
+  static const nextId = '20000000-0000-4000-8000-000000000002';
+  final origins = <UpdateCheckOrigin>[];
+  int downloads = 0;
+  static const latest = UpdateOffer(
+    id: '10000000-0000-4000-8000-000000000003',
+    version: '0.3.40',
+    notes: 'Latest release',
+    publishedUtc: 1,
+    setupSize: 1024,
+    platform: 'windows-x64',
+    bootstrapAbi: 1,
+    storeFormat: 2,
+    compatibility: 'compatible',
+    compatibilityReason: 'ok',
+  );
+  UpdateSnapshot ready(String v, String id) => UpdateSnapshot(
+    currentVersion: '0.3.38',
+    state: UpdateState.ready,
+    mode: automatic ? UpdateMode.automatic : UpdateMode.notify,
+    policyGeneration: 1,
+    preparedAuthority: automatic ? 'automatic' : 'manual',
+    preparedVersion: v,
+    preparedId: id,
+  );
+  @override
+  Future<bool> check(UpdateCheckOrigin origin) async {
+    origins.add(origin);
+    value = automatic
+        ? const UpdateSnapshot(
+            currentVersion: '0.3.38',
+            state: UpdateState.checking,
+            mode: UpdateMode.automatic,
+          )
+        : const UpdateSnapshot(
+            currentVersion: '0.3.38',
+            mode: UpdateMode.notify,
+            state: UpdateState.available,
+            offer: latest,
+            preparedVersion: '0.3.39',
+            preparedId: _prepared,
+            preparedAuthority: 'manual',
+          );
+    return true;
+  }
+
+  @override
+  Future<bool> download(String version, String offerId) async {
+    expect((version, offerId), (latest.version, latest.id));
+    downloads++;
+    value = ready(version, nextId);
+    return true;
+  }
+}
+
 void main() {
+  for (final mode in ['automatic', 'manual', 'failure', 'cancel']) {
+    testWidgets(
+      'restart checks latest before accepting a single target $mode',
+      (tester) async {
+        final port = RestartPort(mode != 'manual');
+        final owner = UpdateOwner(
+          port: port,
+          currentVersion: '0.3.38',
+          schedule: (_, _) => () {},
+        );
+        addTearDown(owner.dispose);
+        await owner.start();
+        final calls = <(String, String)>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: BrandTheme.light,
+            home: Scaffold(
+              body: UpdateView(
+                owner: owner,
+                onRestart: (version, id) async {
+                  calls.add((version, id));
+                  return true;
+                },
+              ),
+            ),
+          ),
+        );
+        final restart = find.text('Обновить и перезапустить');
+        await tester.ensureVisible(restart);
+        await tester.tap(restart);
+        await tester.pumpAndSettle();
+        expect(port.origins, [UpdateCheckOrigin.restart]);
+        expect(find.text('Обновить до 0.3.39 и перезапустить?'), findsNothing);
+        expect(port.downloads, 0);
+        Finder inDialog(Finder child) =>
+            find.descendant(of: find.byType(DeckDialogLayout), matching: child);
+        if (mode == 'manual') {
+          expect(inDialog(find.text('windows-x64')), findsOneWidget);
+          expect(inDialog(find.text('Latest release')), findsOneWidget);
+          expect(inDialog(find.textContaining('ABI 1')), findsOneWidget);
+          expect(inDialog(find.byType(DeckTimestamp)), findsOneWidget);
+          await tester.ensureVisible(find.text('Скачать 0.3.40'));
+          await tester.tap(find.text('Скачать 0.3.40'));
+        } else {
+          if (mode == 'automatic') {
+            for (final stage in [
+              UpdateState.downloading,
+              UpdateState.verifying,
+            ]) {
+              port.value = UpdateSnapshot(
+                currentVersion: '0.3.38',
+                state: stage,
+                mode: UpdateMode.automatic,
+                offer: RestartPort.latest,
+                bytes: 128,
+                total: 1024,
+              );
+              await owner.refresh();
+              await tester.pump();
+              expect(
+                inDialog(
+                  find.text(
+                    stage == UpdateState.downloading
+                        ? 'Скачиваем установщик'
+                        : 'Проверяем установщик',
+                  ),
+                ),
+                findsOneWidget,
+              );
+              if (stage == UpdateState.downloading)
+                expect(inDialog(find.text('128 из 1024 байт')), findsOneWidget);
+              expect(calls, isEmpty);
+            }
+          }
+          if (mode == 'cancel') {
+            await tester.tap(find.text('Отменить перезапуск'));
+            await tester.pumpAndSettle();
+          }
+          port.value = mode == 'failure'
+              ? const UpdateSnapshot(
+                  currentVersion: '0.3.38',
+                  state: UpdateState.failed,
+                  code: 'TIMEOUT',
+                  preparedAuthority: 'manual',
+                  preparedVersion: '0.3.39',
+                  preparedId: _prepared,
+                )
+              : port.ready('0.3.40', RestartPort.nextId);
+          await owner.refresh();
+        }
+        await tester.pumpAndSettle();
+        expect(calls, isEmpty);
+        if (mode == 'failure' || mode == 'cancel') {
+          expect(
+            find.text('Обновить до 0.3.40 и перезапустить?'),
+            findsNothing,
+          );
+          if (mode == 'failure')
+            expect(find.text('Обновление не подготовлено'), findsOneWidget);
+          return;
+        }
+        expect(port.downloads, mode == 'manual' ? 1 : 0);
+        expect(
+          find.text('Обновить до 0.3.40 и перезапустить?'),
+          findsOneWidget,
+        );
+        await tester.tap(restart.last);
+        await tester.pumpAndSettle();
+        expect(calls, [('0.3.40', RestartPort.nextId)]);
+      },
+    );
+  }
+
   test('retained prepared survives failed replacement, but not prepared/read errors or stop', () async {
     final port = Port();
     final owner = UpdateOwner(port: port, currentVersion: '0.1.2');
@@ -316,7 +488,7 @@ void main() {
       port.value = const UpdateSnapshot(
         currentVersion: '0.1.2',
         mode: UpdateMode.manual,
-        state: UpdateState.idle,
+        state: UpdateState.ready,
         preparedVersion: '0.1.1',
         preparedId: replacementId,
         preparedAuthority: 'manual',

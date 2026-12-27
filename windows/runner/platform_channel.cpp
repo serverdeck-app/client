@@ -310,7 +310,8 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
       auto origin = sd::updates::CheckOrigin::manual;
       if (check) {
         const auto kind = Text(map, "origin");
-        if (kind == "scheduled") origin = sd::updates::CheckOrigin::scheduled;
+        if (kind == "restart") origin = sd::updates::CheckOrigin::restart;
+        else if (kind == "scheduled") origin = sd::updates::CheckOrigin::scheduled;
         else if (kind == "clockRollback") origin = sd::updates::CheckOrigin::clockRollback;
         else if (kind != "manual") throw std::invalid_argument("INVALID_ARGUMENT");
       }

@@ -13,7 +13,7 @@
 
 namespace sd::updates {
 enum class UpdateMode { manual, notify, automatic };
-enum class CheckOrigin { manual, scheduled, clockRollback };
+enum class CheckOrigin { manual, scheduled, clockRollback, restart };
 const char* UpdateModeName(UpdateMode mode);
 UpdateMode ParseUpdateMode(const std::string& mode);
 
@@ -108,7 +108,7 @@ class UpdateService {
  private:
   bool ValidateRestart(const std::string& version, const std::string& preparedId, std::string* automaticConsent,
                        std::optional<int64_t> policyGeneration, PendingConsent* selected);
-  void Run(uint64_t generation, const std::string& attempt, std::optional<int64_t> automatic);
+  void Run(uint64_t generation, const std::string& attempt, std::optional<int64_t> automatic, CheckOrigin origin);
   void RestoreWorker(uint64_t generation);
   void LoadPrepared(uint64_t generation, bool verifyManual = false);
   void DownloadWorker(uint64_t generation, Release release, const std::string& catalog, const std::string& attempt,

@@ -291,7 +291,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       if (source == null) return [];
       final cached = _cached(source);
       if (cached != null && (cached.expiry == null || cached.expiry! > now))
-        return List.unmodifiable(cached.payload.entries);
+        return UnmodifiableListView(cached.payload.entries);
       final p = payload(id), at = now;
       return retainedJournalEntries(p.entries, at);
     } catch (_) {
@@ -865,38 +865,27 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         return valid() && trust?.acceptedKeyBytes != null && !trust!.changed;
       });
     }
-    Future<_Plan> prepare(Iterable<String> ids) {
+    _Plan plan = (results: {}, damaged: {}, arrival: [], at: at);
+    if (dirty.isNotEmpty) {
       final inputs = repository.read(
         (r) => [
-          for (final id in ids)
+          for (final source in sources.values)
             (
-              source: sources[id]!,
+              source: source,
               blocks: r is BlockRecords
-                  ? (_cached(sources[id]!) == null
-                        ? (r as BlockRecords).blocksFor('j:$id')
+                  ? (_cached(source) == null
+                        ? (r as BlockRecords).blocksFor('j:${source.sourceId}')
                         : <PayloadBlock>[])
                   : null,
-              cached: _cached(sources[id]!),
+              cached: _cached(source),
             ),
         ],
       );
-      return _prepare(inputs, dirty.contains(batch?.id) ? batch : null, at);
-    }
-
-    _Plan plan = (
-      results: {},
-      damaged: {},
-      arrival: [],
-      at: at,
-      evicted: false,
-    );
-    if (dirty.isNotEmpty) {
-      plan = await prepare(dirty);
-      if (!valid()) return false;
-      // Local pruning is sufficient unless a shared quota can be crossed.
-      if (dirty.length < sources.length && _needsAll(sources, plan)) {
-        plan = await prepare(sources.keys);
-      }
+      plan = await _prepare(
+        inputs,
+        dirty.contains(batch?.id) ? batch : null,
+        at,
+      );
     }
     if (!valid()) return false;
     var replan = false;
@@ -955,7 +944,10 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     }
     for (final entry in plan.results.entries) {
       final id = entry.key, s = sources[id]!, result = entry.value;
+      if (batch?.id == id) result.ids.addAll(plan.arrival.map((e) => e.id));
+      result.ids.removeAll(result.removed);
       _cache[id] = (
+        ids: result.ids,
         layout: result.layout,
         header: s.payload,
         revision: s.connectionRevision,
@@ -963,35 +955,18 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         expiry: result.expiry,
         bytes: result.bytes,
       );
-      _orders[id]?.retain(result.payload.entries.map((e) => e.id).toSet());
+      final order = _orders[id];
+      if (order != null) {
+        if (result.loaded) {
+          order.retain(result.ids);
+        } else {
+          for (final removed in result.removed) {
+            order.ids.remove(removed);
+          }
+        }
+      }
     }
     return true;
-  }
-
-  bool _needsAll(Map<String, JournalSource> sources, _Plan plan) {
-    if (plan.evicted) return true;
-    final counts = <String, int>{}, sizes = <String, int>{};
-    var count = 0, size = 0;
-    for (final s in sources.values) {
-      final result = plan.results[s.sourceId], cached = _cached(s);
-      final n =
-          result?.payload.entries.length ?? cached?.payload.entries.length ?? 0;
-      final bytes = result?.bytes ?? cached?.bytes ?? 0;
-      count += n;
-      size += bytes;
-      final id = s.profileId;
-      counts[id] = (counts[id] ?? 0) + n;
-      sizes[id] = (sizes[id] ?? 0) + bytes;
-      if (count > 50000 ||
-          size > 32 * 1024 * 1024 ||
-          counts[id]! > 10000 ||
-          sizes[id]! > 8 * 1024 * 1024 ||
-          (cached?.expiry != null &&
-              cached!.expiry! <= plan.at &&
-              result == null))
-        return true;
-    }
-    return false;
   }
 
   Future<void> _prune() async {

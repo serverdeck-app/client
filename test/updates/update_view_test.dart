@@ -38,6 +38,8 @@ final class _Port implements UpdatePort {
   @override
   Future<bool> check(UpdateCheckOrigin origin) async {
     checks++;
+    if (origin == UpdateCheckOrigin.restart && value.state == UpdateState.ready)
+      return true;
     value = const UpdateSnapshot(
       currentVersion: '0.1.0',
       state: UpdateState.checking,

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../storage/payload_blocks.dart';
+
 /// Owner-only capability. Commit guards run inside the actual storage transaction.
 abstract interface class MonitoringHistoryStore {
   String? loadHistory(String profileId, int connectionRevision);
@@ -11,12 +13,21 @@ abstract interface class MonitoringHistoryStore {
   );
 }
 
-/// A store able to prepare changed time buckets outside the UI isolate.
+typedef StoredHistory = ({
+  String header,
+  String payload,
+  List<BlockSpan> layout,
+});
+
+/// Read once per profile revision. A null result of commit indicates a
+/// cancelled or superseded owner. Never publish speculative block IDs.
 abstract interface class PointHistoryStore {
-  Future<void> savePoints(
+  StoredHistory? loadPoints(String id, int revision);
+  Future<String?> commitPoints(
     String id,
     int revision,
-    List<HistoryPoint> points,
+    String? expected,
+    BlockDelta delta,
     bool Function() canCommit,
   );
 }
@@ -97,6 +108,34 @@ abstract final class HistoryCodec {
         else
           throw const FormatException('History row'),
     ];
+  }
+
+  static ({BlockWindow<HistoryPoint> window, BlockDelta delta}) edit(
+    BlockWindow<HistoryPoint> points,
+    BlockWindow<HistoryPoint> previous,
+    List<BlockSpan> layout,
+    String? header,
+  ) {
+    if (points.length > maxPoints) throw const FormatException('History count');
+    final result = points.change(
+      field: 'points',
+      header: {'version': 1},
+      previous: previous,
+      layout: layout,
+      stored: header,
+      encode: (point) {
+        final row = point.toRow();
+        _validate([row]);
+        return row;
+      },
+    );
+    final spans = result.delta.layout;
+    final bytes =
+        '{"version":1,"points":[]}'.length +
+        spans.fold<int>(0, (n, b) => n + b.bytes + 1) -
+        (spans.isEmpty ? 0 : 1);
+    if (bytes > maxBytes) throw const FormatException('History size');
+    return result;
   }
 
   static String encode(List<HistoryPoint> points) {

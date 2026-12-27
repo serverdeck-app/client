@@ -9,6 +9,7 @@ import '../domain/app_operations.dart';
 import '../domain/models.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
+import '../storage/payload_blocks.dart';
 import 'linux_metrics.dart';
 import 'monitoring_job.dart';
 import 'monitoring_history.dart';
@@ -144,7 +145,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       var expired = false;
       for (final state in _entries.values) {
         final history = state.history;
-        if (history.points.any((p) => HistoryCodec.expired(p, utc, at))) {
+        if (history.needsPrune(utc, at)) {
           _pruneHistory(history);
           expired = true;
         }
@@ -288,22 +289,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
         _startAuto(state, epoch);
       }
     }
-    var visited = 0;
-    final length = _order.length;
-    while (_jobs.length < 4 && visited++ < length && _order.isNotEmpty) {
-      final id = _order.removeFirst();
-      _order.addLast(id);
-      final state = _entries[id]!;
-      final view = _connection(id);
-      if (state.job == null &&
-          !_syncBlocked(id) &&
-          view.state == ConnectionState.connected &&
-          view.sessionId != null &&
-          state.unsupportedSession != view.sessionId &&
-          now >= state.dueAt) {
-        _startCollection(state, view, epoch);
-      }
-    }
+    final started = _fillCollectionSlots(epoch);
     final state = <Object>[
       for (final p in profiles)
         (
@@ -312,15 +298,40 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
           p.connectionRevision,
           _entries[p.profileId]!.sessionId,
           _entries[p.profileId]!.reason,
-          _entries[p.profileId]!.job != null,
-
           _entries[p.profileId]!.history.error,
         ),
     ];
-    if (recovered || !listEquals(state, _lastRefresh)) {
+    if (started || recovered || !listEquals(state, _lastRefresh)) {
       _lastRefresh = state;
       _notify();
     }
+  }
+
+  // Reuse the current round-robin queue when a slot is released. Profile
+  // enumeration stays on the 1s tick and connection/domain invalidations.
+  // ConnectionOwner still checks revision, trust and session at admission.
+  bool _fillCollectionSlots(int epoch) {
+    if (!_current(epoch) || error != null) return false;
+    var visited = 0;
+    var started = false;
+    final length = _order.length;
+    while (_jobs.length < 4 && visited++ < length && _order.isNotEmpty) {
+      final id = _order.removeFirst();
+      _order.addLast(id);
+      final state = _entries[id]!;
+      if (state.job != null || state.sessionId == null || now < state.dueAt)
+        continue;
+      final view = _connection(id);
+      if (view.sessionId == state.sessionId &&
+          !_syncBlocked(id) &&
+          view.state == ConnectionState.connected &&
+          view.sessionId != null &&
+          state.unsupportedSession != view.sessionId) {
+        started = true;
+        _startCollection(state, view, epoch);
+      }
+    }
+    return started;
   }
 
   int _autoBusy() {
@@ -419,8 +430,14 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
           _jobs.remove(job);
           if (identical(state.job, job)) state.job = null;
           if (!_disposed) {
+            if (_current(epoch)) {
+              _fillCollectionSlots(epoch);
+            } else if (active) {
+              // A prior activation freed a slot. Reconcile the new activation
+              // before dispatching anything from its queue.
+              unawaited(reconcile());
+            }
             _notify();
-            if (active) unawaited(reconcile());
           }
         });
     _track(work);
@@ -477,19 +494,51 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
   }
 
   void _pruneHistory(_ProfileHistory history) {
-    final kept = HistoryCodec.prune(history.points, _utc(), now);
-    if (kept.length != history.points.length) history.version++;
-    history.points = kept;
+    final utc = _utc(), mono = now;
+    final rows = history.points;
+    if (!history.needsPrune(utc, mono)) return;
+    if (history.unordered) {
+      final kept = HistoryCodec.prune(rows, utc, mono);
+      if (kept.length == rows.length) return;
+      history.points = rows.select(kept);
+      history.unordered = !_ordered(kept);
+    } else {
+      var start = 0, end = rows.length;
+      while (end > 0 && rows[end - 1].utcMs > utc) {
+        end--;
+      }
+      while (start < end &&
+          (end - start > HistoryCodec.maxPoints ||
+              HistoryCodec.expired(rows[start], utc, mono))) {
+        start++;
+      }
+      history.points = rows.keep(start, end);
+    }
+    history.version++;
+  }
+
+  static bool _ordered(List<HistoryPoint> points) {
+    for (var i = 1; i < points.length; i++) {
+      if (points[i].utcMs < points[i - 1].utcMs ||
+          points[i].monotonicAt! < points[i - 1].monotonicAt!)
+        return false;
+    }
+    return true;
   }
 
   void _loadHistory(_ProfileMonitoring state) {
     final history = state.history;
     if (history.loaded || history.readFailed) return;
     try {
-      final payload = historyStore.loadHistory(
-        state.profile.profileId,
-        state.profile.connectionRevision,
-      );
+      final store = historyStore;
+      final id = state.profile.profileId,
+          revision = state.profile.connectionRevision;
+      final snapshot = store is PointHistoryStore
+          ? (store as PointHistoryStore).loadPoints(id, revision)
+          : null;
+      final payload = store is PointHistoryStore
+          ? snapshot?.payload
+          : store.loadHistory(id, revision);
       final decoded = payload == null
           ? <HistoryPoint>[]
           : HistoryCodec.decode(payload);
@@ -505,7 +554,15 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
             monotonicAt: monotonic - Duration(milliseconds: utc - p.utcMs),
           ),
       ];
-      history.points = [...stored, ...history.points];
+      history.header = snapshot?.header;
+      history.layout = snapshot?.layout ?? const [];
+      history.committed = BlockWindow.loaded(stored, history.layout);
+      final combined = [...stored, ...history.points];
+      final kept = HistoryCodec.prune(combined, utc, monotonic);
+      history.unordered = !_ordered(kept);
+      if (kept.length != combined.length) history.version++;
+      history.points = history.committed.select(kept);
+
       history.loaded = true;
       history.error = false;
       _pruneHistory(history);
@@ -527,19 +584,27 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       return reading.reason == null ? reading.percent : null;
     }
 
-    history.points.add(
-      HistoryPoint(
-        utcMs: time,
-        segment:
-            '${actor.ownerEpoch}:$_epoch:${state.sessionId}:${history.clockSegment}',
-        monotonicAt: now,
-        cpu: value(MetricKind.cpu),
-        memory: value(MetricKind.memory),
-        disk: value(MetricKind.disk),
-      ),
+    _pruneHistory(history);
+    final point = HistoryPoint(
+      utcMs: time,
+      segment:
+          '${actor.ownerEpoch}:$_epoch:${state.sessionId}:${history.clockSegment}',
+      monotonicAt: now,
+      cpu: value(MetricKind.cpu),
+      memory: value(MetricKind.memory),
+      disk: value(MetricKind.disk),
+    );
+    final points = history.points;
+    final replace =
+        points.isNotEmpty &&
+        points.last.utcMs == time &&
+        points.last.segment == point.segment;
+    history.points = points.keep(
+      !replace && points.length == HistoryCodec.maxPoints ? 1 : 0,
+      points.length - (replace ? 1 : 0),
+      append: [point],
     );
     history.version++;
-    _pruneHistory(history);
     _persistHistory(state);
   }
 
@@ -564,12 +629,25 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       try {
         final store = historyStore;
         if (store is PointHistoryStore) {
-          await (store as PointHistoryStore).savePoints(
+          final snapshot = history.points;
+          final edit = HistoryCodec.edit(
+            snapshot,
+            history.committed,
+            history.layout,
+            history.header,
+          );
+          final next = await (store as PointHistoryStore).commitPoints(
             id,
             revision,
-            List.of(history.points),
+            history.header,
+            edit.delta,
             current,
           );
+          if (next == null || !current()) return;
+          history.header = next;
+          history.layout = edit.delta.layout;
+          history.committed = edit.window;
+          if (history.version == version) history.points = edit.window;
         } else {
           await store.saveHistory(
             id,
@@ -616,9 +694,10 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
     if (state == null ||
         state.profile.connectionRevision != expectedConnectionRevision)
       return const [];
-    return List.unmodifiable(
-      HistoryCodec.prune(state.history.points, _utc(), now),
-    );
+    final history = state.history, utc = _utc(), at = now;
+    if (!history.needsPrune(utc, at))
+      return UnmodifiableListView(history.points);
+    return List.unmodifiable(HistoryCodec.prune(history.points, utc, at));
   }
 
   bool historyError(String id, int expectedConnectionRevision) {
@@ -753,7 +832,19 @@ final class _ProfileMonitoring {
 }
 
 final class _ProfileHistory {
-  List<HistoryPoint> points = [];
+  BlockWindow<HistoryPoint> points = BlockWindow.empty(),
+      committed = BlockWindow.empty();
+  String? header;
+  List<BlockSpan> layout = const [];
+  bool unordered = false;
+  bool needsPrune(int utc, Duration mono) =>
+      points.isNotEmpty &&
+      (points.length > HistoryCodec.maxPoints ||
+          (unordered
+              ? points.any((p) => HistoryCodec.expired(p, utc, mono))
+              : points.last.utcMs > utc ||
+                    HistoryCodec.expired(points.first, utc, mono)));
+
   bool loaded = false, readFailed = false, saving = false, error = false;
   int version = 0, savedVersion = 0, clockSegment = 0;
   int? lastUtc;
