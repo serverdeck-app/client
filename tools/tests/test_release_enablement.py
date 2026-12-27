@@ -101,6 +101,30 @@ class ReleasePayloadTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.payload(previous=prior.replace(b'100000', b'100100'))
 
+    def prior_catalog(self, patches):
+        template = self.payload().splitlines()[3:]
+        fields = [b'SDRELEASES002', b'100000', str(len(patches)).encode()]
+        for patch in patches:
+            version = f'0.0.{patch}'.encode()
+            fields.extend(field.replace(b'0.1.1', version) for field in template)
+        return b'\n'.join(fields) + b'\n'
+
+    def test_full_catalog_rotates_numeric_minimum_after_validation(self):
+        # The oldest release is neither last nor lexicographically smallest.
+        retained = list(range(10, 41))
+        prior = self.prior_catalog(retained)
+        full = self.prior_catalog([10, 9, *retained[1:]])
+        expected = self.payload(previous=prior)
+        self.assertEqual(expected.splitlines()[2], b'32')
+        self.assertEqual(expected.splitlines()[14:], prior.splitlines()[3:])
+        self.assertEqual(self.payload(previous=full), expected)
+        for invalid in [full.replace(b'/v0.0.9/', b'/v0.0.8/'),
+                        full.replace(b'0.0.9', b'0.0.10'),
+                        full.replace(b'0.0.9', b'0.1.1'),
+                        self.prior_catalog(range(33))]:
+            with self.subTest(invalid=invalid[:32]), self.assertRaises(ValueError):
+                self.payload(previous=invalid)
+
     def test_notes_and_old_release_capacity_are_bounded(self):
         for notes in [b'', b'\0', b'x' * 16385, b'\xff']:
             with self.assertRaises((ValueError, UnicodeDecodeError)):

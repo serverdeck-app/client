@@ -12,6 +12,8 @@ _spec = importlib.util.spec_from_file_location('installer_packaging', Path(__fil
 packaging = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(packaging)
 
+CATALOG_CAPACITY = 32
+
 
 def _integer(value, maximum):
     if type(value) is not int or not 0 < value <= maximum:
@@ -45,7 +47,7 @@ def _previous(payload, version, issued):
     if len(lines) < 3 or lines[0] != 'SDRELEASES002':
         raise ValueError('Previous static catalog required')
     old_issued = _number(lines[1], issued + 300)
-    count = _number(lines[2], 31)
+    count = _number(lines[2], CATALOG_CAPACITY)
     if len(lines) != 3 + count * 11:
         raise ValueError('Invalid previous catalog count')
     records, seen = [], set()
@@ -66,6 +68,10 @@ def _previous(payload, version, issued):
             raise ValueError('Invalid previous notes')
         notes.decode('utf-8')
         records.append(row)
+    # Validate every signed record, including the one about to leave the window.
+    # Preserve the order and exact fields of all retained releases.
+    if len(records) == CATALOG_CAPACITY:
+        records.remove(min(records, key=lambda row: packaging.version_tuple(row[0])))
     return records
 
 
