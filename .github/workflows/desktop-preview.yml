@@ -41,6 +41,25 @@ jobs:
           echo "$SHA256  sdk" | shasum -a 256 -c -
           if [[ "$RUNNER_OS" == macOS ]]; then unzip -q sdk; else tar xf sdk; fi
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      # flutter/flutter#191575: Dart 3.13 can discard a type retained by an FFI
+      # callback. Limit this workaround to the freshly unpacked macOS SDK.
+      - name: Retain Flutter window structs in both macOS AOT snapshots
+        if: runner.os == 'macOS'
+        working-directory: ${{ runner.temp }}
+        shell: python3 {0}
+        run: |
+          import hashlib
+          from pathlib import Path
+          source = Path('flutter/packages/flutter/lib/src/widgets/_window_macos.dart')
+          data = source.read_text(encoding='utf-8')
+          if hashlib.sha256(data.encode()).hexdigest() != 'ca2a09633a4c7c0af25ddbabcf148f4c6096e813e29cda3cd306f9c7f484b2e2':
+              raise SystemExit('Re-evaluate the macOS AOT workaround for this Flutter revision')
+          for name in ('_WindowCreationRequest', '_Size', '_Offset', '_Rect', '_Constraints'):
+              declaration = f'final class {name} extends Struct {{'
+              if data.count(declaration) != 1:
+                  raise SystemExit('Unexpected Flutter window declaration')
+              data = data.replace(declaration, "@pragma('vm:entry-point')\n" + declaration)
+          source.write_text(data, encoding='utf-8')
       - name: Build and verify preview bundle
         run: bash tools/build-desktop-preview.sh
       - uses: actions/upload-artifact@v4
