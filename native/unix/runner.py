@@ -19,7 +19,7 @@ if sys.argv[1] == "macos":
     patch(window, "super.awakeFromNib()", "super.awakeFromNib()\n    installTray(flutterViewController)")
     patch("macos/Runner/AppDelegate.swift", "class AppDelegate: FlutterAppDelegate {",
           """class AppDelegate: FlutterAppDelegate {
-  @objc func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+  override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     MainFlutterWindow.owner?.reopen()
     return true
   }""")
