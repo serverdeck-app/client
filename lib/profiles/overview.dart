@@ -118,42 +118,61 @@ class _OverviewBody extends State<_Overview> {
   void _open(_ServerRow row, _ServerSection section) =>
       unawaited(panel._selectServer(row.id, section: section));
 
-  Widget _metric(_ServerRow row, MetricKind kind) {
+  Widget _metric(
+    _ServerRow row,
+    MetricKind kind,
+    List<HistoryPoint> points,
+    int end,
+  ) {
     final reading = row.readings[kind];
     if (reading == null) return const Text('—');
+    final colors = Theme.of(context).extension<BrandColors>()!;
     final critical = reading.percent! >= 90;
-    final color = critical
-        ? Theme.of(context).colorScheme.error
-        : Theme.of(context).colorScheme.primary;
+    final role = switch (kind) {
+      MetricKind.cpu => 'accent',
+      MetricKind.memory => 'chart2',
+      MetricKind.disk => 'chart3',
+    };
+    final samples = <DeckTrendSample>[
+      for (final (i, p) in points.indexed)
+        (
+          at: p.utcMs,
+          breakBefore: i == 0 || points[i - 1].segment != p.segment,
+          value: switch (kind) {
+            MetricKind.cpu => p.cpu,
+            MetricKind.memory => p.memory,
+            MetricKind.disk => p.disk,
+          },
+        ),
+    ];
     return InkWell(
       onTap: () => _open(row, _ServerSection.monitoring),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          DeckMetric(
-            compact: true,
-            label: kind.label,
-            icon: switch (kind) {
-              MetricKind.cpu => Icons.memory,
-              MetricKind.memory => Icons.storage,
-              MetricKind.disk => Icons.disc_full_outlined,
-            },
-            value: reading.formattedPercent,
-            unit: '%',
-            tone: critical ? DeckTone.error : DeckTone.neutral,
-          ),
-          const SizedBox(height: 5),
-          LinearProgressIndicator(
-            value: reading.percent! / 100,
-            color: color,
-            borderRadius: BorderRadius.circular(4),
-          ),
-        ],
+      child: DeckResourceTrend(
+        samples: samples,
+        endMs: end,
+        current: reading.percent!,
+        observedMs: reading.displayAt!,
+        color: colors[critical ? 'error' : role],
+        label:
+            '${kind.label} · ${reading.formattedPercent} %${critical ? ' · Высокая нагрузка' : ''}\n${row.profile.displayName} · Последние 5 минут',
       ),
     );
   }
 
   Widget _table(List<_ServerRow> rows) {
+    final monitor = config.monitoring;
+    final end = monitor?.historyUtcNow ?? 0;
+    // Load only rows materialized by C06 and reuse the same window for all columns.
+    final cache = <String, List<HistoryPoint>>{};
+    List<HistoryPoint> window(_ServerRow row) => row.readings.isEmpty
+        ? const []
+        : cache.putIfAbsent(
+            row.id,
+            () => monitor!
+                .history(row.id, row.profile.connectionRevision)
+                .where((p) => p.utcMs > end - 300000 && p.utcMs <= end)
+                .toList(),
+          );
     final visible =
         rows
             .where(
@@ -205,7 +224,7 @@ class _OverviewBody extends State<_Overview> {
             minimumWidth: 118,
             sortable: true,
             value: (r) => r.readings[k]?.formattedPercent,
-            builder: (_, r) => _metric(r, k),
+            builder: (_, r) => _metric(r, k, window(r), end),
           ),
         DeckColumn(
           id: 'state',
@@ -250,33 +269,25 @@ class _OverviewBody extends State<_Overview> {
 
   Widget _tile(
     String title,
-    String count,
-    IconData icon,
+    String detail,
+    Widget chart,
     VoidCallback tap, {
     bool selected = false,
-    DeckTone tone = DeckTone.neutral,
-  }) => DeckSurface(
-    selected: selected,
-    onTap: tap,
-    padding: const EdgeInsets.all(12),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: Theme.of(context).textTheme.labelLarge),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            DeckStatus(icon: icon, iconOnly: true, label: title, tone: tone),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                count,
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-            ),
-          ],
-        ),
-      ],
+  }) => Tooltip(
+    message: detail,
+    excludeFromSemantics: true,
+    child: DeckSurface(
+      selected: selected,
+      onTap: tap,
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.labelLarge),
+          const SizedBox(height: 10),
+          Center(child: chart),
+        ],
+      ),
     ),
   );
 
@@ -586,42 +597,102 @@ class _OverviewBody extends State<_Overview> {
         );
       }
     }
-    final coverage = owner == null || owner.error != null
-        ? 'Журналы недоступны'
-        : covered.isEmpty
-        ? 'Источники не настроены. Добавьте их в разделе «Журналы» сервера.'
-        : 'Серверов с источниками: ${covered.length} из ${rows.length} · Неполные данные или сбор недоступен: ${partial.length} · Время получения местное';
+    final failed = owner == null || owner.error != null;
+    final summary = events.summary(
+      failed: failed,
+      sourcesCovered: covered.length,
+      incomplete: partial.length,
+      total: rows.length,
+    );
+    final coverage = summary.coverage;
     final active = config.monitoring?.active == true;
+    final colors = Theme.of(context).extension<BrandColors>()!;
+    final total = rows.length;
+    final healthy = rows.where((r) => r.online && r.rank >= 2).length;
+    final rest = total - healthy - attention;
+    final distribution =
+        'Всего серверов: $total\nОнлайн без предупреждений: $healthy · Требуют внимания: $attention · Остальные: $rest';
+    final connected = 'Онлайн: $online из $total';
+    final warning = 'Требуют внимания: $attention из $total';
+    final unavailable = failed || covered.isEmpty;
+    final errorLabel = unavailable && events.errors == 0
+        ? coverage
+        : 'Ошибок за час: ${events.errors}\nПо 5 минут, от старых к новым: ${events.errorCounts.join(' · ')}\n$coverage';
     final tiles = [
       _tile(
         'Всего серверов',
-        '${rows.length}',
-        Icons.dns_outlined,
+        distribution,
+        DeckShareRing(
+          icon: Icons.dns_outlined,
+          label: distribution,
+          parts: [
+            (count: healthy, color: colors['available']),
+            (count: attention, color: colors['warning']),
+            (count: rest, color: colors['muted']),
+          ],
+        ),
         () => setState(() => prefs.scope = _Scope.all),
         selected: prefs.scope == _Scope.all,
       ),
       _tile(
         'Онлайн',
-        '$online',
-        Icons.power_outlined,
+        connected,
+        DeckShareRing(
+          icon: Icons.power_outlined,
+          label: connected,
+          parts: [
+            (count: online, color: colors['available']),
+            (count: total - online, color: colors['border']),
+          ],
+        ),
         () => setState(() => prefs.scope = _Scope.online),
         selected: prefs.scope == _Scope.online,
-        tone: DeckTone.available,
       ),
       _tile(
         'Требуют внимания',
-        '$attention',
-        Icons.warning_amber_rounded,
+        warning,
+        DeckShareRing(
+          icon: attention > 0 ? Icons.warning_amber_rounded : Icons.check,
+          label: warning,
+          parts: [
+            (count: attention, color: colors['warning']),
+            (count: total - attention, color: colors['border']),
+          ],
+        ),
         () => setState(() => prefs.scope = _Scope.attention),
         selected: prefs.scope == _Scope.attention,
-        tone: attention > 0 ? DeckTone.warning : DeckTone.neutral,
       ),
       _tile(
         'Ошибок за час',
-        covered.isEmpty ? '—' : '${events.errors}',
-        Icons.report_outlined,
+        errorLabel,
+        summary.emptyLabel != null
+            ? SizedBox(
+                height: 48,
+                child: Center(
+                  child: DeckStatus(
+                    label: summary.emptyLabel!,
+                    tone: unavailable ? DeckTone.unknown : DeckTone.neutral,
+                  ),
+                ),
+              )
+            : Row(
+                children: [
+                  Expanded(
+                    child: DeckCountBars(
+                      counts: events.errorCounts,
+                      label: errorLabel,
+                      color: colors['error'],
+                    ),
+                  ),
+                  if (failed)
+                    const DeckStatus(
+                      label: 'Неполные данные',
+                      iconOnly: true,
+                      tone: DeckTone.warning,
+                    ),
+                ],
+              ),
         _showErrors,
-        tone: events.errors > 0 ? DeckTone.error : DeckTone.neutral,
       ),
     ];
     return Column(
@@ -662,6 +733,7 @@ class _OverviewBody extends State<_Overview> {
         const SizedBox(height: 20),
         DeckSectionHeader(
           title: 'Нагрузка на серверы',
+          description: 'Последние 5 минут · Шкала 0–100 % · Полоса под графиком показывает текущую нагрузку',
           trailing: _choice(
             {
               'state': 'По состоянию',

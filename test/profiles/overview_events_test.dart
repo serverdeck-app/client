@@ -24,6 +24,54 @@ void main() {
     ..profileId = 'two'
     ..kind = 'file';
   test(
+    'owner failure preserves cached bars and distinguishes missing sources',
+    () {
+      final events = OverviewEvents(now);
+      expect(
+        events
+            .summary(failed: true, sourcesCovered: 0, incomplete: 0, total: 2)
+            .emptyLabel,
+        'Нет данных',
+      );
+      expect(
+        events
+            .summary(failed: false, sourcesCovered: 0, incomplete: 0, total: 2)
+            .emptyLabel,
+        'Нет данных',
+      );
+      events.add(a, [entry('cached', 0)]);
+      final summary = events.summary(
+        failed: true,
+        sourcesCovered: 1,
+        incomplete: 1,
+        total: 2,
+      );
+      expect(summary.emptyLabel, isNull);
+      expect(summary.coverage, contains('частично'));
+      expect(events.errorCounts.last, 1);
+      expect(events.rows.single.latest.id, 'cached');
+    },
+  );
+  test('error bars count raw errors by reception before filtering', () {
+    final events = OverviewEvents(now)
+      ..add(
+        a,
+        [
+          entry('a', 3599999),
+          entry('b', 300000),
+          entry('c', 299999),
+          entry('d', 0),
+          entry('e', 0, priority: 4),
+          entry('f', 3600000),
+        ],
+        profileId: 'hidden',
+        paused: {},
+      );
+    expect(events.errorCounts, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2]);
+    expect(events.errors, 4);
+    expect(events.rows, isEmpty);
+  });
+  test(
     'file line IDs reused after connection changes stay outside a paused feed',
     () {
       final paused = (OverviewEvents(now)..add(b, [entry('1', 3)])).ids;

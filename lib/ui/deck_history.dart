@@ -9,6 +9,7 @@ import '../theme/brand_tokens.dart';
 import 'deck_components.dart';
 
 part 'deck_history_full.dart';
+part 'deck_micro_charts.dart';
 
 /// Bounded source-order observations. Presentation never samples or polls.
 class DeckHistory extends StatefulWidget {

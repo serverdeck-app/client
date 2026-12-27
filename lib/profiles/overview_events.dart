@@ -42,6 +42,32 @@ class OverviewEvents {
   OverviewEvents(this.now);
   final int now;
   int errors = 0;
+  final errorCounts = List<int>.filled(12, 0);
+
+  /// An owner failure does not invalidate already available cached entries.
+  ({String? emptyLabel, String coverage}) summary({
+    required bool failed,
+    required int sourcesCovered,
+    required int incomplete,
+    required int total,
+  }) {
+    final coverage = failed
+        ? errors > 0
+              ? 'Журналы доступны частично. Показаны сохранённые записи. Время получения местное.'
+              : 'Журналы недоступны'
+        : sourcesCovered == 0
+        ? 'Источники не настроены. Добавьте их в разделе «Журналы» сервера.'
+        : 'Серверов с источниками: $sourcesCovered из $total · Неполные данные или сбор недоступен: $incomplete · Время получения местное';
+    final emptyLabel = errors > 0
+        ? null
+        : failed || sourcesCovered == 0
+        ? 'Нет данных'
+        : incomplete > 0 || sourcesCovered < total
+        ? 'Нет в выборке'
+        : 'Нет ошибок';
+    return (emptyLabel: emptyLabel, coverage: coverage);
+  }
+
   final ids = <EventId>{};
   final _groups = <(String, EventLevel, String), EventGroup>{};
 
@@ -59,7 +85,10 @@ class OverviewEvents {
       if (age < 0 || age >= 3600000) continue;
       final severity = eventLevel(e, source.kind);
       if (severity == null) continue;
-      if (severity != EventLevel.warning) errors++;
+      if (severity != EventLevel.warning) {
+        errors++;
+        errorCounts[11 - age ~/ 300000]++;
+      }
       final id = (source.sourceId, source.connectionRevision, e.id);
       ids.add(id);
       if ((paused != null && !paused.contains(id)) ||

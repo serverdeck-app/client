@@ -48,7 +48,14 @@ void main() {
         const LinuxSample(memoryPercent: 95, diskPercent: 20),
       ]);
       await w.mount(tester);
-      final memory = find.text('95,0 %');
+      final trend = tester
+          .widgetList<DeckResourceTrend>(find.byType(DeckResourceTrend))
+          .singleWhere((v) => v.label.startsWith('RAM'));
+      expect(trend.samples.last.value, 95);
+      expect(trend.current, 95);
+      expect(find.byTooltip('Требуют внимания: 1 из 1'), findsOneWidget);
+      expect(find.byTooltip('Онлайн: 1 из 1'), findsOneWidget);
+      final memory = find.byTooltip(RegExp('RAM · 95,0 %'));
       await tester.ensureVisible(memory);
       await tester.tap(memory);
       await tester.pumpAndSettle();
@@ -68,11 +75,11 @@ void main() {
       const LinuxSample(memoryPercent: 95, diskPercent: 20),
     ]);
     await w.mount(tester);
-    expect(find.text('95,0 %'), findsOneWidget);
+    expect(find.byTooltip(RegExp('RAM · 95,0 %')), findsOneWidget);
     w.h.port.holdCollections = true;
     await w.tick(tester, 15);
     await tester.pump();
-    expect(find.text('95,0 %'), findsNothing);
+    expect(find.byTooltip(RegExp('RAM · 95,0 %')), findsNothing);
     expect(find.text('Нет свежих данных'), findsOneWidget);
     await w.finish(tester);
   });
