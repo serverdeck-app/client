@@ -532,7 +532,7 @@ int main() {
         owner.Drain();
         Require(source.requests == 1 && scheduled.value.lastAttempt == wallTime &&
           !scheduled.value.clockRecoveryUntil && !scheduled.value.deferredUntil, "new check did not clear recovery");
-        Require(!owner.Check(CheckOrigin::scheduled) && source.requests == 1, "scheduled check ran twice in one hour");
+        Require(!owner.Check(CheckOrigin::scheduled) && source.requests == 1, "scheduled check ran twice in one minute");
         owner.SetMode(UpdateMode::manual);
         wallTime += 7200;
         Require(!owner.Check(CheckOrigin::scheduled) && source.requests == 1, "manual mode admitted schedule");

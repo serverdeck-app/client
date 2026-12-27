@@ -11,7 +11,8 @@
 
 namespace sd::updates {
 namespace {
-constexpr uint64_t kCheckIntervalSeconds = 3600;
+constexpr uint64_t kCheckIntervalSeconds = 60;
+constexpr uint64_t kHourSeconds = 3600;
 constexpr auto kMaxTimestamp = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
 uint64_t Now() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
@@ -20,8 +21,8 @@ uint64_t Now() {
 void Timestamp(const std::optional<uint64_t>& value) {
   if (value && *value > kMaxTimestamp) throw Failure("RECOVERY_REQUIRED");
 }
-uint64_t NextHour(uint64_t at) {
-  return at + std::min(kCheckIntervalSeconds, kMaxTimestamp - at);
+uint64_t Deadline(uint64_t at, uint64_t interval) {
+  return at + std::min(interval, kMaxTimestamp - at);
 }
 void Put(mcp::Json::Object& object, const char* key, const std::optional<uint64_t>& value) {
   Timestamp(value); if (value) object.emplace(key, static_cast<int64_t>(*value));
@@ -450,7 +451,7 @@ bool UpdateService::Check(CheckOrigin origin) {
         if (clockMovedBack || !unsavedRollbackUtc_) rollbackObservedUptime_ = uptime;
         unsavedRollbackUtc_ = now;
         preferences.lastObservedUtc = now;
-        preferences.clockRecoveryUntil = NextHour(now);
+        preferences.clockRecoveryUntil = Deadline(now, kHourSeconds);
         store_.Save(preferences);
         snapshot_.preferences = preferences;
         unsavedRollbackUtc_.reset();
@@ -459,9 +460,9 @@ bool UpdateService::Check(CheckOrigin origin) {
       const bool tooSoon = preferences.clockRecoveryUntil
         ? now < *preferences.clockRecoveryUntil
         : preferences.lastAttempt &&
-          (now == *preferences.lastAttempt || now < NextHour(*preferences.lastAttempt));
+          (now == *preferences.lastAttempt || now < Deadline(*preferences.lastAttempt, kCheckIntervalSeconds));
       const bool monotonicRecovery = rollbackObservedUptime_ &&
-        (uptime < *rollbackObservedUptime_ || uptime - *rollbackObservedUptime_ < kCheckIntervalSeconds * 1000);
+        (uptime < *rollbackObservedUptime_ || uptime - *rollbackObservedUptime_ < kHourSeconds * 1000);
       if (tooSoon || monotonicRecovery || now < preferences.deferredUntil.value_or(0)) {
         if (preferences.lastObservedUtc != now) {
           preferences.lastObservedUtc = now;
@@ -1011,8 +1012,8 @@ void UpdateService::Defer() {
   const auto now = clock_(); Timestamp(now);
   auto preferences = snapshot_.preferences;
   const auto scheduled = preferences.clockRecoveryUntil.value_or(
-    preferences.lastAttempt ? NextHour(*preferences.lastAttempt) : 0);
-  preferences.deferredUntil = scheduled > now ? scheduled : NextHour(now);
+    preferences.lastAttempt ? Deadline(*preferences.lastAttempt, kHourSeconds) : 0);
+  preferences.deferredUntil = scheduled > now ? scheduled : Deadline(now, kHourSeconds);
   store_.Save(preferences); snapshot_.preferences = preferences;
   snapshot_.state = "idle"; snapshot_.code.clear(); ShowOffer(snapshot_, {});
 }

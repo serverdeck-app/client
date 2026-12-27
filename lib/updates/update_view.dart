@@ -315,8 +315,8 @@ class _UpdateViewState extends State<UpdateView> {
               ),
             ),
             Text(switch (snapshot.mode) {
-              UpdateMode.automatic => 'ServerDeck проверяет, скачивает и устанавливает обновления, когда приложение свободно.',
-              UpdateMode.notify => 'ServerDeck проверяет выпуски раз в час. Скачивание запускается вручную.',
+              UpdateMode.automatic => 'ServerDeck проверяет выпуски раз в минуту и автоматически скачивает и устанавливает обновления, когда приложение свободно.',
+              UpdateMode.notify => 'ServerDeck проверяет выпуски раз в минуту. Скачивание запускается вручную.',
               UpdateMode.manual => 'Проверка и скачивание запускаются вручную.',
             }),
             if (snapshot.schedulerCode != null) ...[
@@ -476,10 +476,6 @@ class _UpdateViewState extends State<UpdateView> {
                         ? null
                         : () => unawaited(owner.download(offer)),
                     child: const Text('Скачать обновление'),
-                  ),
-                  DeckButton(
-                    onPressed: _pending ? null : () => unawaited(owner.defer()),
-                    child: const Text('Позже'),
                   ),
                 ],
                 if (snapshot.active)

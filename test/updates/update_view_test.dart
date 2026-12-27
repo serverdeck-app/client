@@ -265,31 +265,32 @@ void main() {
       await owner.dispose();
     },
   );
-  testWidgets(
-    'new offer and later retain the separately prepared version and reason',
-    (tester) async {
-      final port = _Port();
-      port.value = const UpdateSnapshot(
-        currentVersion: '0.1.0',
-        state: UpdateState.available,
-        mode: UpdateMode.manual,
-        offer: _offer,
-        preparedVersion: '0.1.1',
-        preparedCode: 'RELEASE_REVOKED',
-      );
-      final owner = await _mount(tester, port);
-      expect(find.text('Ранее подготовлено 0.1.1'), findsOneWidget);
-      expect(
-        find.textContaining('больше не доступен в каталоге'),
-        findsOneWidget,
-      );
-      expect(find.text('0.2.0'), findsOneWidget);
-      await _tap(tester, 'Позже');
-      expect(find.text('Ранее подготовлено 0.1.1'), findsOneWidget);
-      expect(port.downloads, 0);
-      await owner.dispose();
-    },
-  );
+  testWidgets('new offer retains the separately prepared version and reason', (
+    tester,
+  ) async {
+    final port = _Port();
+    port.value = const UpdateSnapshot(
+      currentVersion: '0.1.0',
+      state: UpdateState.available,
+      mode: UpdateMode.manual,
+      offer: _offer,
+      preparedVersion: '0.1.1',
+      preparedCode: 'RELEASE_REVOKED',
+    );
+    final owner = await _mount(tester, port);
+    expect(find.text('Ранее подготовлено 0.1.1'), findsOneWidget);
+    expect(
+      find.textContaining('больше не доступен в каталоге'),
+      findsOneWidget,
+    );
+    expect(find.text('0.2.0'), findsOneWidget);
+    expect(find.text('Позже'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(port.deferrals, 0);
+    expect(owner.snapshot.preparedVersion, '0.1.1');
+    expect(port.downloads, 0);
+    await owner.dispose();
+  });
   testWidgets('global owned settings retirement closes nested update consent', (
     tester,
   ) async {
@@ -393,21 +394,20 @@ void main() {
     },
   );
 
-  testWidgets(
-    'later and manual check do not download or enable automatic checks',
-    (tester) async {
-      final port = _Port();
-      final owner = await _mount(tester, port);
-      await _tap(tester, 'Позже');
-      expect(port.deferrals, 1);
-      expect(port.downloads, 0);
-      await _tap(tester, 'Проверить сейчас');
-      expect(port.checks, 1);
-      expect(owner.snapshot.mode, UpdateMode.manual);
-      expect(port.downloads, 0);
-      await owner.dispose();
-    },
-  );
+  testWidgets('manual check does not download or enable automatic checks', (
+    tester,
+  ) async {
+    final port = _Port();
+    final owner = await _mount(tester, port);
+    expect(find.text('Позже'), findsNothing);
+    expect(port.deferrals, 0);
+    expect(port.downloads, 0);
+    await _tap(tester, 'Проверить сейчас');
+    expect(port.checks, 1);
+    expect(owner.snapshot.mode, UpdateMode.manual);
+    expect(port.downloads, 0);
+    await owner.dispose();
+  });
 
   testWidgets('downloads the refreshed same-version offer ID', (tester) async {
     final port = _Port();

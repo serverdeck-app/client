@@ -102,7 +102,7 @@ class _Port implements UpdatePort {
         recovery = deadline;
         return false;
       }
-      final due = recovery ?? (attempt == null ? 0 : attempt! + 3600);
+      final due = recovery ?? (attempt == null ? 0 : attempt! + 60);
       if (clock.utc < due || clock.utc < (deferred ?? 0)) return false;
     }
     checks++;
@@ -418,7 +418,7 @@ void main() {
     () async {
       for (final defer in [false, true]) {
         final clock = _Clock();
-        final port = _Port(clock, attempt: clock.utc - (defer ? 3601 : 3599));
+        final port = _Port(clock, attempt: clock.utc - (defer ? 61 : 59));
         if (defer) {
           port.state = UpdateState.available;
           port.offer = _offer;
@@ -545,7 +545,7 @@ void main() {
     expect(port.checks, 1);
     port.state = UpdateState.current;
     await owner.refresh();
-    await clock.advance(const Duration(seconds: 3599));
+    await clock.advance(const Duration(seconds: 59));
     expect(port.checks, 1);
     await clock.advance(const Duration(seconds: 1));
     expect(port.checks, 2);
@@ -703,7 +703,7 @@ void main() {
     expect(owner.error, 'STORAGE_IO');
     expect(owner.snapshot.mode, UpdateMode.manual);
     port.failSnapshots = false;
-    await clock.advance(const Duration(minutes: 1));
+    await clock.advance(const Duration(minutes: 1), moveUtc: false);
     expect(owner.error, isNull);
     expect(owner.snapshot.mode, UpdateMode.notify);
     expect(port.scheduledCalls, 0);
@@ -728,10 +728,15 @@ void main() {
         expect(owner.error, 'STORAGE_IO');
         await clock.advance(const Duration(seconds: 1));
         expect(owner.error, isNull);
-        expect(owner.snapshot.state, UpdateState.current);
+        expect(
+          owner.snapshot.state,
+          rollback ? UpdateState.current : UpdateState.checking,
+        );
         expect(owner.snapshot.clockRecoveryUntil, rollback ? 103600 : isNull);
-        expect(port.scheduledCalls, 1);
-        await clock.advance(const Duration(minutes: 59));
+        if (rollback) {
+          expect(port.scheduledCalls, 1);
+          await clock.advance(const Duration(minutes: 59));
+        }
         expect(port.scheduledCalls, 2);
         await owner.dispose();
       }

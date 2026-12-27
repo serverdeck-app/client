@@ -347,7 +347,8 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
   Future<void> _commands = Future<void>.value();
   int _generation = 0;
   int _readSequence = 0;
-  static const _checkInterval = Duration(hours: 1);
+  static const _checkInterval = Duration(minutes: 1);
+  static const _rollbackDelay = Duration(hours: 1);
   Duration? _scheduledRetry;
   Duration? _monotonicRecoveryUntil;
   bool _rollbackReportPending = false;
@@ -417,7 +418,7 @@ final class UpdateOwner implements Listenable, RuntimeCapability {
     final utc = _utc(), attempt = _snapshot.lastAttempt;
     if (!_rollbackReportPending && _clockMovedBack(utc)) {
       _rollbackReportPending = true;
-      _monotonicRecoveryUntil = _now + _checkInterval;
+      _monotonicRecoveryUntil = _now + _rollbackDelay;
     }
     final recovery = _snapshot.clockRecoveryUntil;
     final retry = _scheduledRetry;

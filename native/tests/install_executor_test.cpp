@@ -250,7 +250,7 @@ int main() {
         "initial schedule does not target the current session's canonical install after one minute");
       const auto xml = EncodeUpdateTask(scheduler.observed, scheduler.times);
       for (const auto* expected : {L"<RegistrationInfo><Date>2026-12-31T23:59:15Z</Date>",
-          L"<LogonTrigger><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><UserId>", L"<TimeTrigger><Repetition><Interval>PT1H</Interval>",
+          L"<LogonTrigger><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><UserId>", L"<TimeTrigger><Repetition><Interval>PT1M</Interval>",
           L"</StartBoundary><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></TimeTrigger>",
           L"<StartBoundary>2027-01-01T00:00:15Z</StartBoundary>", L"<StopAtDurationEnd>false</StopAtDurationEnd>",
           L"<LogonType>InteractiveToken</LogonType>", L"<RunLevel>LeastPrivilege</RunLevel>",

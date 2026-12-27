@@ -10,7 +10,7 @@ namespace sd::install {
 namespace {
 using Microsoft::WRL::ComPtr;
 constexpr wchar_t kArguments[] = L"--auto-update";
-constexpr wchar_t kRepeat[] = L"PT1H";
+constexpr wchar_t kRepeat[] = L"PT1M";
 constexpr wchar_t kUnlimited[] = L"PT0S";
 constexpr uint64_t kMinute = 60 * 10000000ull;
 

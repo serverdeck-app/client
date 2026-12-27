@@ -1280,8 +1280,9 @@ int main() {
           const auto timedOut = OutcomeStore(automaticPaths).ReadCheck();
           Require(timedOut && timedOut->code == "TIMEOUT" && timedOut->pendingId == selected.consent.id &&
             timedOut->target == modern.version && timedOut->stage == CheckStage::handoff, "silent timeout lost exact diagnostic");
-          Require(!run() && source.calls == 1 && process.calls == 1, "scheduled parent ignored durable hourly cooldown");
-          utc += 3600;
+          utc += 59;
+          Require(!run() && source.calls == 1 && process.calls == 1, "scheduled parent ignored durable minute cooldown");
+          ++utc;
           process.beforeReady = {};
           Require(run() && source.calls == 2 && process.calls == 2 &&
             process.arguments.find(L" --apply-pending-auto-silent ") != std::wstring::npos &&
