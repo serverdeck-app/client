@@ -344,6 +344,49 @@ final class WorkflowOperations extends Fake implements AppOperations {
   }
 }
 
+final class OverviewOperations extends WorkflowOperations {
+  @override
+  Future<OperationResult<ProfilesPage>> listProfiles(
+    Actor actor, {
+    int limit = 50,
+    String? cursor,
+  }) async => ok(
+    ProfilesPage(
+      snapshotRevision: 1,
+      items: [
+        for (var i = 1; i <= 7; i++)
+          ProfileView(
+            profileId: '0000000$i-0000-4000-8000-000000000000',
+            revision: 1,
+            connectionRevision: 1,
+            displayName: 'Node $i',
+            host: 'host$i.invalid',
+            port: 22,
+            username: 'root',
+            authKind: AuthKind.password,
+            hasCredential: true,
+            endpointId: 'endpoint$i',
+          ),
+      ],
+    ),
+  );
+  @override
+  Future<OperationResult<ConnectionView>> getConnection(
+    Actor actor,
+    String id,
+  ) async => ok(switch (id[7]) {
+    '7' => const ConnectionView(
+      state: ConnectionState.failed,
+      failureCode: FailureCode.networkError,
+    ),
+    '6' => const ConnectionView(
+      state: ConnectionState.connected,
+      sessionId: 'session',
+    ),
+    _ => const ConnectionView(state: ConnectionState.disconnected),
+  });
+}
+
 final class TwoProfileOperations extends WorkflowOperations {
   static const secondaryId = '00000003-0000-4000-8000-000000000000';
   final secondary = ProfileView(
@@ -499,6 +542,66 @@ Future<void> finish(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'Android quick access prioritizes alerts and sessions, drawer searches all profiles',
+    (tester) async {
+      final ops = OverviewOperations()..pin = 'SHA256:public-pin';
+      var settings = 0;
+      final c = await mount(
+        tester,
+        ops,
+        capabilities: PlatformCapabilities.android,
+        applicationSettings: () async {
+          settings++;
+        },
+      );
+      expect(find.text('Всего серверов: 7'), findsOneWidget);
+      expect(find.text('Онлайн: 1'), findsOneWidget);
+      expect(find.text('Требуют внимания: 1'), findsOneWidget);
+      expect(find.text('Связь потеряна'), findsOneWidget);
+      expect(find.text('Node 6'), findsOneWidget);
+      expect(find.text('Node 7'), findsOneWidget);
+      expect(find.text('Node 5'), findsNothing);
+      await tester.tap(find.byTooltip('Открыть меню серверов'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'HOST5');
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: find.byType(Drawer), matching: find.text('Node 5')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Настройки приложения'));
+      await tester.pumpAndSettle();
+      expect(settings, 1);
+      expect(find.byType(Drawer), findsNothing);
+      expect(c.selected, isNull);
+      expect(ops.connects, 0);
+      await finish(tester);
+    },
+  );
+  testWidgets(
+    'Android add from menu closes the drawer and retains discard handling',
+    (tester) async {
+      final ops = WorkflowOperations();
+      await mount(tester, ops, capabilities: PlatformCapabilities.android);
+      await tester.tap(find.byTooltip('Открыть меню серверов'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Drawer),
+          matching: find.text('Добавить сервер'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ProfileForm), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(ProfileForm), findsNothing);
+      expect(find.byType(Drawer), findsNothing);
+      expect(find.text('Обзор'), findsOneWidget);
+      await finish(tester);
+    },
+  );
   testWidgets(
     'overview filters persist across a server visit without connecting',
     (tester) async {

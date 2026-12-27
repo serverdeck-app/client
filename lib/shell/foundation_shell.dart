@@ -14,6 +14,7 @@ class FoundationShell extends StatelessWidget {
     required this.sidebar,
     required this.child,
     this.singlePane = false,
+    this.navigationDrawer,
     this.status,
     this.recoveryAction,
     this.onRetry,
@@ -22,6 +23,9 @@ class FoundationShell extends StatelessWidget {
   final ReadinessState state;
   final Widget sidebar, child;
   final Widget? status, recoveryAction;
+
+  /// Optional navigation for the ready single-pane root only.
+  final Widget? navigationDrawer;
   final VoidCallback? onRetry;
   final bool retryInProgress;
 
@@ -31,6 +35,9 @@ class FoundationShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    drawer: singlePane && state == ReadinessState.ready
+        ? navigationDrawer
+        : null,
     body: SafeArea(
       child: LayoutBuilder(
         builder: (context, constraints) {

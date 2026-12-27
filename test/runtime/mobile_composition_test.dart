@@ -168,9 +168,24 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Выберите сервер'), findsNothing);
+    expect(find.text('Обзор'), findsOneWidget);
+    expect(find.text('Всего серверов: 1'), findsOneWidget);
+    expect(find.text('Требуют внимания: 1'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('Открыть меню серверов'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Drawer), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'absent');
+    await tester.pumpAndSettle();
+    expect(find.text('Серверы не найдены'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Fixture');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Fixture server'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(Drawer),
+        matching: find.text('Fixture server'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(tester.widget<DeckTabs>(find.byType(DeckTabs)).labels, [
       'ПО',
@@ -185,7 +200,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.selected, isNull);
     expect(find.text('Добавить сервер'), findsOneWidget);
+    expect(find.text('Обзор'), findsOneWidget);
+    expect(find.byType(Drawer), findsNothing);
+    await tester.tap(find.text('Все серверы'));
+    await tester.pumpAndSettle();
     expect(find.text('Fixture'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(Drawer), findsNothing);
+    expect(controller.selected, isNull);
     expect(operations.connects, 0);
     await tester.pumpWidget(const SizedBox.shrink());
   });

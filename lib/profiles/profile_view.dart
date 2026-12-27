@@ -30,6 +30,7 @@ import 'profile_form.dart';
 import '../runtime/platform_ports.dart';
 
 part 'overview.dart';
+part 'mobile_overview.dart';
 
 class ProfileViewPanel extends StatefulWidget {
   const ProfileViewPanel({
@@ -167,6 +168,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       _event = null;
     }
     if (oldWidget.controller != widget.controller) {
+      _search.clear();
+      _query = '';
       _navigationGeneration++;
       oldWidget.controller.removeListener(_changed);
       widget.controller.addListener(_changed);
@@ -804,7 +807,11 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     );
   }
 
-  Widget _server(ProfileView p, ProfileController c) {
+  Widget _server(
+    ProfileView p,
+    ProfileController c, {
+    VoidCallback? beforeSelect,
+  }) {
     final status = _rowStatus(p);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
@@ -816,7 +823,13 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
           error: status.tone == DeckTone.error,
           title: p.displayName,
           description: '${p.username}@${p.host}:${p.port}',
-          statusLabel: _mobile || status.text ? status.label : null,
+          statusLabel: _mobile
+              ? status.tone == DeckTone.available
+                    ? 'Онлайн'
+                    : status.label
+              : status.text
+              ? status.label
+              : null,
           leading: const Icon(Icons.dns_outlined, size: 18),
           trailing: DeckStatus(
             label: status.label,
@@ -825,7 +838,10 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
             tone: status.tone,
           ),
           selected: c.selected == p.profileId,
-          onTap: () => unawaited(_selectServer(p.profileId)),
+          onTap: () {
+            beforeSelect?.call();
+            unawaited(_selectServer(p.profileId));
+          },
         ),
       ),
     );
@@ -833,82 +849,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
 
   bool get _mobile => widget.capabilities == PlatformCapabilities.android;
 
-  Widget _mobileServers(ProfileController c, Iterable<ProfileView> visible) {
-    final rows = visible.toList();
-    return CustomScrollView(
-      key: const PageStorageKey('mobile-servers'),
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      slivers: [
-        SliverToBoxAdapter(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Image.asset(
-                        BrandAssets.logo(Theme.of(context).brightness),
-                        height: 32,
-                        semanticLabel: 'ServerDeck',
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Настройки приложения',
-                    onPressed: widget.onApplicationSettings == null
-                        ? null
-                        : _applicationSettings,
-                    icon: const Icon(Icons.settings_outlined),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              DeckSectionHeader(
-                title: 'Серверы',
-                trailing: DeckButton(
-                  kind: DeckButtonKind.primary,
-                  onPressed: c.pending ? null : () => _edit(),
-                  child: const Text('Добавить сервер'),
-                ),
-              ),
-              const SizedBox(height: 16),
-              DeckSearch(
-                controller: _search,
-                label: 'Имя, хост или пользователь',
-                onChanged: (v) => setState(() => _query = v),
-              ),
-              const SizedBox(height: 12),
-              ?widget.runtimeNotice,
-              if (c.error != null) _error(c),
-              if (c.loading && c.items.isEmpty)
-                const DeckStatus(label: 'Загружаем серверы', pending: true)
-              else if (!c.loading && c.error == null && c.items.isEmpty)
-                const DeckNotice(
-                  title: 'Серверов пока нет',
-                  tone: DeckTone.neutral,
-                  message: 'Добавьте SSH-профиль. Список программ можно вести без подключения.',
-                )
-              else if (!c.loading && rows.isEmpty && c.items.isNotEmpty)
-                const Text('Серверы не найдены'),
-            ],
-          ),
-        ),
-        SliverList.builder(
-          itemCount: rows.length,
-          itemBuilder: (_, i) => _server(rows[i], c),
-        ),
-        if (widget.applicationStatus != null)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: widget.applicationStatus,
-            ),
-          ),
-      ],
-    );
-  }
+  void _changeQuery(String value) => setState(() => _query = value);
 
   Widget _sidebar(ProfileController c) {
     final visible = c.items.where(
@@ -916,7 +857,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         _query.toLowerCase(),
       ),
     );
-    if (_mobile) return _mobileServers(c, visible);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -937,10 +878,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
             ),
           ],
         ),
-        DeckSearch(
-          controller: _search,
-          onChanged: (v) => setState(() => _query = v),
-        ),
+        DeckSearch(controller: _search, onChanged: _changeQuery),
         const SizedBox(height: 12),
         Expanded(
           child: SingleChildScrollView(
@@ -1310,11 +1248,14 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       listenable: Listenable.merge(listenables),
       builder: (context, _) {
         final c = widget.controller;
+        final home = _mobile && c.selected == null;
         return FoundationShell(
+          key: _mobile ? ObjectKey(c) : null,
+          navigationDrawer: home ? _MobileServersDrawer(panel: this) : null,
           state: ReadinessState.ready,
           singlePane: _mobile,
           sidebar: _mobile ? const SizedBox.shrink() : _sidebar(c),
-          child: _mobile && c.selected == null ? _sidebar(c) : _workspace(c),
+          child: home ? _MobileOverview(panel: this) : _workspace(c),
           status: widget.applicationStatus,
         );
       },

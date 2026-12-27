@@ -5,6 +5,44 @@ import 'package:serverdeck/shell/foundation_shell.dart';
 import '../support/component_cases.dart';
 
 void main() {
+  testWidgets('C17 offers drawer only on a ready single-pane root', (
+    tester,
+  ) async {
+    for (final single in [true, false]) {
+      for (final state in ReadinessState.values) {
+        await tester.pumpWidget(
+          componentHarness(
+            SizedBox(
+              height: 500,
+              child: FoundationShell(
+                singlePane: single,
+                state: state,
+                sidebar: const Text('Nav'),
+                child: const Text('Root'),
+                navigationDrawer: const Drawer(child: Text('Private menu')),
+              ),
+            ),
+          ),
+        );
+        final shell = find.descendant(
+          of: find.byType(FoundationShell),
+          matching: find.byType(Scaffold),
+        );
+        final scaffold = tester.state<ScaffoldState>(shell);
+        expect(scaffold.hasDrawer, single && state == ReadinessState.ready);
+        scaffold.openDrawer();
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Private menu'),
+          single && state == ReadinessState.ready
+              ? findsOneWidget
+              : findsNothing,
+        );
+        scaffold.closeDrawer();
+        await tester.pumpAndSettle();
+      }
+    }
+  });
   testWidgets('C17 single pane mounts one page and guards unavailable slots', (
     tester,
   ) async {
