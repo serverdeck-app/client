@@ -366,6 +366,17 @@ final class SyncMergePlan {
   final Map<String, SyncMergeSource> _sides;
   final List<SyncMergeConflict> conflicts;
   bool get requiresConsent => base == null || conflicts.isNotEmpty;
+
+  // A local deletion with a retained base belongs to three-way merge.
+  // Never infer an empty vault from a filtered UI list or a missing snapshot.
+  bool get _pureInitialDownload =>
+      base == null &&
+      local._records.isEmpty &&
+      remote.revision > 0 &&
+      remote._records.isNotEmpty &&
+      conflicts.isEmpty &&
+      _sameSet(_automatic, remote._records);
+
   factory SyncMergePlan.build({
     required SyncMergeSnapshot local,
     required SyncMergeSnapshot remote,
@@ -503,21 +514,24 @@ final class SyncMergePlan {
 
 /// Safe UI projection: counts/IDs/reasons, no content values or semantic hashes.
 final class SyncMergePreview {
-  SyncMergePreview._(SyncMergePlan plan, {required this.baseUnavailable})
-    : local = plan.local.counts,
-      server = plan.remote.counts,
-      merged = plan.conflicts.isEmpty ? _counts(plan._automatic.values) : null,
-      automaticChanges = plan.conflicts.isEmpty
-          ? _changes(plan.local._records, plan._automatic)
-          : null,
-      serverChanges = _changes(plan.local._records, plan.remote._records),
-      localToService = _changes(plan.remote._records, plan.local._records),
-      automaticOnService = plan.conflicts.isEmpty
-          ? _changes(plan.remote._records, plan._automatic)
-          : null,
-      conflicts = plan.conflicts,
-      remoteRevision = plan.remote.revision,
-      requiresConsent = plan.requiresConsent;
+  SyncMergePreview._(
+    SyncMergePlan plan, {
+    required this.baseUnavailable,
+    required bool initialDownload,
+  }) : local = plan.local.counts,
+       server = plan.remote.counts,
+       merged = plan.conflicts.isEmpty ? _counts(plan._automatic.values) : null,
+       automaticChanges = plan.conflicts.isEmpty
+           ? _changes(plan.local._records, plan._automatic)
+           : null,
+       serverChanges = _changes(plan.local._records, plan.remote._records),
+       localToService = _changes(plan.remote._records, plan.local._records),
+       automaticOnService = plan.conflicts.isEmpty
+           ? _changes(plan.remote._records, plan._automatic)
+           : null,
+       conflicts = plan.conflicts,
+       remoteRevision = plan.remote.revision,
+       requiresConsent = plan.requiresConsent && !initialDownload;
   final SyncMergeCounts local, server;
   final SyncMergeCounts? merged;
   final SyncMergeChanges? automaticChanges;
@@ -669,9 +683,17 @@ final class SyncMergeController {
       final head = await access.readVaultHead(source.context, _cancel);
       _guard(generation, source);
       if (!_headMatches(remote, head)) throw _staleMerge;
-      final missingBase =
-          base == null && repository.read((r) => r.syncState.baseRevision) > 0;
-      final preview = SyncMergePreview._(plan, baseUnavailable: missingBase);
+      final state = repository.read((r) => r.syncState);
+      final preview = SyncMergePreview._(
+        plan,
+        baseUnavailable: base == null && state.baseRevision > 0,
+        initialDownload:
+            plan._pureInitialDownload &&
+            state.baseRevision == 0 &&
+            state.baseRootId == null &&
+            state.pendingRootId == null &&
+            !state.pendingUploadRetiring,
+      );
       _plan = plan;
       _preview = preview;
       _emit(SyncMergePhase.preview, preview: preview);

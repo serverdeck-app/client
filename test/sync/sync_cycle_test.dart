@@ -28,6 +28,110 @@ void main() {
   tearDown(() => h.dispose());
   Future<void> turns() => featureTurns(80);
 
+  void emptyDevice() {
+    h.freshCloud();
+    final domain = h.apply.feature.repository.state;
+    domain.profiles.clear();
+    domain.credentials.clear();
+    domain.softwareCards.clear();
+    domain.syncState.syncGeneration = 0;
+  }
+
+  for (final localEdit in [false, true]) {
+    test(
+      'first download rechecks changed state (local edit: $localEdit) before commit',
+      () async {
+        emptyDevice();
+        await h.cloud([mergeProfile(10)]);
+        var reads = 0;
+        h.server.beforeHead = () async {
+          if (++reads != 3) return;
+          if (localEdit) {
+            await h.apply.feature.create(host: 'new.invalid');
+          } else {
+            await h.cloud([mergeProfile(20)]);
+          }
+        };
+        await h.cycle.resume();
+        expect(reads, 3);
+        final current = h.apply.feature.repository.state;
+        expect(current.profiles.containsKey(mergeId(10)), isFalse);
+        expect(current.syncState.baseRevision, 0);
+        expect(h.server.publications, 0);
+        h.apply.feature.clock.advance(const Duration(seconds: 5));
+        await turns();
+        expect(
+          h.cycle.view.phase,
+          localEdit ? SyncCyclePhase.consent : SyncCyclePhase.synced,
+        );
+        if (localEdit) {
+          expect(h.cycle.view.preview!.local.profiles, 1);
+        } else {
+          expect(h.apply.feature.repository.state.profiles.keys, [mergeId(20)]);
+        }
+        expect(h.server.publications, 0);
+      },
+    );
+  }
+
+  test('unlock on an empty device receives all 90 records without confirmation or publication', () async {
+    emptyDevice();
+    await h.cloud([
+      for (var i = 0; i < 7; i++) mergeProfile(100 + i, credential: 200 + i),
+      for (var i = 0; i < 83; i++) mergeCard(300 + i, 100 + i % 7),
+    ]);
+    await h.cycle.resume();
+    expect(
+      h.cycle.view.phase,
+      SyncCyclePhase.synced,
+      reason: h.cycle.view.errorCode,
+    );
+    expect(h.cycle.view.preview, isNull);
+    expect(h.cycle.view.pendingChanges, 0);
+    final domain = h.apply.feature.repository.state;
+    expect(domain.profiles, hasLength(7));
+    expect(domain.credentials, hasLength(7));
+    expect(domain.softwareCards, hasLength(83));
+    for (var i = 0; i < 7; i++) {
+      final profile = domain.profiles[mergeId(100 + i)]!;
+      expect(profile.syncAutoBlocked, isTrue);
+      expect(
+        domain.credentials[profile.credentialId]!.profileId,
+        profile.profileId,
+      );
+    }
+    for (var i = 0; i < 83; i++) {
+      expect(
+        domain.softwareCards[mergeId(300 + i)]!.profileId,
+        mergeId(100 + i % 7),
+      );
+    }
+    expect(domain.syncState.baseRevision, 1);
+    expect(domain.syncState.pendingRootId, isNull);
+    final revision = domain.settings.dataRevision;
+    await h.cycle.retry();
+    expect(h.apply.feature.repository.state.settings.dataRevision, revision);
+    expect(h.server.publications, 0);
+    expect(h.server.leases, isEmpty);
+  });
+
+  test('key loss during first download keeps the empty store intact', () async {
+    emptyDevice();
+    await h.cloud([mergeProfile(10)]);
+    h.apply.secrets.hold = Completer<void>();
+    final active = h.cycle.resume();
+    await turns();
+    h.keyReady = false;
+    h.apply.secrets.hold!.complete();
+    await active;
+    expect(h.cycle.view.phase, SyncCyclePhase.waitingForKey);
+    final domain = h.apply.feature.repository.state;
+    expect(domain.profiles, isEmpty);
+    expect(domain.credentials, isEmpty);
+    expect(domain.syncState.baseRevision, 0);
+    expect(h.server.publications, 0);
+  });
+
   test('real snapshot builder captures legacy boundary card into synthetic encrypted cycle', () async {
     final domain = h.apply.feature.repository.state;
     final card = legacyMaxCard(

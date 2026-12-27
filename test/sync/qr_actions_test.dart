@@ -61,6 +61,14 @@ String qr(auth.Harness h) {
 
 void main() {
   for (final platform in ['android', 'windows']) {
+    testWidgets('$platform explains automatic download before unlocking', (
+      tester,
+    ) async {
+      final h = await prepare(tester, platform: platform);
+      expect(find.textContaining('загрузятся автоматически'), findsOneWidget);
+      expect(find.textContaining('подтвердить отдельно'), findsNothing);
+      await actions.finish(tester, h);
+    });
     testWidgets(
       '$platform displays matching QR and text and only copies on request',
       (tester) async {

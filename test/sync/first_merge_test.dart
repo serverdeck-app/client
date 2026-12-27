@@ -8,6 +8,38 @@ import 'package:serverdeck/sync/sync_transport.dart';
 import '../fixtures/sync_merge.dart';
 
 void main() {
+  for (final scenario in [
+    'receive',
+    'empty root',
+    'local records',
+    'conflict',
+    'lost base',
+    'pending',
+    'retiring',
+  ]) {
+    test('initial import consent: $scenario', () async {
+      final h = MergeHarness();
+      await h.setup();
+      addTearDown(h.controller.dispose);
+      final state = h.root.domain.state.syncState;
+      if (scenario == 'lost base') state.baseRevision = 1;
+      if (scenario == 'pending') state.pendingRootId = mergeId(40);
+      if (scenario == 'retiring') state.pendingUploadRetiring = true;
+      final preview = await h.controller.propose(
+        local: h.local([
+          if (scenario == 'local records') mergeProfile(20),
+          if (scenario == 'conflict') mergeProfile(10, name: 'Local'),
+        ]),
+        remote: h.remote([
+          if (scenario != 'empty root') mergeProfile(10),
+        ], revision: 2),
+      );
+      expect(preview.requiresConsent, scenario != 'receive');
+      expect(preview.conflicts.isNotEmpty, scenario == 'conflict');
+      expect(preview.baseUnavailable, scenario == 'lost base');
+    });
+  }
+
   test('head replacement at same revision and edit during recheck invalidate choice', () async {
     for (final replaceHead in [true, false]) {
       final h = MergeHarness();
