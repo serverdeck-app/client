@@ -3,6 +3,7 @@ import 'package:flutter/material.dart' show Dialog;
 import 'dart:collection';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:serverdeck/ui/deck_components.dart';
 import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/monitoring/linux_metrics.dart';
 import 'package:serverdeck/monitoring/monitoring_models.dart';
@@ -11,6 +12,70 @@ import '../fixtures/monitoring_widgets.dart';
 import '../fixtures/monitoring_harness.dart';
 
 void main() {
+  testWidgets(
+    'open overview chart expires on a paused owner without notifications',
+    (tester) async {
+      final w = MonitoringWidgetHarness();
+      addTearDown(w.dispose);
+      w.h.add(1, connected: true);
+      await w.mount(tester);
+      w.h.owner.setActive(false);
+      await tester.pumpAndSettle();
+      final action = find.byTooltip(
+        'Графики · ${w.h.operations.items.first.displayName}',
+      );
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      DeckHistory chart() =>
+          tester.widget<DeckHistory>(find.byType(DeckHistory));
+      expect(chart().points, isNotEmpty);
+      const window = Duration(minutes: 5);
+      w.h.clock.advance(window);
+      await tester.pump(window);
+      expect(chart().points, isEmpty);
+      await w.finish(tester);
+    },
+  );
+  testWidgets(
+    'overview opens monitoring from a fresh value without connecting',
+    (tester) async {
+      final w = MonitoringWidgetHarness();
+      addTearDown(w.dispose);
+      w.h.add(1, connected: true);
+      w.h.port.samples[mid(1)] = Queue.of([
+        const LinuxSample(memoryPercent: 95, diskPercent: 20),
+      ]);
+      await w.mount(tester);
+      final memory = find.text('95,0 %');
+      await tester.ensureVisible(memory);
+      await tester.tap(memory);
+      await tester.pumpAndSettle();
+      expect(w.controller.selected, mid(1));
+      expect(find.text('История ресурсов'), findsOneWidget);
+      expect(w.operations.manualConnects, 0);
+      await w.finish(tester);
+    },
+  );
+  testWidgets('overview removes stale readings and critical state', (
+    tester,
+  ) async {
+    final w = MonitoringWidgetHarness();
+    addTearDown(w.dispose);
+    w.h.add(1, connected: true);
+    w.h.port.samples[mid(1)] = Queue.of([
+      const LinuxSample(memoryPercent: 95, diskPercent: 20),
+    ]);
+    await w.mount(tester);
+    expect(find.text('95,0 %'), findsOneWidget);
+    w.h.port.holdCollections = true;
+    await w.tick(tester, 15);
+    await tester.pump();
+    expect(find.text('95,0 %'), findsNothing);
+    expect(find.text('Нет свежих данных'), findsOneWidget);
+    await w.finish(tester);
+  });
   testWidgets(
     'startup automatically admits monitoring without a recovery notice',
     (tester) async {
@@ -117,7 +182,7 @@ void main() {
       state: ConnectionState.needTrust,
     );
     await w.mount(tester);
-    expect(find.text('Ключ сервера изменился'), findsOneWidget);
+    expect(find.text('Ключ сервера изменился'), findsNWidgets(2));
     expect(find.byTooltip('Ключ сервера изменился'), findsOneWidget);
     expect(find.byType(Dialog), findsNothing);
     await w.openDetails(tester);

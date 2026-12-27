@@ -95,13 +95,23 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final row = tester.widget<DeckListItem>(find.byType(DeckListItem));
+      final row = tester.widget<DeckListItem>(
+        find.byWidgetPredicate(
+          (w) => w is DeckListItem && w.description != null,
+        ),
+      );
       expect(row.title, 'Fixture server');
       expect(find.byTooltip('Fixture server'), findsWidgets);
       expect(row.description, 'root@host.invalid:22');
       expect(row.selected, isFalse);
       expect(row.onTap, isNotNull);
-      expect(find.text('Ключ сервера изменился'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(DeckListItem),
+          matching: find.text('Ключ сервера изменился'),
+        ),
+        findsOneWidget,
+      );
       expect(operations.connects, 0);
       await tester.tap(find.text('Fixture server'));
       await tester.pumpAndSettle();
@@ -110,7 +120,13 @@ void main() {
       expect(operations.gets, 1);
       expect(operations.connects, 0);
       expect(
-        tester.widget<DeckListItem>(find.byType(DeckListItem)).selected,
+        tester
+            .widget<DeckListItem>(
+              find.byWidgetPredicate(
+                (w) => w is DeckListItem && w.description != null,
+              ),
+            )
+            .selected,
         isTrue,
       );
       await tester.pumpWidget(const SizedBox());

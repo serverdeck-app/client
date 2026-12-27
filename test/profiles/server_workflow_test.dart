@@ -499,6 +499,37 @@ Future<void> finish(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'overview filters persist across a server visit without connecting',
+    (tester) async {
+      final ops = WorkflowOperations()..pin = 'SHA256:public-pin';
+      ops.profile = ops.make();
+      final c = await mount(tester, ops);
+      await tester.tap(find.text('Онлайн'));
+      await tester.pumpAndSettle();
+      expect(find.text('Нет серверов по этому фильтру'), findsOneWidget);
+      ops.connection = const ConnectionView(
+        state: ConnectionState.connected,
+        sessionId: 'session',
+      );
+      await c.refresh();
+      await tester.pumpAndSettle();
+      final name = find.text('Synthetic server\nserver.invalid');
+      await tester.ensureVisible(name);
+      await tester.tap(name);
+      await tester.pumpAndSettle();
+      expect(c.selected, profileId);
+      ops.connection = const ConnectionView(
+        state: ConnectionState.disconnected,
+      );
+      await tester.tap(find.text('Обзор'));
+      await tester.pumpAndSettle();
+      expect(c.selected, isNull);
+      expect(find.text('Нет серверов по этому фильтру'), findsOneWidget);
+      expect(ops.connects, 0);
+      await finish(tester);
+    },
+  );
   for (final external in [true, false]) {
     testWidgets(
       'Android profile connection revision changes external=$external',
@@ -689,7 +720,13 @@ void main() {
         reconnectReason: ReconnectReason.pingTimeout,
       );
       final c = await mount(tester, ops);
-      expect(find.text('Переподключение 13'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(DeckListItem),
+          matching: find.text('Переподключение 13'),
+        ),
+        findsOneWidget,
+      );
       await c.select(profileId);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Настройки'));
@@ -973,7 +1010,7 @@ void main() {
     (tester) async {
       final ops = TwoProfileOperations()..profile = WorkflowOperations().make();
       final c = await mount(tester, ops);
-      expect(find.text('Выберите сервер'), findsOneWidget);
+      expect(find.text('Нагрузка на серверы'), findsOneWidget);
       await tester.tap(find.text('Synthetic server'));
       await tester.pumpAndSettle();
       expect(
@@ -1021,9 +1058,21 @@ void main() {
       );
       final c = await mount(tester, ops);
       expect(c.selected, isNull);
-      expect(find.text('Связь потеряна'), findsOneWidget);
       expect(
-        tester.widget<DeckListItem>(find.byType(DeckListItem)).error,
+        find.descendant(
+          of: find.byType(DeckListItem),
+          matching: find.text('Связь потеряна'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<DeckListItem>(
+              find.byWidgetPredicate(
+                (w) => w is DeckListItem && w.description != null,
+              ),
+            )
+            .error,
         isTrue,
       );
       ops.connection = const ConnectionView(
@@ -1031,9 +1080,21 @@ void main() {
       );
       await c.refresh();
       await tester.pumpAndSettle();
-      expect(find.text('Связь потеряна'), findsNothing);
       expect(
-        tester.widget<DeckListItem>(find.byType(DeckListItem)).error,
+        find.descendant(
+          of: find.byType(DeckListItem),
+          matching: find.text('Связь потеряна'),
+        ),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<DeckListItem>(
+              find.byWidgetPredicate(
+                (w) => w is DeckListItem && w.description != null,
+              ),
+            )
+            .error,
         isFalse,
       );
       expect(find.byTooltip('Не подключён'), findsOneWidget);
@@ -1380,7 +1441,13 @@ void main() {
       ops.pin = 'SHA256:old-public';
       ops.changed = true;
       await mount(tester, ops);
-      expect(find.text('Ключ сервера изменился'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(DeckListItem),
+          matching: find.text('Ключ сервера изменился'),
+        ),
+        findsOneWidget,
+      );
       expect(find.byType(Dialog), findsNothing);
       await tester.tap(find.text('Synthetic server'));
       await tester.pumpAndSettle();

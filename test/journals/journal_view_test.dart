@@ -17,6 +17,7 @@ Widget screen(
   JournalHarness h, {
   String profile = 'a',
   String? initialService,
+  ({String sourceId, String entryId})? initialEntry,
   NavigatorObserver? observer,
 }) => MaterialApp(
   theme: BrandTheme.dark,
@@ -26,6 +27,7 @@ Widget screen(
       child: JournalView(
         owner: h.owner,
         initialService: initialService,
+        initialEntry: initialEntry,
         profileId: profile,
         connectionRevision:
             h.repository.state.profiles[profile]?.connectionRevision ?? 0,
@@ -79,6 +81,31 @@ Future<String> prepareDetail(
 }
 
 void main() {
+  testWidgets(
+    'overview opens retained entry without enabling paused source and hides it on deletion',
+    (tester) async {
+      final h = JournalHarness();
+      addTearDown(h.dispose);
+      final id = await prepareDetail(tester, h);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      final input = h.owner.overview().single;
+      expect(input.incomplete, isTrue);
+      expect(input.entries.single.id, 'entry');
+      await tester.pumpWidget(
+        screen(h, initialEntry: (sourceId: id, entryId: 'entry')),
+      );
+      expect(
+        tester.widget<DeckLogMessage>(find.byType(DeckLogMessage)).message,
+        'private detail payload',
+      );
+      expect(h.owner.sources('a').single.enabled, isFalse);
+      await h.owner.deleteSource(id);
+      await tester.pumpAndSettle();
+      expect(find.byType(DeckLogMessage), findsNothing);
+      expect(h.owner.overview(), isEmpty);
+    },
+  );
   testWidgets('late service response cannot select logs after profile switch', (
     tester,
   ) async {

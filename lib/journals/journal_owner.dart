@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:isolate';
 
@@ -199,6 +200,40 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
         ? (r as BlockRecords).journalHeader(id)
         : r.journalSource(id),
   );
+
+  /// Read current headers once without hydrating payload blocks on UI rebuilds.
+  List<({JournalSource source, List<JournalEntry> entries, bool incomplete})>
+  overview() {
+    if (_stopped) return [];
+    try {
+      final sources = repository.read(
+        (r) => [
+          for (final s in _headers(r))
+            if (r.profile(s.profileId)?.connectionRevision ==
+                s.connectionRevision)
+              s,
+        ],
+      );
+      return sources.map((s) {
+        final payload = _cached(s)?.payload;
+        final state = status(s);
+        return (
+          source: s,
+          entries: payload == null
+              ? const <JournalEntry>[]
+              : UnmodifiableListView(payload.entries),
+          incomplete:
+              payload == null ||
+              payload.partial ||
+              (state != JournalStatus.ready && state != JournalStatus.empty),
+        );
+      }).toList();
+    } catch (_) {
+      error = JournalStatus.storageError;
+      return [];
+    }
+  }
+
   List<JournalSource> sources(String profileId) {
     try {
       return repository.read((r) {

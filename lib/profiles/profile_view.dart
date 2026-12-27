@@ -20,8 +20,15 @@ import '../ui/deck_components.dart';
 import '../monitoring/monitoring_owner.dart';
 import '../monitoring/monitoring_view.dart';
 import 'profile_controller.dart';
+import '../monitoring/monitoring_models.dart';
+import '../monitoring/monitoring_history.dart';
+
+import 'overview_events.dart';
+
 import 'profile_form.dart';
 import '../runtime/platform_ports.dart';
+
+part 'overview.dart';
 
 class ProfileViewPanel extends StatefulWidget {
   const ProfileViewPanel({
@@ -71,6 +78,8 @@ enum _ProfileAction { edit, delete }
 
 class _ProfileViewPanelState extends State<ProfileViewPanel> {
   final _search = TextEditingController();
+  _OverviewState _overview = _OverviewState();
+  _EventTarget? _event;
   String _query = '';
   bool _workspaceOpen = false, _onboarding = false, _promptOpen = false;
   String? _workspaceProfileId;
@@ -151,6 +160,11 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   @override
   void didUpdateWidget(covariant ProfileViewPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller ||
+        oldWidget.journals != widget.journals) {
+      _overview = _OverviewState();
+      _event = null;
+    }
     if (oldWidget.controller != widget.controller) {
       _navigationGeneration++;
       oldWidget.controller.removeListener(_changed);
@@ -194,6 +208,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   }
 
   void _retireWorkspace() {
+    _event = null;
     _journalIntent = null;
     _navigationGeneration++;
     _onboarding = false;
@@ -289,8 +304,15 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     }
   }
 
-  Future<void> _selectServer(String id, {bool verify = false}) async {
+  Future<void> _selectServer(
+    String id, {
+    bool verify = false,
+    _ServerSection? section,
+    _EventTarget? event,
+  }) async {
     _retireWorkspace();
+    if (section != null) _section = section;
+    _event = event;
     _workspaceOpen = true;
     _workspaceProfileId = id;
     _onboarding = verify;
@@ -897,6 +919,13 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        DeckListItem(
+          compact: true,
+          title: 'Обзор',
+          leading: const Icon(Icons.dashboard_outlined),
+          selected: c.selected == null,
+          onTap: _clearSelection,
+        ),
         Row(
           children: [
             const Expanded(child: Text('Серверы')),
@@ -1048,7 +1077,9 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         if (widget.monitoring != null)
           MonitoringControls(owner: widget.monitoring!),
         if (c.error != null) _error(c),
-        if (c.selected == null)
+        if (c.selected == null && !_mobile && c.items.isNotEmpty)
+          _Overview(panel: this, state: _overview)
+        else if (c.selected == null && !c.loading)
           DeckNotice(
             title: 'Выберите сервер',
             message: 'Выберите сервер слева или добавьте новый.',
@@ -1107,6 +1138,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
             icons: [for (final entry in visibleSections) entry.icon],
             selected: visibleSections.indexOf(section),
             onSelected: (v) => setState(() {
+              _event = null;
               _journalIntent = null;
               _section = visibleSections[v];
             }),
@@ -1224,6 +1256,11 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               owner: widget.journals!,
               profileId: d.profile.profileId,
               connectionRevision: d.profile.connectionRevision,
+              initialEntry:
+                  _event?.profileId == d.profile.profileId &&
+                      _event?.revision == d.profile.connectionRevision
+                  ? _event?.target
+                  : null,
               initialService:
                   _journalIntent?.$1 == d.profile.profileId &&
                       _journalIntent?.$2 == d.profile.connectionRevision
@@ -1254,7 +1291,12 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         menu: hasProfile ? _profileMenu(c, d) : null,
         page: section,
       );
-    return SingleChildScrollView(child: content);
+    return SingleChildScrollView(
+      key: c.selected == null
+          ? PageStorageKey(_overview)
+          : ValueKey(c.selected),
+      child: content,
+    );
   }
 
   @override

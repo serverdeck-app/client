@@ -21,11 +21,13 @@ class JournalView extends StatefulWidget {
     required this.profileId,
     required this.connectionRevision,
     this.initialService,
+    this.initialEntry,
   });
   final JournalsOwner owner;
   final String profileId;
   final int connectionRevision;
   final String? initialService;
+  final ({String sourceId, String entryId})? initialEntry;
   @override
   State<JournalView> createState() => _JournalViewState();
 }
@@ -39,6 +41,7 @@ class _JournalViewState extends State<JournalView> {
   @override
   void initState() {
     super.initState();
+    _selected = widget.initialEntry?.sourceId;
     _openInitialService();
   }
 
@@ -290,6 +293,11 @@ class _JournalViewState extends State<JournalView> {
       final entries = source == null
           ? <JournalEntry>[]
           : owner.entries(source.sourceId);
+      final target = widget.initialEntry;
+      final pinned = target != null && target.sourceId == _selected;
+      final event = pinned
+          ? entries.where((e) => e.id == target.entryId).firstOrNull
+          : null;
       final allServices = owner.services[widget.profileId] ?? const <String>[];
       final services = _query.isEmpty
           ? allServices
@@ -332,6 +340,23 @@ class _JournalViewState extends State<JournalView> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (pinned)
+            if (event != null && source != null)
+              DeckSurface(
+                selected: true,
+                child: DeckLogMessage(
+                  source: '${source.name} · ${source.target}',
+                  observedAt: DateTime.fromMillisecondsSinceEpoch(
+                    event.receivedAt,
+                    isUtc: true,
+                  ).toIso8601String(),
+                  message: event.truncated
+                      ? '[Усечено] ${event.text}'
+                      : event.text,
+                ),
+              )
+            else
+              const DeckNotice(message: 'Выбранная запись больше недоступна.'),
           const Text(
             'Журналы · последние 200 записей и история за последний час',
           ),
