@@ -10,24 +10,18 @@ final class JournalRequest {
     : kind = JournalRequestKind.discover,
       target = '',
       cursor = null,
-      metadataRecovery = false,
       identity = null,
       offset = 0;
-  const JournalRequest.journal(
-    this.target, {
-    this.cursor,
-    this.metadataRecovery = false,
-  }) : kind = JournalRequestKind.journal,
-       identity = null,
-       offset = 0;
+  const JournalRequest.journal(this.target, {this.cursor})
+    : kind = JournalRequestKind.journal,
+      identity = null,
+      offset = 0;
   const JournalRequest.file(this.target, {this.identity, this.offset = 0})
     : kind = JournalRequestKind.file,
-      cursor = null,
-      metadataRecovery = false;
+      cursor = null;
   final JournalRequestKind kind;
   final String target;
   final String? cursor, identity;
-  final bool metadataRecovery;
   final int offset;
 }
 
@@ -66,10 +60,16 @@ String journalCommand(JournalRequest request) {
     final cursor = request.cursor;
     if (cursor != null && !isJournalCursor(cursor))
       throw ArgumentError('Invalid cursor');
-    final fields = request.metadataRecovery
-        ? '__CURSOR,__REALTIME_TIMESTAMP'
-        : '__CURSOR,__REALTIME_TIMESTAMP,MESSAGE,PRIORITY,_SYSTEMD_UNIT';
-    return 'LC_ALL=C SYSTEMD_COLORS=0 journalctl --no-pager --output=json --output-fields=$fields --unit=${shellQuote(request.target)} --lines=${request.metadataRecovery ? 1 : journalTailLines}${cursor == null || request.metadataRecovery ? '' : ' --after-cursor=${shellQuote(cursor)}'}';
+    // Positive --lines would skip the oldest part of a backlog.
+    final range = cursor == null
+        ? '--lines=$journalTailLines'
+        : '--after-cursor=${shellQuote(cursor)}';
+    // POSIX pipelines report head's exit code. Append journalctl's status
+    // after a NUL (impossible in JSONL) when the stream fits.
+    return '{ LC_ALL=C SYSTEMD_COLORS=0 journalctl --no-pager --output=json --output-fields=__CURSOR,__REALTIME_TIMESTAMP,MESSAGE,PRIORITY,_SYSTEMD_UNIT '
+        '--unit=${shellQuote(request.target)} $range; '
+        r'''printf '\000%03d' "$?"; } | head -c '''
+        '$journalPageBytes';
   }
   if (request.offset < 0 ||
       request.offset > 9007199254740991 ||
@@ -82,6 +82,42 @@ String journalCommand(JournalRequest request) {
       r'''printf '%s\n' "$m"; set -- $m; '''
       '[ "\$1" = ${shellQuote(request.identity ?? '')} ] && [ "\$2" -ge ${request.offset} ] || exit 0; '
       'dd bs=1 skip=${request.offset} count=16384 <&3 2>/dev/null';
+}
+
+const journalPageBytes = 60000;
+
+JournalReply parseJournalExec(
+  JournalRequest request,
+  Uint8List output,
+  Uint8List errors,
+  int? status,
+) {
+  if (request.kind != JournalRequestKind.journal || status != 0) {
+    return parseJournalReply(request, output, errors, status);
+  }
+  if (output.length + errors.length > 65536) {
+    return JournalReply(failure: JournalStatus.outputLimit);
+  }
+  final marker = output.indexOf(0);
+  if (marker >= 0 && marker == output.length - 4) {
+    final digits = output.sublist(marker + 1);
+    if (digits.every((b) => b >= 48 && b <= 57)) {
+      return parseJournalReply(
+        request,
+        output.sublist(0, marker),
+        errors,
+        int.parse(String.fromCharCodes(digits)),
+      );
+    }
+  }
+  if (output.length != journalPageBytes) {
+    return JournalReply(failure: JournalStatus.invalidResponse);
+  }
+  // The byte boundary may split a code point. Retry the incomplete
+  // record from its predecessor on the next poll.
+  final end = output.lastIndexOf(10) + 1;
+  if (end == 0) return JournalReply(failure: JournalStatus.outputLimit);
+  return parseJournalReply(request, output.sublist(0, end), errors, 0);
 }
 
 JournalReply parseJournalReply(
@@ -105,7 +141,12 @@ JournalReply parseJournalReply(
             : JournalStatus.unavailable,
         cursorRejected:
             !denied &&
+            status != null &&
             status != 127 &&
+            (err.contains('failed to seek to cursor: invalid argument') ||
+                err.contains(
+                  'failed to seek to cursor: no such file or directory',
+                )) &&
             request.kind == JournalRequestKind.journal &&
             request.cursor != null,
       );
@@ -149,11 +190,11 @@ JournalReply parseJournalReply(
         partial: partial || units.length >= 500,
       );
     }
-    if (lines.length > (request.metadataRecovery ? 1 : journalTailLines))
+    if (request.cursor == null && lines.length > journalTailLines)
       throw const FormatException();
     final events = <JournalEntry>[];
     String? cursor;
-    for (final line in lines) {
+    for (final line in lines.take(journalTailLines)) {
       final value = jsonDecode(line);
       if (value is! Map<String, dynamic>) throw const FormatException();
       final id = value['__CURSOR'],
@@ -165,7 +206,6 @@ JournalReply parseJournalReply(
           time ~/ 1000 > 8640000000000000)
         throw const FormatException();
       cursor = id;
-      if (request.metadataRecovery) continue;
       final message = value['MESSAGE'],
           priority = int.tryParse('${value['PRIORITY']}');
       final text = boundedJournalText(
@@ -188,9 +228,7 @@ JournalReply parseJournalReply(
       events: events,
       cursor: cursor,
       partial:
-          partial ||
-          lines.length >= journalTailLines ||
-          request.metadataRecovery,
+          partial || request.cursor == null && lines.length >= journalTailLines,
     );
   } catch (_) {
     return JournalReply(failure: JournalStatus.invalidResponse);

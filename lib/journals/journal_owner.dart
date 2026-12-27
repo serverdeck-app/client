@@ -41,7 +41,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
   final _discovery = <String, _JournalWork>{};
   final _sessions = <String, String>{};
   final _due = <String, Duration>{}, _discoveryDue = <String, Duration>{};
-  final _resetCursor = <String>{}, _metadataRecovery = <String>{};
+  final _resetCursor = <String>{};
   final _pending = <Future<void>>{};
   final _services = <String, List<String>>{},
       _serviceStates = <String, JournalStatus>{};
@@ -81,7 +81,6 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     ..._sessions.keys,
     ..._due.keys,
     ..._resetCursor,
-    ..._metadataRecovery,
   }.length;
   @override
   String get id => 'journals';
@@ -393,7 +392,6 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     _sessions.remove(id);
     _due.remove(id);
     _resetCursor.remove(id);
-    _metadataRecovery.remove(id);
   }
 
   Future<void> _change(
@@ -421,7 +419,6 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     if (resetSession || remove) {
       _sessions.remove(id);
       _resetCursor.remove(id);
-      _metadataRecovery.remove(id);
     }
     if (remove) {
       _forget(id);
@@ -578,7 +575,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     _notify();
     try {
       final payload = JournalPayload.decode(source.payload),
-          fresh = _sessions[id] != session;
+          fresh = !_sessions.containsKey(id);
       final isFile = source.kind == 'file';
       final request = isFile
           ? JournalRequest.file(
@@ -590,10 +587,9 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
             )
           : JournalRequest.journal(
               source.target,
-              cursor: fresh || _resetCursor.contains(id)
+              cursor: _resetCursor.contains(id)
                   ? null
                   : payload.checkpoint['cursor'] as String?,
-              metadataRecovery: _metadataRecovery.contains(id),
             );
       final cancellation = WorkCancellation();
       final job = connections.beginJournal(
@@ -617,8 +613,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       if (reply.failure != null) {
         _status[id] = reply.failure!;
         if (reply.cursorRejected) _resetCursor.add(id);
-        if (reply.failure == JournalStatus.outputLimit && !isFile)
-          _metadataRecovery.add(id);
+
         return;
       }
       final at = now;
@@ -653,8 +648,7 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
             if (known.add(event.id)) p.entries.add(event.received(at));
           }
           p.checkpoint['cursor'] = reply.cursor ?? p.checkpoint['cursor'];
-          if (reply.cursor == null &&
-              (_resetCursor.contains(id) || _metadataRecovery.contains(id)))
+          if (reply.cursor == null && _resetCursor.contains(id))
             p.checkpoint.remove('cursor');
         }
         arrival.addAll(p.entries.skip(before));
@@ -669,7 +663,6 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       if (!current() || !committed) return;
       _sessions[id] = session;
       _resetCursor.remove(id);
-      _metadataRecovery.remove(id);
       final p = this.payload(id);
       _status[id] = p.partial
           ? JournalStatus.partial
@@ -704,7 +697,6 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
       ..._sessions.keys,
       ..._due.keys,
       ..._resetCursor,
-      ..._metadataRecovery,
     }) {
       if (!ids.contains(id)) {
         _invalidate(id);
@@ -874,7 +866,6 @@ final class JournalsOwner implements Listenable, RuntimeCapability {
     _sessions.clear();
     _due.clear();
     _resetCursor.clear();
-    _metadataRecovery.clear();
     _services.clear();
     _serviceStates.clear();
     _serviceRevisions.clear();

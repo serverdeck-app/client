@@ -655,7 +655,7 @@ final class StrictSshTransport
           null => null,
         };
         if (failure != null) return JournalReply(failure: failure);
-        return parseJournalReply(
+        return parseJournalExec(
           request,
           result.stdout,
           result.stderr,

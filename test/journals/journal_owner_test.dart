@@ -233,7 +233,7 @@ void main() {
     expect(h.owner.payload(id).checkpoint['cursor'], 'two');
   });
 
-  test('new session reloads old server tail despite a saved cursor', () async {
+  test('new session resumes saved cursor', () async {
     final h = JournalHarness();
     addTearDown(h.dispose);
     await h.owner.start();
@@ -244,7 +244,7 @@ void main() {
       r.putJournalSource(s);
     });
     h.connection.respond = (r) async {
-      expect(r.cursor, isNull);
+      expect(r.cursor, 'saved');
       return JournalReply(
         cursor: 'old',
         events: [
@@ -260,6 +260,12 @@ void main() {
     await h.tick();
     expect(h.owner.entries(id).single.text, 'yesterday');
     expect(h.owner.entries(id).single.sourceAt, h.clock.utc - 86400000);
+    h.connection.session = 'replacement';
+    h.connection.respond = (_) async =>
+        JournalReply(failure: JournalStatus.outputLimit);
+    await h.tick();
+    expect(h.connection.requests.last.cursor, 'old');
+    expect(h.owner.payload(id).checkpoint['cursor'], 'old');
     h.connection.respond = (r) async {
       expect(r.cursor, 'old');
       return JournalReply();

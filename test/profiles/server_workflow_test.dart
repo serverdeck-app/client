@@ -686,6 +686,7 @@ void main() {
         sessionId: waiting ? 'old-session' : null,
         failureCode: waiting ? FailureCode.networkError : null,
         reconnectAttempt: 13,
+        reconnectReason: ReconnectReason.pingTimeout,
       );
       final c = await mount(tester, ops);
       expect(find.text('Переподключение 13'), findsOneWidget);
@@ -694,6 +695,10 @@ void main() {
       await tester.tap(find.text('Настройки'));
       await tester.pumpAndSettle();
       expect(find.text('Автоматическая попытка 13.'), findsOneWidget);
+      expect(
+        find.text('Проверка SSH не завершилась за 10 секунд.'),
+        findsOneWidget,
+      );
       expect(find.text('Состояние подключения'), findsNothing);
       final stop = find.text(waiting ? 'Отключиться' : 'Отменить подключение');
       if (waiting) expect(find.text('Отменить подключение'), findsNothing);

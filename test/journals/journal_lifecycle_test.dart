@@ -171,7 +171,7 @@ void main() {
       expect(h.owner.payload(id).checkpoint['cursor'], 'c');
     },
   );
-  test('cursor fallback empty and repeated failure abandon old cursor; output cap skips visibly', () async {
+  test('cursor fallback empty and repeated failure abandon old cursor; output cap retries without skipping', () async {
     final h = JournalHarness();
     addTearDown(h.dispose);
     await h.owner.start();
@@ -193,7 +193,7 @@ void main() {
         case 5:
           return JournalReply(failure: JournalStatus.outputLimit);
         case 6:
-          return JournalReply(cursor: 'metadata', partial: true);
+          return JournalReply(failure: JournalStatus.outputLimit);
         default:
           return JournalReply(
             cursor: 'last',
@@ -208,8 +208,8 @@ void main() {
     }
     expect(h.connection.requests[2].cursor, isNull);
     expect(h.connection.requests[3].cursor, isNull);
-    expect(h.connection.requests[5].metadataRecovery, isTrue);
-    expect(h.connection.requests[6].cursor, 'metadata');
+    expect(h.connection.requests[5].cursor, isNull);
+    expect(h.connection.requests[6].cursor, isNull);
     expect(h.owner.entries(id).single.text, 'after gap');
     expect(h.owner.payload(id).partial, isTrue);
   });

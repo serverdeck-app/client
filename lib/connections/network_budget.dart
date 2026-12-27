@@ -136,10 +136,12 @@ final class NetworkBudget {
 
 /// One in-flight ping; all completions/timers are fenced after stop or failure.
 /// The owner maps onFailure to NETWORK_ERROR and closes the exact live session.
+enum PingFailure { timeout, error }
+
 final class ConnectionWatchdog {
   ConnectionWatchdog({
     required Future<void> Function() ping,
-    required void Function() onFailure,
+    required void Function(PingFailure) onFailure,
     Duration Function()? now,
     ScheduleOwnedDeadline? schedule,
   }) : _ping = ping,
@@ -152,7 +154,7 @@ final class ConnectionWatchdog {
   static const interval = Duration(seconds: 15),
       replyTimeout = Duration(seconds: 10);
   final Future<void> Function() _ping;
-  final void Function() _failure;
+  final void Function(PingFailure) _failure;
   final Duration Function() _now;
   final ScheduleOwnedDeadline _schedule;
   late Duration _since;
@@ -173,7 +175,7 @@ final class ConnectionWatchdog {
         return;
       }
       if (_pending) {
-        _fail();
+        _fail(PingFailure.timeout);
         return;
       }
       _pending = true;
@@ -186,7 +188,7 @@ final class ConnectionWatchdog {
           (_) {
             if (_stopped || pingTicket != _pingGeneration) return;
             if (_now() - _since >= replyTimeout) {
-              _fail();
+              _fail(PingFailure.timeout);
               return;
             }
             _pending = false;
@@ -194,7 +196,8 @@ final class ConnectionWatchdog {
             _arm(interval);
           },
           onError: (Object _, StackTrace __) {
-            if (!_stopped && pingTicket == _pingGeneration) _fail();
+            if (!_stopped && pingTicket == _pingGeneration)
+              _fail(PingFailure.error);
           },
         ),
       );
@@ -206,9 +209,9 @@ final class ConnectionWatchdog {
     }
   }
 
-  void _fail() {
+  void _fail(PingFailure reason) {
     stop();
-    _failure();
+    _failure(reason);
   }
 
   void stop() {

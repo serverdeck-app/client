@@ -278,7 +278,7 @@ void main() {
         replies.add(reply);
         return reply.future;
       },
-      onFailure: () => failed++,
+      onFailure: (_) => failed++,
       now: clock.now,
       schedule: clock.schedule,
     );
@@ -310,7 +310,7 @@ void main() {
         pings++;
         return reply.future;
       },
-      onFailure: () => failed++,
+      onFailure: (_) => failed++,
       now: clock.now,
       schedule: clock.schedule,
     );
@@ -342,7 +342,7 @@ void main() {
             if (synchronous) throw StateError('SYNTHETIC_DETAIL');
             return Future.error(StateError('SYNTHETIC_DETAIL'));
           },
-          onFailure: () => failed++,
+          onFailure: (_) => failed++,
           now: clock.now,
           schedule: clock.schedule,
         );
@@ -364,7 +364,7 @@ void main() {
           pings++;
           return reply.future;
         },
-        onFailure: () => failed++,
+        onFailure: (_) => failed++,
         now: clock.now,
         schedule: clock.schedule,
       );
@@ -392,7 +392,7 @@ void main() {
           pings++;
           return reply.future;
         },
-        onFailure: () => failed++,
+        onFailure: (_) => failed++,
         now: clock.now,
         schedule: clock.schedule,
       );
@@ -421,7 +421,7 @@ void main() {
       var failed = 0;
       final watchdog = ConnectionWatchdog(
         ping: () => reply.future,
-        onFailure: () => failed++,
+        onFailure: (_) => failed++,
         now: clock.now,
         schedule: clock.schedule,
       );

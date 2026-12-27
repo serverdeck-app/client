@@ -720,6 +720,7 @@ final class ConnectionOwner
               e.transport is NegotiatedSshConnection
           ? (e.transport as NegotiatedSshConnection).negotiatedKex
           : null,
+      reconnectReason: e.reconnectReason,
       reconnectAttempt:
           _reconnects[e.profileId]?.attempt ??
           (e.sessionId == null && !e.cancelled && e.reconnectAttempts > 0
@@ -914,6 +915,7 @@ final class ConnectionOwner
                 reconnect == null,
           );
           e.reconnectAttempts = reconnect?.attempt ?? 0;
+          e.reconnectReason = reconnect?.entry.reconnectReason;
           if (reconnect != null) e.fence = _fence(e, versions);
           e.budget = NetworkBudget(
             onExpired: (_) =>
@@ -1025,6 +1027,9 @@ final class ConnectionOwner
             );
             e.transport = (_factory ?? _create)(e.raw!, options);
             e.transport!.ended.then((failure) {
+              if (!e.cancelled && e.sessionId != null) {
+                e.reconnectReason = ReconnectReason.transportClosed;
+              }
               if (!e.cancelled)
                 _terminate(
                   e,
@@ -1081,8 +1086,13 @@ final class ConnectionOwner
           e.failure = null;
           e.watchdog = ConnectionWatchdog(
             ping: transport.ping,
-            onFailure: () =>
-                _terminate(e, ConnectionState.failed, FailureCode.networkError),
+            onFailure: (failure) {
+              if (e.cancelled) return;
+              e.reconnectReason = failure == PingFailure.timeout
+                  ? ReconnectReason.pingTimeout
+                  : ReconnectReason.pingError;
+              _terminate(e, ConnectionState.failed, FailureCode.networkError);
+            },
             now: _now,
             schedule: _schedule,
           );
@@ -1977,6 +1987,7 @@ final class _ConnectionEntry {
   FailureCode? failure, targetFailure;
   String? sessionId;
   int reconnectAttempts = 0;
+  ReconnectReason? reconnectReason;
   Duration? connectedAt;
   bool cancelled = false, trusted = false, authenticationFinalizing = false;
   Future<void>? closing;

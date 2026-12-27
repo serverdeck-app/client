@@ -254,6 +254,8 @@ final class PendingInput extends PublicValue {
   };
 }
 
+enum ReconnectReason { pingTimeout, pingError, transportClosed }
+
 final class ConnectionView extends PublicValue {
   const ConnectionView({
     required this.state,
@@ -263,6 +265,7 @@ final class ConnectionView extends PublicValue {
     this.challenge,
     this.pendingInput,
     this.reconnectAttempt,
+    this.reconnectReason,
     this.negotiatedKex,
   });
   final ConnectionState state;
@@ -273,6 +276,9 @@ final class ConnectionView extends PublicValue {
 
   /// Pending/in-flight retry number, saturating at the safe JSON integer limit.
   final int? reconnectAttempt;
+
+  /// Local diagnostic only, never included in the MCP schema.
+  final ReconnectReason? reconnectReason;
   @override
   Map<String, Object?> toJson() => {
     'state': state.name,

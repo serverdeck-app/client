@@ -1081,6 +1081,7 @@ void main() {
         await turns();
         final pending = h.owner.connection(id(1));
         expect(pending.reconnectAttempt, 1);
+        expect(pending.reconnectReason, ReconnectReason.transportClosed);
         expect(pending.toJson()['reconnectAttempt'], 1);
         expect(h.owner.liveResources, 0);
         h.clock.advance(const Duration(milliseconds: 499));
@@ -1097,6 +1098,8 @@ void main() {
         expect(connected.state, ConnectionState.connected);
         expect(connected.sessionId, isNot(sessionId));
         expect(connected.reconnectAttempt, isNull);
+        expect(connected.reconnectReason, ReconnectReason.transportClosed);
+        expect(connected.toJson(), isNot(contains('reconnectReason')));
         expect(connected.toJson(), isNot(contains('reconnectAttempt')));
         expect(old.closes, 1);
       } finally {
@@ -1187,6 +1190,23 @@ void main() {
     },
   );
 
+  test('ping failure wins over subsequent transport close', () async {
+    final h = Harness();
+    try {
+      final s = await h.connected();
+      s.holdPing = Completer<void>();
+      h.clock.advance(const Duration(seconds: 15));
+      await turns();
+      s.holdPing!.completeError(StateError('private detail'));
+      await turns();
+      expect(
+        h.owner.connection(id(1)).reconnectReason,
+        ReconnectReason.pingError,
+      );
+    } finally {
+      await h.dispose();
+    }
+  });
   test(
     'watchdog timeout schedules recovery without waiting for ended',
     () async {
@@ -1198,6 +1218,10 @@ void main() {
         await turns();
         h.clock.advance(const Duration(seconds: 10));
         await turns();
+        expect(
+          h.owner.connection(id(1)).reconnectReason,
+          ReconnectReason.pingTimeout,
+        );
         expect(h.owner.connection(id(1)).reconnectAttempt, 1);
         h.clock.advance(const Duration(milliseconds: 500));
         await turns();

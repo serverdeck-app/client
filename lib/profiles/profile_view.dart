@@ -548,6 +548,20 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               now: widget.monitoring!.now,
             ),
           ),
+        if (c.reconnectReason case final reason?)
+          DeckNotice(
+            title: 'Причина последнего разрыва SSH',
+            message: switch (reason) {
+              ReconnectReason.pingTimeout =>
+                'Проверка SSH не завершилась за 10 секунд.',
+              ReconnectReason.pingError => 'Ошибка при проверке связи по SSH.',
+              ReconnectReason.transportClosed => 'SSH-соединение закрылось.',
+            },
+            nextStep: c.state == ConnectionState.connected
+                ? 'Соединение восстановлено.'
+                : 'Проверьте доступность сервера и сети.',
+            tone: DeckTone.neutral,
+          ),
         if (c.reconnectAttempt != null)
           DeckNotice(
             title: 'Восстанавливаем SSH-соединение',

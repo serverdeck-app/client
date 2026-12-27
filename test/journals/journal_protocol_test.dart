@@ -7,6 +7,71 @@ import 'package:serverdeck/journals/journal_protocol.dart';
 
 Uint8List bytes(String value) => Uint8List.fromList(utf8.encode(value));
 void main() {
+  test('a dense backlog commits only the first 200 in source order', () {
+    final rows = List.generate(
+      240,
+      (i) => jsonEncode({'__CURSOR': 'c$i', '__REALTIME_TIMESTAMP': '1000000'}),
+    );
+    final result = parseJournalExec(
+      const JournalRequest.journal('a.service', cursor: 'saved'),
+      bytes(rows.join('\n') + '\n\x00000'),
+      bytes(''),
+      0,
+    );
+    expect(result.events, hasLength(200));
+    expect(result.cursor, 'c199');
+  });
+  test('bounded prefixes drain over 200 records including split UTF-8', () {
+    final rows = List.generate(
+      440,
+      (i) =>
+          jsonEncode({
+            '__CURSOR': 'c$i',
+            '__REALTIME_TIMESTAMP': '1000000',
+            'MESSAGE': 'я' * 250,
+          }) +
+          '\n',
+    );
+    final seen = <String>[];
+    while (seen.length < rows.length) {
+      final data = bytes(rows.skip(seen.length).join() + '\x00000');
+      final reply = parseJournalExec(
+        JournalRequest.journal(
+          'a.service',
+          cursor: seen.isEmpty ? 'saved' : seen.last,
+        ),
+        data.length > journalPageBytes
+            ? data.sublist(0, journalPageBytes)
+            : data,
+        bytes(''),
+        0,
+      );
+      expect(reply.failure, isNull);
+      expect(reply.events, isNotEmpty);
+      expect(reply.cursor, reply.events.last.id);
+      seen.addAll(reply.events.map((e) => e.id));
+    }
+    expect(seen, List.generate(440, (i) => 'c$i'));
+  });
+  test('exec handles failed seek, transient errors, missing trailer and oversized row', () {
+    const r = JournalRequest.journal('a.service', cursor: 'saved');
+    JournalReply parse(String data, [String stderr = '']) =>
+        parseJournalExec(r, bytes(data), bytes(stderr), 0);
+    expect(
+      parse(
+        '\x00001',
+        'Failed to seek to cursor: Invalid argument',
+      ).cursorRejected,
+      isTrue,
+    );
+    expect(
+      parse('\x00001', 'Failed to seek to cursor: I/O error').cursorRejected,
+      isFalse,
+    );
+    expect(parse('').failure, JournalStatus.invalidResponse);
+    expect(parse('x' * journalPageBytes).failure, JournalStatus.outputLimit);
+    expect(parse('\x00000').events, isEmpty);
+  });
   test(
     'journal reads latest 200 regardless of timestamp with bounded recovery',
     () {
@@ -14,15 +79,11 @@ void main() {
         final command = journalCommand(
           JournalRequest.journal('a.service', cursor: cursor),
         );
-        expect(command, contains('--lines=200'));
+        expect(command.contains('--lines=200'), cursor == null);
+        expect(command, contains('head -c 60000'));
         expect(command, isNot(contains('--since')));
         expect(command.contains('--after-cursor'), cursor != null);
       }
-      final recovery = journalCommand(
-        const JournalRequest.journal('a.service', metadataRecovery: true),
-      );
-      expect(recovery, contains('--lines=1'));
-      expect(recovery, isNot(contains('--since')));
       String row(int i) => jsonEncode({
         '__CURSOR': 'c$i',
         '__REALTIME_TIMESTAMP': '1000000',

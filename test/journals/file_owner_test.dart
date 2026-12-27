@@ -33,7 +33,7 @@ void main() {
     },
   );
   test(
-    'file initial EOF and reconnect reset never fabricate old lines',
+    'file starts at EOF and resumes its offset across SSH reconnect',
     () async {
       final h = JournalHarness();
       addTearDown(h.dispose);
@@ -56,9 +56,10 @@ void main() {
       expect(h.owner.entries(id).single.text, 'new');
       h.connection.session = 'next';
       await h.tick();
-      expect(h.connection.requests.last.identity, isNull);
-      expect(h.owner.entries(id), hasLength(1));
-      expect(h.owner.payload(id).checkpoint['offset'], 50);
+      expect(h.connection.requests.last.identity, '1:2');
+      expect(h.connection.requests.last.offset, 54);
+      expect(h.owner.entries(id), hasLength(2));
+      expect(h.owner.payload(id).checkpoint['offset'], 58);
       expect(h.owner.payload(id).partial, isTrue);
     },
   );
