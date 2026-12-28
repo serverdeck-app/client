@@ -4,13 +4,21 @@ on:
     branches: [main]
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Latest published stable tag (vX.Y.Z)
+        type: string
+        required: true
+
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.ref_type == 'tag' && 'publish-release' || github.ref }}
+  group: ${{ github.event_name == 'workflow_dispatch' && 'website-manual' || github.ref_type == 'tag' && 'publish-release' || github.ref }}
   cancel-in-progress: false
 jobs:
   unix:
+    if: github.event_name == 'push'
     permissions:
       contents: read
     strategy:
@@ -76,14 +84,14 @@ jobs:
           overwrite: true
 
   android:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     uses: ./.github/workflows/android-release.yml
     secrets:
       SERVERDECK_ANDROID_KEYSTORE_BASE64: ${{ secrets.SERVERDECK_ANDROID_KEYSTORE_BASE64 }}
       SERVERDECK_ANDROID_SIGNING_PASSWORD: ${{ secrets.SERVERDECK_ANDROID_SIGNING_PASSWORD }}
 
   windows:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -115,7 +123,7 @@ jobs:
           overwrite: true
 
   publish:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [windows, unix]
     permissions:
       contents: write
@@ -238,7 +246,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Release publication failed' }
 
   attach-android:
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [publish, android]
     permissions:
       contents: write
@@ -309,10 +317,80 @@ jobs:
           if($LASTEXITCODE) { throw 'Android publication failed' }
 
   website:
-    if: github.ref_type == 'tag'
     needs: [publish, attach-android]
+    if: >-
+      ${{ !cancelled() && github.repository == 'serverdeck-app/client' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.ref_type == 'tag' &&
+        needs.publish.result == 'success' && needs.attach-android.result == 'success')) }}
     permissions:
       contents: read
-    uses: ./.github/workflows/website.yml
-    with:
-      tag: ${{ github.ref_name }}
+    runs-on: ubuntu-24.04
+    environment: website
+    timeout-minutes: 6
+    env:
+      TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      - name: Require all four published packages for this stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          tag = os.environ['TAG']
+          if not re.fullmatch(r'v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}', tag):
+              raise SystemExit('Invalid stable tag')
+          release = json.loads(subprocess.check_output([
+              'gh', 'api', 'repos/serverdeck-app/client/releases/latest'
+          ]))
+          if release['draft'] or release['prerelease'] or release['tag_name'] != tag:
+              raise SystemExit('Expected the latest stable release')
+          v = tag[1:]
+          names = ['ServerDeckSetup.exe', f'ServerDeck-{v}-macOS-universal.zip',
+                   f'ServerDeck-{v}-Ubuntu-24.04-x64.tar.gz', 'ServerDeck-android.apk']
+          urls = []
+          for name in names:
+              url = f'https://github.com/serverdeck-app/client/releases/download/{tag}/{name}'
+              asset, = [a for a in release['assets'] if a['name'] == name]
+              if asset['state'] != 'uploaded' or asset['size'] <= 0 or asset['browser_download_url'] != url:
+                  raise SystemExit('Invalid asset: ' + name)
+              urls.append(url)
+          with open('expected.json', 'w') as f:
+              json.dump(urls, f)
+          PY
+      - name: Trigger the restricted updater and verify the public page
+        env:
+          SITE_KEY: ${{ secrets.SITE_KEY }}
+          SITE_HOST_KEY: ${{ vars.SITE_HOST_KEY }}
+        run: |
+          set -euo pipefail
+          : "${SITE_KEY:?Missing website environment key}"
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -f "$work/key" "$work/hosts" "$work/page"' EXIT
+          printf '%s\n' "$SITE_KEY" > "$work/key"
+          unset SITE_KEY
+          printf 'serverdeck.ru %s\n' "$SITE_HOST_KEY" > "$work/hosts"
+          for attempt in 1 2 3; do
+            if timeout 60 ssh -T -n -F /dev/null -i "$work/key" -o BatchMode=yes \
+                -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
+                -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$work/hosts" \
+                sd-site-release@serverdeck.ru refresh &&
+                curl -fsS --max-time 15 https://serverdeck.ru/ -o "$work/page" &&
+                python3 - "$work/page" <<'PY'
+          import json, os, pathlib, re, sys
+          html = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8')
+          section, = re.findall(r'<section [^>]*\bid="download"[^>]*>.*?</section>', html, re.S)
+          urls = re.findall(r'<a class="download" href="([^"]+)"', section)
+          if urls != json.loads(pathlib.Path('expected.json').read_text()) or (
+              '<p>Версия ' + os.environ['TAG'][1:] + ' ·' not in section
+          ):
+              raise SystemExit('Public downloads do not match the release yet')
+          print('Verified all four public downloads for', os.environ['TAG'])
+          PY
+            then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep 20; fi
+          done
+          exit 1
