@@ -280,8 +280,10 @@ jobs:
           if($LASTEXITCODE) { throw 'Android signature verification failed' }
           $signers=@($verification | Select-String '^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)$' | ForEach-Object {$_.Matches[0].Groups[1].Value})
           if($signers.Count -ne 1 -or $signers[0] -cne $certificate) { throw 'Android signing certificate mismatch' }
-          $currentCode=[long](Get-Content -Raw release/android-version-code.txt).Trim()
-          python tools/audit-android-release.py --apk $apk --aapt "$tools/aapt.exe" --version $env:GITHUB_REF_NAME.Substring(1) --code $currentCode
+          $version=$env:GITHUB_REF_NAME.Substring(1)
+          $currentCode=python tools/android_version.py -- $version
+          if($LASTEXITCODE -or !$currentCode) { throw 'Cannot derive Android version code from release tag' }
+          python tools/audit-android-release.py --apk $apk --aapt "$tools/aapt.exe" --version $version
           if($LASTEXITCODE) { throw 'Downloaded APK audit failed' }
           $release=gh release view $env:GITHUB_REF_NAME --json isDraft,assets,tagName | ConvertFrom-Json
           if($LASTEXITCODE -or $release.isDraft) { throw 'Published release required' }
@@ -301,7 +303,7 @@ jobs:
             $badging=& "$env:ANDROID_HOME/build-tools/36.0.0/aapt.exe" dump badging "$previousDirectory/ServerDeck-android.apk"
             if($LASTEXITCODE) { throw 'Cannot inspect previous Android package' }
             $match=[regex]::Match(($badging -join "`n"),"^package: name='com\.unng\.serverdeck' versionCode='([0-9]+)'",'Multiline')
-            if(!$match.Success -or $currentCode -le [long]$match.Groups[1].Value) { throw 'Android version code must increase' }
+            if(!$match.Success -or [long]$currentCode -le [long]$match.Groups[1].Value) { throw 'Android version code must increase' }
           }
           gh release upload $env:GITHUB_REF_NAME output/android/ServerDeck-android.apk output/android/ServerDeck-android.apk.sha256
           if($LASTEXITCODE) { throw 'Android publication failed' }

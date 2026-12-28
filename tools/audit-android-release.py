@@ -5,8 +5,12 @@ import struct
 import subprocess
 import zipfile
 
+from android_version import version_code
 
-def audit(apk, aapt, version, code):
+
+def audit(apk, aapt, version):
+    code = version_code(version)
+
     def dump(*args):
         return subprocess.run([aapt, 'dump', *args, apk], check=True,
                               capture_output=True, text=True, timeout=30).stdout
@@ -58,6 +62,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     for flag in ('apk', 'aapt', 'version'):
         parser.add_argument('--' + flag, required=True)
-    parser.add_argument('--code', required=True, type=int)
     arguments = parser.parse_args()
-    audit(arguments.apk, arguments.aapt, arguments.version, arguments.code)
+    audit(arguments.apk, arguments.aapt, arguments.version)

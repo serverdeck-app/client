@@ -7,9 +7,8 @@ try {
         if($LASTEXITCODE) { throw "Android build/audit failed: $Program" }
     }
     $version=([regex]::Match((Get-Content -Raw pubspec.yaml),'(?m)^version:\s*(\S+)\s*$')).Groups[1].Value
-    if($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Stable version required' }
-    $code=(Get-Content -Raw release/android-version-code.txt).Trim()
-    if($code -cnotmatch '^[1-9][0-9]{0,9}$' -or [long]$code -gt 2100000000) { throw 'Invalid Android version code' }
+    $code=python tools/android_version.py -- $version
+    if($LASTEXITCODE -or !$code) { throw 'Cannot derive Android version code from pubspec.yaml' }
     $certificate=(Get-Content -Raw release/android-signing-certificate.sha256).Trim()
     if($certificate -cnotmatch '^[0-9a-f]{64}$') { throw 'Pinned Android certificate required' }
     if(!$env:SERVERDECK_ANDROID_KEYSTORE -or !$env:SERVERDECK_ANDROID_SIGNING_PASSWORD) { throw 'External Android signing credentials required' }
@@ -22,7 +21,7 @@ try {
     Checked flutter @('pub','get','--enforce-lockfile')
     Checked flutter @('build','apk','--release','--no-tree-shake-icons','--target-platform','android-arm64,android-x64','--build-number',$code)
     $unsigned='build/app/outputs/flutter-apk/app-release.apk'
-    Checked python @('tools/audit-android-release.py','--apk',$unsigned,'--aapt',"$tools/aapt.exe",'--version',$version,'--code',$code)
+    Checked python @('tools/audit-android-release.py','--apk',$unsigned,'--aapt',"$tools/aapt.exe",'--version',$version)
     $aligned=Join-Path $out 'aligned-unsigned.apk'
     $signed=Join-Path $out 'ServerDeck-android.apk'
     Checked "$tools/zipalign.exe" @('-P','16','-f','4',$unsigned,$aligned)
@@ -32,7 +31,7 @@ try {
     $digests=@($verification | Select-String '^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)$' | ForEach-Object {$_.Matches[0].Groups[1].Value})
     if($digests.Count -ne 1 -or $digests[0] -cne $certificate) { throw 'Android signing certificate mismatch' }
     Checked "$tools/zipalign.exe" @('-c','-P','16','4',$signed)
-    Checked python @('tools/audit-android-release.py','--apk',$signed,'--aapt',"$tools/aapt.exe",'--version',$version,'--code',$code)
+    Checked python @('tools/audit-android-release.py','--apk',$signed,'--aapt',"$tools/aapt.exe",'--version',$version)
     $digest=(Get-FileHash -LiteralPath $signed -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText((Join-Path $out 'ServerDeck-android.apk.sha256'),$digest+"  ServerDeck-android.apk`n")
     Remove-Item -LiteralPath $aligned

@@ -59,8 +59,14 @@ installer/catalog/signing follow their separate release contract.
 
 Published releases from0.3.10 use the separate tag-triggered
 `.github/workflows/android-release.yml`. It runs `tools/build-android-release.ps1`,
-pins the public signing certificate SHA256 and uses versionCode from
-`release/android-version-code.txt` (3010 for0.3.10; increase for future Android releases).
+pins the public signing certificate SHA256 and derives versionCode from the stable
+`major.minor.patch` version in `pubspec.yaml`. Only update the release version.
+`tools/android_version.py` computes `major * 1000000 + minor * 1000 + patch`.
+Minor and patch must each be 0–999. The final code must be 1–2100000000.
+For example, 0.3.53 yields 3053 and 0.4.0 yields 4000. Leading zeros, prerelease
+labels and build suffixes are rejected. The publishing job derives the same code
+from the matching tag, checks the APK manifest and requires an increase over
+the previous published APK.
 The permanent keystore/password are GitHub Actions secrets, never repository files.
 APK and its SHA256 sidecar are attached to the matching published Windows release;
 existing assets are not replaced. The Windows workflow is unchanged.
