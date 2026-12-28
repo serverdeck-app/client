@@ -486,7 +486,7 @@ class _UpdateViewState extends State<UpdateView> {
                     const SizedBox(height: 8),
                   if (snapshot.state == UpdateState.available)
                     const Text(
-                      'Проверенное обновление установится при следующем запуске. Профили, настройки и учётные данные сохранятся.',
+                      'После скачивания и проверки обновление установится при следующем запуске. Профили, настройки и учётные данные сохранятся.',
                     ),
                   if (snapshot.state == UpdateState.downloading)
                     _transferProgress(snapshot),
