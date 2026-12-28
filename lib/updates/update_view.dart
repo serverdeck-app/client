@@ -83,12 +83,15 @@ DateTime? _date(int? seconds) {
   return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
 }
 
-List<Widget> _offerDetails(UpdateOffer offer) => [
+List<Widget> _offerSummary(UpdateOffer offer) => [
   DeckKeyValue(label: 'Новая версия', value: offer.version),
   DeckKeyValue(
     label: 'Размер установщика',
     value: _installerSize(offer.setupSize),
   ),
+];
+
+List<Widget> _offerDetails(UpdateOffer offer) => [
   DeckTimestamp(label: 'Дата выпуска', value: _date(offer.publishedUtc)),
   DeckKeyValue(label: 'Платформа', value: offer.platform),
   DeckCapability(
@@ -281,6 +284,7 @@ class _RestartDialogState extends State<_RestartDialog> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (target != null) ...[
+                  ..._offerSummary(target),
                   ..._offerDetails(target),
                   const Text(
                     'Проверенное обновление установится при следующем запуске.',
@@ -431,6 +435,39 @@ class _UpdateViewState extends State<UpdateView> {
                               ? DeckTone.warning
                               : DeckTone.neutral,
                         ),
+                      if (offer != null) ..._offerSummary(offer),
+                      if (widget.onRestart != null && owner.canRestart)
+                        DeckButton(
+                          kind: DeckButtonKind.primary,
+                          onPressed: _pending ? null : _restart,
+                          child: const Text('Обновить и перезапустить'),
+                        ),
+                      if (snapshot.state == UpdateState.available)
+                        DeckButton(
+                          kind: DeckButtonKind.primary,
+                          onPressed:
+                              _pending ||
+                                  owner.error != null ||
+                                  offer == null ||
+                                  snapshot.code == 'LEGACY_HELPER_UNSUPPORTED'
+                              ? null
+                              : () => unawaited(owner.download(offer)),
+                          child: const Text('Скачать обновление'),
+                        ),
+                      if (snapshot.active)
+                        DeckButton(
+                          onPressed: _pending
+                              ? null
+                              : () => unawaited(owner.cancel()),
+                          child: const Text('Отменить'),
+                        ),
+                      if (owner.error != null)
+                        DeckButton(
+                          onPressed: _pending
+                              ? null
+                              : () => unawaited(owner.refresh()),
+                          child: const Text('Повторить чтение состояния'),
+                        ),
                       DeckButton(
                         kind:
                             snapshot.state == UpdateState.available ||
@@ -444,6 +481,15 @@ class _UpdateViewState extends State<UpdateView> {
                       ),
                     ],
                   ),
+                  if (snapshot.state == UpdateState.available ||
+                      snapshot.state == UpdateState.downloading)
+                    const SizedBox(height: 8),
+                  if (snapshot.state == UpdateState.available)
+                    const Text(
+                      'Проверенное обновление установится при следующем запуске. Профили, настройки и учётные данные сохранятся.',
+                    ),
+                  if (snapshot.state == UpdateState.downloading)
+                    _transferProgress(snapshot),
                   const Divider(height: 24),
                   Wrap(
                     spacing: 32,
@@ -570,8 +616,6 @@ class _UpdateViewState extends State<UpdateView> {
                     : DeckTone.warning,
               ),
             if (offer != null) ..._offerDetails(offer),
-            if (snapshot.state == UpdateState.downloading)
-              _transferProgress(snapshot),
             if (_restartError != null)
               DeckNotice(
                 title: 'Обновление не начато',
@@ -600,47 +644,6 @@ class _UpdateViewState extends State<UpdateView> {
                     ? const SizedBox.shrink()
                     : Text(blocker.message),
               ),
-            if (snapshot.state == UpdateState.available)
-              const Text(
-                'После скачивания и проверки выпуск установится при следующем запуске. Профили, настройки и учётные данные сохранятся.',
-              ),
-            DeckActions(
-              children: [
-                if (widget.onRestart != null && owner.canRestart)
-                  DeckButton(
-                    kind: DeckButtonKind.primary,
-                    onPressed: _pending ? null : _restart,
-                    child: const Text('Обновить и перезапустить'),
-                  ),
-                if (snapshot.state == UpdateState.available) ...[
-                  DeckButton(
-                    kind: DeckButtonKind.primary,
-                    onPressed:
-                        _pending ||
-                            owner.error != null ||
-                            offer == null ||
-                            snapshot.code == 'LEGACY_HELPER_UNSUPPORTED'
-                        ? null
-                        : () => unawaited(owner.download(offer)),
-                    child: const Text('Скачать обновление'),
-                  ),
-                ],
-                if (snapshot.active)
-                  DeckButton(
-                    onPressed: _pending
-                        ? null
-                        : () => unawaited(owner.cancel()),
-                    child: const Text('Отменить'),
-                  ),
-                if (owner.error != null)
-                  DeckButton(
-                    onPressed: _pending
-                        ? null
-                        : () => unawaited(owner.refresh()),
-                    child: const Text('Повторить чтение состояния'),
-                  ),
-              ],
-            ),
           ],
         ),
       );

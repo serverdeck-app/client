@@ -555,7 +555,9 @@ void main() {
       await owner.refresh();
       await tester.pump();
       expect(
-        find.textContaining('выпуск установится при следующем запуске'),
+        find.textContaining(
+          'Проверенное обновление установится при следующем запуске',
+        ),
         findsOneWidget,
       );
       await _tap(tester, 'Скачать обновление');
