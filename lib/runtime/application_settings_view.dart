@@ -172,7 +172,6 @@ final class _SyncSettingsState extends State<_SyncSettings> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ?notice,
-          if (_admitted) account,
           if (_admitted && owner.lifecycle != null)
             _link(
               'Устройства',
@@ -215,6 +214,7 @@ final class _SyncSettingsState extends State<_SyncSettings> {
             Icons.privacy_tip_outlined,
             (_) => PrivacySettings(key: ObjectKey(owner), owner: owner),
           ),
+          if (_admitted) ...[const Divider(height: 32), account],
           if (widget.release != null)
             ValueListenableBuilder<String?>(
               valueListenable: widget.release!,

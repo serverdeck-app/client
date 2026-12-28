@@ -31,7 +31,6 @@ void main() {
               builder: (context) => TextButton(
                 onPressed: () => session.show(
                   context,
-                  fullscreen: true,
                   child: PrivacySettings(owner: h.owner),
                   onChanged: () {},
                 ),

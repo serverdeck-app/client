@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/runtime/owned_settings_route.dart';
+import 'package:serverdeck/runtime/update_activity.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
 
 class _Host extends StatefulWidget {
@@ -93,6 +95,8 @@ void main() {
     tester,
   ) async {
     final session = OwnedSettingsRoute();
+    final activity = UpdateActivity();
+    addTearDown(activity.dispose);
     await tester.pumpWidget(
       MaterialApp(
         theme: BrandTheme.dark,
@@ -101,7 +105,7 @@ void main() {
             builder: (context) => TextButton(
               onPressed: () => session.show(
                 context,
-                fullscreen: true,
+                updateActivity: activity,
                 child: _NestedSettings(
                   dispatch: () => fail('unexpected dispatch'),
                 ),
@@ -115,6 +119,8 @@ void main() {
     );
     await tester.tap(find.text('Open settings'));
     await tester.pumpAndSettle();
+    expect(find.text('Open settings'), findsNothing);
+    expect(activity.blocker, UpdateBlocker.dialog);
     await tester.tap(find.text('Nested action'));
     await tester.pumpAndSettle();
     expect(find.text('Nested confirmation'), findsOneWidget);
@@ -131,6 +137,13 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(session.isOpen, isFalse);
+    expect(activity.blocker, isNull);
+    await tester.tap(find.text('Open settings'));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(session.isOpen, isFalse);
+    expect(find.text('Open settings'), findsOneWidget);
   });
   for (final retirement in [
     'owner replacement',
@@ -185,7 +198,7 @@ void main() {
       await tester.tap(find.text('Open settings'));
       await tester.pumpAndSettle();
       expect(changes, [false, false]);
-      await tester.tap(find.text('Закрыть'));
+      await tester.tap(find.byType(BackButton));
       await tester.pumpAndSettle();
       expect(changes, [false, false, true]);
       expect(find.byType(Dialog), findsNothing);

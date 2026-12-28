@@ -206,7 +206,6 @@ class _RuntimeViewState extends State<RuntimeView> {
     final session = _applicationSettings;
     await session.show(
       context,
-      fullscreen: widget.capabilities == PlatformCapabilities.android,
       updateActivity: widget.capabilities.supportsUpdates
           ? runtime.updateActivity
           : null,
