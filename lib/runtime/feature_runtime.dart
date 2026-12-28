@@ -141,6 +141,7 @@ final class FeatureRuntime implements RuntimeCapability {
     );
     final diagnostics = LocalDiagnostics(_dataRoot);
     connections = ConnectionOwner(
+      mobileTrust: capabilities == PlatformCapabilities.android,
       onMonitoringFailure: (reason, phase) =>
           diagnostics.record('monitoring.$phase', reason, StackTrace.current),
       actors: actors,
@@ -182,6 +183,8 @@ final class FeatureRuntime implements RuntimeCapability {
       utcNow: utcNow,
     );
     trust = TrustOwner(
+      monotonicNow: _connectionClock,
+      schedule: _connectionSchedule,
       repository: repository,
       getGate: () => gate,
       connections: connections,
@@ -202,7 +205,19 @@ final class FeatureRuntime implements RuntimeCapability {
       updateActivity: updateActivity,
     );
     operations = OwnedAppOperations(profiles, connections, trust);
+    monitoring = MonitoringOwner(
+      mobileTrust: capabilities == PlatformCapabilities.android,
+      monotonicNow: _connectionClock,
+      schedule: _connectionSchedule,
+      historyStore: repository,
+      operations: operations,
+      actor: actors.ui,
+      connections: connections,
+      isSyncAutoBlocked: connections.isSyncAutoBlocked,
+      utcNow: utcNow,
+    );
     _capabilities = [
+      monitoring,
       software,
       profiles,
       trust,
@@ -279,7 +294,6 @@ final class FeatureRuntime implements RuntimeCapability {
       consoleSettings,
       updates,
       journals,
-      monitoring,
       pipe,
       grants,
     ]);
@@ -304,14 +318,6 @@ final class FeatureRuntime implements RuntimeCapability {
       configuration: () => consoleSettings.snapshot,
       newId: newId,
       updateActivity: updateActivity,
-    );
-    monitoring = MonitoringOwner(
-      historyStore: repository,
-      operations: operations,
-      actor: actors.ui,
-      connections: connections,
-      isSyncAutoBlocked: connections.isSyncAutoBlocked,
-      utcNow: utcNow,
     );
     journals = JournalsOwner(
       repository: repository,

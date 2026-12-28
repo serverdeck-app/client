@@ -211,7 +211,11 @@ final class TrustChallenge extends PublicValue {
     required this.port,
     required this.keyType,
     this.oldFingerprint,
+    this.confirmKnown = false,
   });
+
+  /// Local presentation of consent for an existing endpoint, never a wire input.
+  final bool confirmKnown;
   final TrustKind kind;
   final String nonce, attemptId, endpointId, fingerprint, host, keyType;
   final String? oldFingerprint;

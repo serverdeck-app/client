@@ -256,11 +256,31 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     });
   }
 
+  ({String id, String token, bool home})? _mobilePrompt;
+
+  String _token(String id, String attempt, String nonce) =>
+      '$id:$attempt:$nonce';
+
   void _offerPrompt() {
     final c = widget.controller, d = c.details;
-    if (!_onboarding ||
-        _promptOpen ||
-        c.pending ||
+    final mobile = _mobile && widget.monitoring != null;
+    if (mobile && widget.monitoring?.active != true) return;
+    if (_promptOpen || c.pending || _ownedRoutes.isNotEmpty) return;
+    if (mobile) {
+      final route = ModalRoute.of(context);
+      if (route?.isCurrent != true || route!.willHandlePopInternally) return;
+    }
+    if (mobile && c.selected == null) {
+      for (final p in c.items) {
+        final status = c.connections[p.profileId];
+        if (status == null) continue;
+        // The connection projection includes the current challenge. The
+        // trust map may still contain an older observation after a read error.
+        if (_promptFor(p, status, status.challenge, home: true)) return;
+      }
+      return;
+    }
+    if ((!_onboarding && !mobile) ||
         d == null ||
         d.profile.profileId != _workspaceProfileId)
       return;
@@ -273,19 +293,47 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       _onboarding = false;
       return;
     }
+    _promptFor(d.profile, connection, challenge);
+  }
+
+  bool _promptFor(
+    ProfileView p,
+    ConnectionView connection,
+    TrustChallenge? challenge, {
+    bool home = false,
+  }) {
     final phrase = connection.pendingInput;
-    final token = challenge != null
-        ? '${d.profile.profileId}:${challenge.attemptId}:${challenge.nonce}'
-        : phrase != null
-        ? '${d.profile.profileId}:${phrase.attemptId}:${phrase.nonce}'
-        : null;
-    if (token == null || !_shownPrompts.add(token)) return;
-    if (_shownPrompts.length > 64) _shownPrompts.remove(_shownPrompts.first);
-    if (challenge != null) {
-      unawaited(_trust(d.profile, challenge));
-    } else if (phrase != null) {
-      unawaited(_phrase(d.profile.profileId, phrase));
+    if (home && challenge != null && challenge.profileRevision != p.revision) {
+      return false;
     }
+    if ((home || !_onboarding) && challenge?.kind != TrustKind.first) {
+      // A retained-key warning does not replace the login's passphrase.
+      challenge = null;
+    }
+    final token = challenge != null
+        ? _token(p.profileId, challenge.attemptId, challenge.nonce)
+        : phrase != null
+        ? _token(p.profileId, phrase.attemptId, phrase.nonce)
+        : null;
+    if (token == null || !_shownPrompts.add(token)) return false;
+    if (_shownPrompts.length > 64) _shownPrompts.remove(_shownPrompts.first);
+    if (_mobile) _mobilePrompt = (id: p.profileId, token: token, home: home);
+    if (challenge != null) {
+      unawaited(_trust(p, challenge, home: home));
+    } else {
+      unawaited(_phrase(p.profileId, phrase!, home: home));
+    }
+    return true;
+  }
+
+  bool _currentPrompt(String id, bool home) {
+    if (_mobile && widget.monitoring?.active == false) return false;
+    if (home)
+      return widget.controller.selected == null &&
+          widget.controller.items.any((p) => p.profileId == id);
+    return _workspaceOpen &&
+        _workspaceProfileId == id &&
+        widget.controller.details?.profile.profileId == id;
   }
 
   Future<void> _verifySaved(String id) async {
@@ -315,6 +363,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     _EventTarget? event,
   }) async {
     _retireWorkspace();
+    if (_mobile) _overview.mobileFocus = id;
     if (section != null) _section = section;
     _event = event;
     _workspaceOpen = true;
@@ -343,17 +392,34 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     await widget.onApplicationSettings?.call();
   }
 
+  Widget _watchPrompt(String? homeId, Widget Function(bool) builder) {
+    if (homeId == null) return builder(true);
+    final controller = widget.controller, monitor = widget.monitoring;
+    return ListenableBuilder(
+      listenable: Listenable.merge([controller, monitor]),
+      builder: (_, _) => builder(
+        mounted &&
+            controller == widget.controller &&
+            !controller.pending &&
+            monitor?.active == true &&
+            controller.connections[homeId] != null,
+      ),
+    );
+  }
+
   Future<bool> _confirm(
     String title,
     Widget child,
     String action, {
     bool prompt = false,
+    String? homeId,
     String cancelLabel = 'Отмена',
   }) async =>
       await _showOwnedDialog<bool>(
         barrierDismissible: !prompt,
-        builder: (context) {
-          return DeckDialogLayout(
+        builder: (context) => _watchPrompt(
+          homeId,
+          (enabled) => DeckDialogLayout(
             title: title,
             child: child,
             actions: [
@@ -363,12 +429,12 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               ),
               DeckButton(
                 kind: DeckButtonKind.danger,
-                onPressed: () => Navigator.pop(context, true),
+                onPressed: enabled ? () => Navigator.pop(context, true) : null,
                 child: Text(action),
               ),
             ],
-          );
-        },
+          ),
+        ),
       ) ??
       false;
   Future<void> _delete(ProfileView p) async {
@@ -420,12 +486,17 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         controller.newId(),
       );
     } finally {
+      _mobilePrompt = null;
       _promptOpen = false;
       if (mounted) _changed();
     }
   }
 
-  Future<void> _trust(ProfileView p, TrustChallenge c) async {
+  Future<void> _trust(
+    ProfileView p,
+    TrustChallenge c, {
+    bool home = false,
+  }) async {
     if (_promptOpen) return;
     _promptOpen = true;
     final navigation = _navigationGeneration, controller = widget.controller;
@@ -435,18 +506,21 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       final saved = c.kind == TrustKind.retain
           ? c.fingerprint
           : c.oldFingerprint;
+      final known = _mobile && c.confirmKnown;
       final verb = switch (c.kind) {
-        TrustKind.first => 'Принять ключ',
+        TrustKind.first => known ? 'Подтвердить вход' : 'Принять ключ',
         TrustKind.replace => 'Заменить ключ',
         TrustKind.retain => 'Сохранить прежний ключ',
       };
       final confirmed = await _confirm(
-        '$verb сервера SSH?',
+        known ? 'Подтвердить вход на сервер?' : '$verb сервера SSH?',
         Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('${c.host}:${c.port} · ${c.keyType}'),
+            if (_mobile)
+              Text('${p.displayName} · ${p.username}@${c.host}:${c.port}'),
+            Text(_mobile ? c.keyType : '${c.host}:${c.port} · ${c.keyType}'),
             if (saved != null) ...[
               DeckKeyValue(
                 label: 'Сохранённый отпечаток',
@@ -469,23 +543,35 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
               value: c.fingerprint,
               label: 'Копировать полученный отпечаток',
             ),
-            const Text(
-              'Сверьте отпечаток с доверенным источником. Решение действует для всех профилей этого адреса.',
+            Text(
+              known
+                  ? 'Ключ совпадает с сохранённым. Разрешить вход для этого профиля?'
+                  : 'Сверьте отпечаток с доверенным источником. Решение действует для всех профилей этого адреса.',
             ),
           ],
         ),
         verb,
         prompt: true,
+        homeId: home ? p.profileId : null,
       );
       final current = controller.details;
-      final challenge =
-          current?.trust.challenge ?? current?.connection.challenge;
+      final challenge = home
+          ? controller.connections[p.profileId]?.challenge
+          : current?.trust.challenge ?? current?.connection.challenge;
+      if (mounted &&
+          home &&
+          navigation == _navigationGeneration &&
+          controller == widget.controller &&
+          controller.connections[p.profileId] == null) {
+        // The observation disappeared after the button was pressed.
+        // Fail closed without resubmitting this nonce.
+        await controller.cancelOwnedAttempt(p.profileId, c.attemptId);
+        return;
+      }
       if (!mounted ||
           navigation != _navigationGeneration ||
           controller != widget.controller ||
-          !_workspaceOpen ||
-          _workspaceProfileId != p.profileId ||
-          current?.profile.profileId != p.profileId ||
+          !_currentPrompt(p.profileId, home) ||
           challenge?.nonce != c.nonce ||
           challenge?.attemptId != c.attemptId ||
           challenge?.profileRevision != c.profileRevision ||
@@ -502,12 +588,17 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       else if (c.kind == TrustKind.first)
         await widget.controller.cancel(p.profileId, c.attemptId);
     } finally {
+      _mobilePrompt = null;
       _promptOpen = false;
       if (mounted) _changed();
     }
   }
 
-  Future<void> _phrase(String id, PendingInput pending) async {
+  Future<void> _phrase(
+    String id,
+    PendingInput pending, {
+    bool home = false,
+  }) async {
     if (_promptOpen) return;
     _promptOpen = true;
     final navigation = _navigationGeneration, controller = widget.controller;
@@ -516,17 +607,37 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       phrase = await _showOwnedDialog<String>(
         barrierDismissible: false,
         builder: (context) {
-          return _PassphraseDialog(mobile: _mobile);
+          final p = controller.items
+              .where((p) => p.profileId == id)
+              .firstOrNull;
+          return _watchPrompt(
+            home ? id : null,
+            (enabled) => _PassphraseDialog(
+              enabled: enabled,
+              mobile: _mobile,
+              target: _mobile && p != null
+                  ? '${p.username}@${p.host}:${p.port}'
+                  : null,
+            ),
+          );
         },
       );
       final current = controller.details;
-      final input = current?.connection.pendingInput;
+      final input = home
+          ? controller.connections[id]?.pendingInput
+          : current?.connection.pendingInput;
+      if (mounted &&
+          home &&
+          navigation == _navigationGeneration &&
+          controller == widget.controller &&
+          controller.connections[id] == null) {
+        await controller.cancelOwnedAttempt(id, pending.attemptId);
+        return;
+      }
       if (!mounted ||
           navigation != _navigationGeneration ||
           controller != widget.controller ||
-          !_workspaceOpen ||
-          _workspaceProfileId != id ||
-          current?.profile.profileId != id ||
+          !_currentPrompt(id, home) ||
           input?.nonce != pending.nonce ||
           input?.attemptId != pending.attemptId)
         return;
@@ -536,6 +647,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         await widget.controller.cancel(id, pending.attemptId);
     } finally {
       phrase = null;
+      _mobilePrompt = null;
       _promptOpen = false;
       if (mounted) _changed();
     }
@@ -657,8 +769,10 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     final controller = widget.controller;
     final profile = details.profile;
     final connection = details.connection;
-    final challenge = details.trust.challenge ?? connection.challenge;
     final input = connection.pendingInput;
+    final challenge = _mobile && input != null
+        ? null
+        : details.trust.challenge ?? connection.challenge;
     final attemptId = connection.attemptId;
     final sessionId = connection.sessionId;
     final activeAttempt = switch (connection.state) {
@@ -672,7 +786,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     final (String? label, VoidCallback? action) = switch ((challenge, input)) {
       (final TrustChallenge key, _) => (
         switch (key.kind) {
-          TrustKind.first => 'Проверить и принять ключ',
+          TrustKind.first =>
+            key.confirmKnown ? 'Подтвердить вход' : 'Проверить и принять ключ',
           TrustKind.replace => 'Проверить замену ключа',
           TrustKind.retain => 'Подтвердить прежний ключ',
         },
@@ -730,7 +845,10 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
         tone: DeckTone.warning,
         text: true,
       );
-    final observed = widget.monitoring?.snapshot(p.profileId);
+    final sample = widget.monitoring?.snapshot(p.profileId);
+    final observed = sample?.connectionRevision == p.connectionRevision
+        ? sample
+        : null;
     final connection = observed?.connection ?? c.connections[p.profileId];
     if (connection == null)
       return (
@@ -1249,13 +1367,47 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
       builder: (context, _) {
         final c = widget.controller;
         final home = _mobile && c.selected == null;
+        if (_mobile && widget.monitoring != null) {
+          // Revisit queued challenges when the foreground, drawer or route changes.
+          ModalRoute.of(context);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || widget.controller != c) return;
+            final prompt = _mobilePrompt;
+            if (prompt != null && _ownedRoutes.isNotEmpty && !c.pending) {
+              final (:id, :token, :home) = prompt;
+              // The list and the selected profile are read separately. Never
+              // dismiss a newer details prompt using the older list snapshot.
+              final detail = c.details?.profile.profileId == id
+                  ? c.details
+                  : null;
+              final connection = home ? c.connections[id] : detail?.connection;
+              final trust = home ? null : detail?.trust;
+              // A failed list read is not confirmation that the attempt ended.
+              if (home &&
+                  connection == null &&
+                  c.items.any((p) => p.profileId == id))
+                return;
+              final request = trust?.challenge ?? connection?.challenge;
+              final phrase = connection?.pendingInput;
+              if ((request == null ||
+                      _token(id, request.attemptId, request.nonce) != token) &&
+                  (phrase == null ||
+                      _token(id, phrase.attemptId, phrase.nonce) != token)) {
+                _removeOwnedDialogs();
+              }
+            }
+            _offerPrompt();
+          });
+        }
         return FoundationShell(
           key: _mobile ? ObjectKey(c) : null,
           navigationDrawer: home ? _MobileServersDrawer(panel: this) : null,
           state: ReadinessState.ready,
           singlePane: _mobile,
           sidebar: _mobile ? const SizedBox.shrink() : _sidebar(c),
-          child: home ? _MobileOverview(panel: this) : _workspace(c),
+          child: home
+              ? _Overview(panel: this, state: _overview)
+              : _workspace(c),
           status: widget.applicationStatus,
         );
       },
@@ -1310,7 +1462,13 @@ final class _VerificationLease {
 
 /// The route owns its secret controller until its actual unmount, including exit animation.
 class _PassphraseDialog extends StatefulWidget {
-  const _PassphraseDialog({required this.mobile});
+  const _PassphraseDialog({
+    required this.mobile,
+    required this.enabled,
+    this.target,
+  });
+  final bool enabled;
+  final String? target;
   final bool mobile;
   @override
   State<_PassphraseDialog> createState() => _PassphraseDialogState();
@@ -1330,7 +1488,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
   @override
   Widget build(BuildContext context) => DeckDialogLayout(
     title: widget.mobile
-        ? 'Парольная фраза приватного ключа'
+        ? ['Парольная фраза приватного ключа', ?widget.target].join(' · ')
         : 'Passphrase приватного ключа',
     child: DeckTextField(
       label: widget.mobile ? 'Парольная фраза' : 'Passphrase',
@@ -1343,7 +1501,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
         child: const Text('Отмена'),
       ),
       DeckButton(
-        onPressed: () => _close(submit: true),
+        onPressed: widget.enabled ? () => _close(submit: true) : null,
         child: const Text('Продолжить'),
       ),
     ],

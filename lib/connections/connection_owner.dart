@@ -52,6 +52,7 @@ final class ConnectionProof {
   String get profileId => _entry.profileId;
   String get attemptId => _entry.attemptId;
   String get endpointId => _entry.endpointId;
+  bool get requiresLocalConsent => _entry.requiresLocalConsent;
   VersionFence get baseFence => VersionFence(
     profileId: profileId,
     connectionRevision: _entry.connectionRevision,
@@ -190,6 +191,7 @@ final class ConnectionOwner
         CommandPort,
         ConsoleConnectionPort {
   ConnectionOwner({
+    this.mobileTrust = false,
     required this.actors,
     required this.repository,
     required this.getGate,
@@ -212,6 +214,7 @@ final class ConnectionOwner
        _now = monotonicNow,
        _schedule = schedule ?? _timer,
        _reconnectRandom = reconnectRandom ?? Random().nextDouble;
+  final bool mobileTrust;
   final ActorAuthority actors;
   final DomainRepository repository;
   final DomainCommandGate Function() getGate;
@@ -809,7 +812,10 @@ final class ConnectionOwner
         generation(e.profileId) != e.startGeneration)
       throw const OperationFailure(FailureCode.conflict);
     e.fence.check(_versions(e.profileId));
-    if (e.automatic) _checkSyncAuto(e.profileId);
+    if (e.automatic && (!e.requiresLocalConsent || e.sessionId != null))
+      _checkSyncAuto(e.profileId);
+    if (auth && e.requiresLocalConsent && !e.approvedLocally)
+      throw const OperationFailure(FailureCode.trustRequired);
     if (!getState().isAuthorizedNow(e.actor))
       throw const OperationFailure(FailureCode.authRequired);
     if (auth && !e.trusted)
@@ -874,6 +880,9 @@ final class ConnectionOwner
     _Reconnect? reconnect,
   }) async {
     _ConnectionEntry? started;
+    // Only the Android UI can begin a local host-key check before approval.
+    // Reconnect, collection and non-UI callers retain the durable block.
+    final canPrompt = mobileTrust && actor is UiActor && reconnect == null;
     final background =
         autoCancellation != null || (reconnect?.entry.background ?? false);
     final result = await getGate().submit(actor, (context) {
@@ -897,7 +906,7 @@ final class ConnectionOwner
       if (_profileBatches.containsKey(profileId))
         throw const OperationFailure(FailureCode.conflict);
       _validateProfile(profileId);
-      if (autoCancellation != null || reconnect != null)
+      if ((autoCancellation != null && !canPrompt) || reconnect != null)
         _checkSyncAuto(profileId);
       final versions = _versions(profileId);
       if (reconnect != null) _checkReconnect(reconnect);
@@ -925,7 +934,7 @@ final class ConnectionOwner
       return context.linearize(
         () {
           checkAuto();
-          if (autoCancellation != null || reconnect != null)
+          if ((autoCancellation != null && !canPrompt) || reconnect != null)
             _checkSyncAuto(profileId);
           if (_profileBatches.containsKey(profileId))
             throw const OperationFailure(FailureCode.conflict);
@@ -945,6 +954,7 @@ final class ConnectionOwner
             actor,
             _id(),
             _advance(profileId),
+            requiresLocalConsent: canPrompt && records.$1.syncAutoBlocked,
             automatic: autoCancellation != null || reconnect != null,
             background: background,
             manualApproval:
@@ -1086,7 +1096,8 @@ final class ConnectionOwner
       final transport = e.transport!;
       await transport.authenticated;
       await getGate().prepare(e.actor, (context) async {
-        if (e.manualApproval && isSyncAutoBlocked(e.profileId)) {
+        if ((e.manualApproval || e.approvedLocally) &&
+            isSyncAutoBlocked(e.profileId)) {
           await repository.write(
             (records) => context.linearize(() {
               _check(e, auth: true);
@@ -1239,9 +1250,14 @@ final class ConnectionOwner
           endpoint.acceptedType != observation.keyType ||
           endpoint.acceptedFingerprint != observation.fingerprint)
         throw const OperationFailure(FailureCode.trustRequired);
+      if (e.requiresLocalConsent &&
+          (e.trustWait == null || context.actor is! UiActor)) {
+        throw const OperationFailure(FailureCode.trustRequired);
+      }
       if (e.trustLease != null && !e.budget.resume(e.trustLease!))
         throw const OperationFailure(FailureCode.timeout);
       e.trustLease = null;
+      e.approvedLocally = e.requiresLocalConsent;
       e.trusted = true;
       e.fence = _fence(e, versions);
       e.state = ConnectionState.authenticating;
@@ -1972,6 +1988,7 @@ final class _ConnectionEntry {
     required this.automatic,
     required this.background,
     required this.manualApproval,
+    required this.requiresLocalConsent,
   }) : profileId = p.profileId,
        endpointId = p.endpointId,
        host = p.normalizedHost,
@@ -2003,7 +2020,8 @@ final class _ConnectionEntry {
       kind,
       attemptId;
   final int port, credentialRevision, connectionRevision, startGeneration;
-  final bool automatic, manualApproval;
+  final bool automatic, manualApproval, requiresLocalConsent;
+  bool approvedLocally = false;
   bool background;
   void Function()? releaseUpdateActivity;
   final bool allowClassicalSsh;

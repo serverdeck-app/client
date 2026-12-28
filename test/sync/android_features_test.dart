@@ -94,7 +94,7 @@ class _Mobile {
   final life = _MobileLife();
   late final FeatureRuntime features;
   late final ProfileController controller;
-  Future<String> create({bool key = false}) async {
+  Future<String> create({bool key = false, String user = 'root'}) async {
     final bytes = key ? await features.keyPicker.pickPrivateKey() : null;
     final AuthenticationInput input = key
         ? PrivateKeyInput(bytes!, passphrase: 'serverdeck-unit-passphrase')
@@ -106,7 +106,7 @@ class _Mobile {
         ProfileDraft(
           displayName: 'Mobile fixture',
           host: 'mobile.invalid',
-          username: 'root',
+          username: user,
           authentication: input,
         ),
         mutationId: FeatureRuntime.newId(),
@@ -370,9 +370,117 @@ void main() {
     expect(h.repository.state.softwareEvents.length, 3);
     expect(h.features.consoleOwner, isNull);
     expect(h.features.journalsOwner, isNull);
-    expect(h.features.monitoringOwner, isNull);
+    expect(h.features.monitoringOwner, isNotNull);
     expect(h.features.grantOwner, isNull);
     expect(h.sessions, isEmpty);
+  });
+  Future<String> imported(String user) async {
+    final id = await h.create(user: user);
+    await h.repository.write(
+      (r) => r.putProfile(r.profile(id)!..syncAutoBlocked = true),
+    );
+    return id;
+  }
+
+  test(
+    'automatic foreground checks serialize credentials at the same endpoint',
+    () async {
+      final ids = {await imported('alice'), await imported('bob')};
+      final monitor = h.features.monitoring..setActive(true);
+      await featureTurns();
+      expect(h.sessions, hasLength(1));
+      final first = monitor.profiles.first.profileId;
+      final second = ids.singleWhere((id) => id != first);
+      await h.controller.select(first);
+      final one = h.sessions.first.authenticate();
+      await featureTurns();
+      expect(h.sessions, hasLength(1));
+      expect(h.features.connections.generation(second), 0);
+      expect(h.repository.state.profiles[first]!.syncAutoBlocked, isTrue);
+      await h.accept(first);
+      await one;
+      await featureTurns();
+      expect(h.repository.state.profiles[first]!.syncAutoBlocked, isFalse);
+      expect(h.sessions, hasLength(2));
+      await h.controller.select(second);
+      final two = h.sessions.last.authenticate();
+      await featureTurns();
+      await h.controller.refresh();
+      final pending = h.controller.details!.trust.challenge!;
+      expect(pending.kind, TrustKind.first);
+      expect(pending.confirmKnown, isTrue);
+      expect(pending.toJson().containsKey('confirmKnown'), isFalse);
+      expect(
+        h.controller.details!.trust.acceptedFingerprint,
+        pending.fingerprint,
+      );
+      expect(h.repository.state.profiles[second]!.syncAutoBlocked, isTrue);
+      await h.accept(second);
+      await two;
+      await featureTurns();
+      expect(h.controller.details!.trust.trustRevision, pending.trustRevision);
+      expect(h.repository.state.profiles[second]!.syncAutoBlocked, isFalse);
+      expect(h.sessions.first.closed, isFalse);
+      for (final id in ids) {
+        expect(
+          h.features.connections.connection(id).state,
+          ConnectionState.connected,
+        );
+      }
+      expect(
+        await h.controller.decide(
+          second,
+          pending,
+          confirmed: true,
+          mutationId: FeatureRuntime.newId(),
+        ),
+        isNotNull,
+      );
+      expect(h.sessions, hasLength(2));
+      monitor.setActive(false);
+      monitor.setActive(true);
+      await featureTurns();
+      expect(h.sessions, hasLength(2));
+    },
+  );
+  test('refused automatic consent stays blocked and manual retry also confirms known host', () async {
+    final base = await h.create();
+    final original = await h.connect(base);
+    final login = original.authenticate();
+    await h.accept(base);
+    await login;
+    await featureTurns();
+    final id = await imported('second');
+    h.features.monitoring.setActive(true);
+    await featureTurns();
+    final attempt = h.sessions.last.authenticate();
+    await featureTurns();
+    await h.controller.select(id);
+    final prompt = h.controller.details!.trust.challenge!;
+    expect(await h.controller.cancel(id, prompt.attemptId), isNull);
+    await attempt;
+    await featureTurns();
+    expect(h.repository.state.profiles[id]!.syncAutoBlocked, isTrue);
+    expect(h.sessions, hasLength(2));
+    final next = await h.connect(id);
+    final checking = next.authenticate();
+    await featureTurns();
+    await h.controller.refresh();
+    final expired = h.controller.details!.trust.challenge!;
+    expect(expired.nonce, isNot(prompt.nonce));
+    h.clock.advance(const Duration(minutes: 6));
+    await featureTurns();
+    expect(
+      await h.controller.decide(
+        id,
+        expired,
+        confirmed: true,
+        mutationId: FeatureRuntime.newId(),
+      ),
+      isNotNull,
+    );
+    await checking;
+    expect(h.repository.state.profiles[id]!.syncAutoBlocked, isTrue);
   });
   test('imported auto block survives cancelled attempt and clears only current manual trusted success', () async {
     final id = await h.create();

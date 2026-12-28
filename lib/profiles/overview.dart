@@ -12,7 +12,7 @@ class _OverviewState {
   _Scope scope = _Scope.all;
   DeckSort? sort;
   int minutes = 60, level = 3;
-  String? server, source, chart;
+  String? server, source, chart, mobileFocus;
   Set<EventId>? paused;
 }
 
@@ -93,7 +93,9 @@ class _OverviewBody extends State<_Overview> {
     final snapshot = monitor?.snapshot(p.profileId);
     final current = snapshot?.connectionRevision == p.connectionRevision;
     final online =
-        (snapshot?.connection ?? config.controller.connections[p.profileId])
+        (current
+                ? snapshot!.connection
+                : config.controller.connections[p.profileId])
             ?.state ==
         ConnectionState.connected;
     final status = panel._rowStatus(p);
@@ -103,11 +105,17 @@ class _OverviewBody extends State<_Overview> {
         for (final e in snapshot!.readings.entries)
           if (e.value.isFresh(now)) e.key: e.value,
     };
+    final traffic = current && online
+        ? monitor!.traffic(p.profileId, p.connectionRevision)
+        : const <NetworkRate>[];
     var label = status.label, tone = status.tone;
     if (online && status.tone != DeckTone.warning && monitor != null) {
       if (!monitor.active) {
         label = 'Мониторинг на паузе';
         tone = DeckTone.neutral;
+      } else if (panel._mobile && readings.isEmpty && traffic.isNotEmpty) {
+        label = 'Частичные данные';
+        tone = DeckTone.warning;
       } else if (readings.isEmpty) {
         final waiting =
             !current ||
@@ -118,23 +126,21 @@ class _OverviewBody extends State<_Overview> {
                       r.reason == MonitoringReason.waiting ||
                       r.reason == MonitoringReason.baseline,
                 ));
-        label = waiting ? 'Ожидаем замеры' : 'Нет свежих данных';
+        final failure = current && panel._mobile
+            ? snapshot!.statusReason
+            : null;
+        label = waiting
+            ? 'Ожидаем замеры'
+            : failure != null
+            ? monitoringFailureTitle(failure)
+            : 'Нет свежих данных';
         tone = waiting ? DeckTone.neutral : DeckTone.warning;
       } else if (status.tone == DeckTone.error) {
         label =
             'Высокая нагрузка · ${readings.entries.where((e) => e.value.isCritical(now)).map((e) => e.key.label).join(', ')}';
       }
     }
-    return _ServerRow(
-      p,
-      online,
-      label,
-      tone,
-      readings,
-      current && online
-          ? monitor!.traffic(p.profileId, p.connectionRevision)
-          : const [],
-    );
+    return _ServerRow(p, online, label, tone, readings, traffic);
   }
 
   void _open(_ServerRow row, _ServerSection section) =>
@@ -187,6 +193,7 @@ class _OverviewBody extends State<_Overview> {
   Widget _traffic(_ServerRow row, bool incoming, int end) {
     final points = row.traffic;
     final title = incoming ? 'Вход' : 'Выход';
+    if (points.isEmpty && panel._mobile) return const Center(child: Text('—'));
     if (points.isEmpty)
       return Tooltip(
         message: row.online
@@ -639,11 +646,14 @@ class _OverviewBody extends State<_Overview> {
 
   @override
   Widget build(BuildContext context) {
+    if (panel._mobile) return _mobileContent();
     final owner = config.journals;
     return owner == null
         ? _content()
         : ListenableBuilder(listenable: owner, builder: (_, _) => _content());
   }
+
+  void _focusMobile(String id) => setState(() => prefs.mobileFocus = id);
 
   Widget _history(ProfileView profile, MonitoringOwner monitor) {
     final end = monitor.historyUtcNow;

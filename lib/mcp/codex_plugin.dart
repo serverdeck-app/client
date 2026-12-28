@@ -88,7 +88,9 @@ final class CodexPlugin implements RuntimeCapability {
         throw CodexFailure.cli;
       }
     }
-    final list = await _run(['list']);
+    // An unfiltered list also queries remote marketplaces. Keep every
+    // inspection, including final verification, scoped to the local source.
+    final list = await _run(['list', '--marketplace', codexMarket]);
     final plugin = _one(list['installed'], 'pluginId', codexId);
     if (plugin != null) {
       if (market == null) throw CodexFailure.conflict;

@@ -39,7 +39,7 @@ class RuntimeView extends StatefulWidget {
   State<RuntimeView> createState() => _RuntimeViewState();
 }
 
-class _RuntimeViewState extends State<RuntimeView> {
+class _RuntimeViewState extends State<RuntimeView> with WidgetsBindingObserver {
   RuntimeCoordinator get runtime => widget.runtime;
   ProfileController? _profiles;
   McpSettingsController? _settings;
@@ -57,6 +57,7 @@ class _RuntimeViewState extends State<RuntimeView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     runtime.addListener(_runtimeChanged);
     _syncMonitoring();
     _startUpdates();
@@ -66,8 +67,16 @@ class _RuntimeViewState extends State<RuntimeView> {
     if (runtime.acceptsOperations) unawaited(_updates?.start());
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (widget.capabilities == PlatformCapabilities.android) _syncMonitoring();
+  }
+
   void _syncMonitoring() {
-    _monitoring?.setActive(runtime.acceptsOperations);
+    final foreground =
+        widget.capabilities != PlatformCapabilities.android ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _monitoring?.setActive(runtime.acceptsOperations && foreground);
     final keyboardActive =
         runtime.acceptsOperations &&
         runtime.window != WindowState.trayHidden &&
@@ -504,6 +513,7 @@ class _RuntimeViewState extends State<RuntimeView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     runtime.removeListener(_runtimeChanged);
     _monitoring?.setActive(false);
     _release();

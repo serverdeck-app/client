@@ -208,6 +208,10 @@ final class TrustOwner
     final p = fields.$1, e = fields.$2;
     final value = TrustChallenge(
       kind: kind,
+      confirmKnown:
+          kind == TrustKind.first &&
+          proof.requiresLocalConsent &&
+          _equal(e.acceptedKeyBytes, offered.blob),
       nonce: _id(),
       attemptId: proof.attemptId,
       endpointId: proof.endpointId,
@@ -315,7 +319,7 @@ final class TrustOwner
           return _Observed(false, consent, cleanup);
         }
         if (rekey) throw const OperationFailure(FailureCode.conflict);
-        if (matched) {
+        if (matched && !proof.requiresLocalConsent) {
           connections.allowAuthentication(ctx, proof, observation);
           if (changed) _issue(ctx, proof, observation, TrustKind.retain);
           return const _Observed(true, null, null);
@@ -439,8 +443,13 @@ final class TrustOwner
       allowTerminal: kind != TrustKind.first,
     );
     if (kind == TrustKind.first) {
-      if (e.acceptedKeyBytes != null ||
-          !_equal(e.observedKeyBytes, c.offered.blob))
+      if (c.proof.requiresLocalConsent && ctx.actor is! UiActor)
+        throw const OperationFailure(FailureCode.authRequired);
+      if (c.confirmKnown
+          ? !c.proof.requiresLocalConsent ||
+                !_equal(e.acceptedKeyBytes, c.offered.blob)
+          : e.acceptedKeyBytes != null ||
+                !_equal(e.observedKeyBytes, c.offered.blob))
         throw const OperationFailure(FailureCode.conflict);
     } else if (kind == TrustKind.replace) {
       final replacement = d as ReplacementDecision;
@@ -493,11 +502,13 @@ final class TrustOwner
         final consent = repository.read((r) => _validate(ctx, r, d, kind));
         selected = consent;
         _deciding.add(consent);
-        final batch = connections.invalidateEndpoint(
-          ctx,
-          consent.proof.endpointId,
-          preserve: kind == TrustKind.first ? consent.proof : null,
-        );
+        final batch = consent.confirmKnown
+            ? null
+            : connections.invalidateEndpoint(
+                ctx,
+                consent.proof.endpointId,
+                preserve: kind == TrustKind.first ? consent.proof : null,
+              );
         if (kind != TrustKind.first)
           consent.proof = connections.proofFor(
             ctx,
@@ -510,7 +521,7 @@ final class TrustOwner
       if (intent.replay != null)
         return await getGate().submit(actor, (_) => intent.replay!);
       try {
-        await intent.cleanup!.close();
+        await intent.cleanup?.close();
       } catch (error) {
         _drop(intent.consent!, FailureCode.cleanupRequired);
         rethrow;
@@ -524,6 +535,17 @@ final class TrustOwner
           return ctx.linearize(
             () {
               final e = _endpoint(tx, consent.proof.endpointId);
+              if (consent.confirmKnown) {
+                // Approve this account only. The endpoint and its other
+                // sessions must not change when the host key already matches.
+                final value = MutationValue(
+                  entityId: d.profileId,
+                  revision: e.trustRevision,
+                );
+                receipts.record(tx, ticket!, value, _advance(tx));
+                committed = consent;
+                return value;
+              }
               if (kind != TrustKind.retain) {
                 e.acceptedKeyBytes = List.of(consent.offered.blob);
                 e.acceptedType = consent.offered.keyType;
@@ -560,15 +582,21 @@ final class TrustOwner
         });
         if (committed != null) {
           final c = committed!;
-          _pendingWarnings.remove(c.proof.endpointId);
+          if (!c.confirmKnown) _pendingWarnings.remove(c.proof.endpointId);
           if (kind == TrustKind.first) {
             connections.allowAuthentication(ctx, c.proof, c.offered);
           }
-          _dropEndpoint(c.proof.endpointId, except: c);
+          if (!c.confirmKnown) _dropEndpoint(c.proof.endpointId, except: c);
           c.active = false;
           c.cancelTimer?.call();
           if (identical(_challenges[d.profileId], c))
             _challenges.remove(d.profileId);
+          if (c.confirmKnown &&
+              repository.read(
+                (r) => _endpoint(r, c.proof.endpointId).changed,
+              )) {
+            _issue(ctx, c.proof, c.offered, TrustKind.retain);
+          }
         }
         return result;
       });
@@ -640,6 +668,7 @@ final class _Consent {
   final TrustChallenge public;
   final Duration deadline;
   bool active = true;
+  bool get confirmKnown => public.confirmKnown;
   void Function()? cancelTimer;
   Completer<bool>? wait;
 }

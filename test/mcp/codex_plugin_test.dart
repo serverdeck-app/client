@@ -38,6 +38,8 @@ class FakeCodex implements CodexCli {
           ],
         };
       case ['plugin', 'list']:
+        throw CodexFailure.timeout;
+      case ['plugin', 'list', '--marketplace', codexMarket]:
         if (++reads == 2) change?.call();
         return {
           'installed': [
@@ -189,6 +191,15 @@ void main() {
     expect(plugin.status.value, CodexStatus.failed);
     expect(plugin.failure, CodexFailure.cli);
   });
+  test(
+    'install and verification stay local when global listing times out',
+    () async {
+      await plugin.install();
+      expect(plugin.status.value, CodexStatus.installed);
+      expect(cli.reads, 4);
+      expect((cli.registrations, cli.adds), (1, 1));
+    },
+  );
   test('fresh install, retry and update', () async {
     await plugin.install();
     expect(plugin.status.value, CodexStatus.installed);

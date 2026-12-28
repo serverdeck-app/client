@@ -21,6 +21,7 @@ import 'network_traffic.dart';
 final class MonitoringOwner implements Listenable, RuntimeCapability {
   MonitoringOwner({
     required this.historyStore,
+    this.mobileTrust = false,
     required this.operations,
     required this.actor,
     required this.connections,
@@ -39,6 +40,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       if (_active) unawaited(reconcile());
     });
   }
+  final bool mobileTrust;
   final AppOperations operations;
   final MonitoringHistoryStore historyStore;
   final UiActor actor;
@@ -49,6 +51,16 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       return _isSyncAutoBlocked(id);
     } catch (_) {
       return true;
+    }
+  }
+
+  bool _canStart(String id) {
+    try {
+      // Only a successful policy read distinguishes a blocked account
+      // eligible for local verification from an unavailable policy.
+      return !_isSyncAutoBlocked(id) || mobileTrust;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -154,6 +166,8 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       if (expired ||
           _entries.values.any(
             (s) =>
+                s.traffic.waitingForRate(_lastNotification) !=
+                    s.traffic.waitingForRate(at) ||
                 s.traffic.fresh(_lastNotification) != s.traffic.fresh(at) ||
                 s.readings.values.any(
                   (r) => r.isFresh(_lastNotification) != r.isFresh(at),
@@ -255,7 +269,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       state.profile = profile;
       if (_syncBlocked(profile.profileId)) {
         state.job?.cancel();
-        _autoJobs[state]?.cancel();
+        if (!mobileTrust) _autoJobs[state]?.cancel();
         state.baseline = null;
         _invalidateReadings(state, MonitoringReason.sourceUnavailable);
       }
@@ -280,16 +294,27 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
         _persistHistory(state);
       }
     }
+    // A first trust decision invalidates other pending handshakes at this
+    // endpoint. Queue other accounts without spending their one attempt.
+    final pendingEndpoints = <String>{
+      if (mobileTrust)
+        for (final state in _entries.values)
+          if (_autoJobs.containsKey(state) ||
+              _connecting(_connection(state.profile.profileId).state))
+            state.profile.endpointId,
+    };
     for (final profile in profiles) {
       if (!_current(epoch)) return;
       if (_autoBusy() >= 4) break;
       final state = _entries[profile.profileId]!;
       final view = _connection(profile.profileId);
       if (!state.attempted &&
-          !_syncBlocked(profile.profileId) &&
+          !pendingEndpoints.contains(profile.endpointId) &&
+          _canStart(profile.profileId) &&
           !_autoJobs.containsKey(state) &&
           view.state == ConnectionState.disconnected &&
           connections.generation(profile.profileId) == 0) {
+        if (mobileTrust) pendingEndpoints.add(profile.endpointId);
         _startAuto(state, epoch);
       }
     }
@@ -737,20 +762,26 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
     );
   }
 
-  List<NetworkRate> traffic(String id, int revision) {
+  TrafficWindow? _trafficWindow(String id, int revision) {
     final state = _entries[id];
     if (!active ||
         state == null ||
         state.profile.connectionRevision != revision ||
         state.sessionId == null ||
         _syncBlocked(id))
-      return const [];
+      return null;
     final view = _connection(id);
     if (view.state != ConnectionState.connected ||
         view.sessionId != state.sessionId)
-      return const [];
-    return state.traffic.rates(now);
+      return null;
+    return state.traffic;
   }
+
+  List<NetworkRate> traffic(String id, int revision) =>
+      _trafficWindow(id, revision)?.rates(now) ?? const [];
+
+  bool waitingForTraffic(String id, int revision) =>
+      _trafficWindow(id, revision)?.waitingForRate(now) ?? false;
 
   MonitoringSnapshot snapshot(String id) {
     final state = _entries[id], view = _connection(id);

@@ -1,32 +1,16 @@
 part of 'profile_view.dart';
 
-/// Android has connection and trust observations, but no desktop collector.
-class _MobileOverview extends StatelessWidget {
-  const _MobileOverview({required this.panel});
-  final _ProfileViewPanelState panel;
-
-  @override
-  Widget build(BuildContext context) {
-    final config = panel.widget, c = config.controller;
+/// Use the same readings, thresholds, traffic scale and chart builders as desktop.
+extension _MobileOverview on _OverviewBody {
+  Widget _mobileContent() {
+    final c = config.controller;
     final colors = Theme.of(context).extension<BrandColors>()!;
-    final attention = <ProfileView>[],
-        connected = <ProfileView>[],
-        other = <ProfileView>[];
-    var online = 0;
-    for (final profile in c.items) {
-      final status = panel._rowStatus(profile);
-      final active =
-          c.connections[profile.profileId]?.state == ConnectionState.connected;
-      if (active) online++;
-      if (status.tone == DeckTone.warning || status.tone == DeckTone.error) {
-        attention.add(profile);
-      } else if (active) {
-        connected.add(profile);
-      } else {
-        other.add(profile);
-      }
-    }
-    final quick = attention.followedBy(connected).followedBy(other).take(5);
+    final rows = c.items.map(_row).toList();
+    final online = rows.where((r) => r.online).length;
+    final connected = rows.where((r) => r.online && r.rank >= 2);
+    final attention = rows.where((r) => r.rank < 2);
+    final other = rows.where((r) => !r.online && r.rank >= 2);
+    if (!rows.any((r) => r.id == prefs.mobileFocus)) prefs.mobileFocus = null;
     void openServers() => Scaffold.of(context).openDrawer();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -66,7 +50,15 @@ class _MobileOverview extends StatelessWidget {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.only(top: 12, bottom: 24),
               children: [
-                const DeckSectionHeader(title: 'Обзор'),
+                DeckSectionHeader(
+                  title: 'Обзор',
+                  trailing: DeckButton(
+                    onPressed: openServers,
+                    child: const Text('Все серверы'),
+                  ),
+                ),
+                if (config.monitoring case final monitor?)
+                  MonitoringControls(owner: monitor),
                 const SizedBox(height: 12),
                 ?config.runtimeNotice,
                 if (c.error != null) panel._error(c),
@@ -135,15 +127,8 @@ class _MobileOverview extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  DeckSectionHeader(
-                    title: 'Быстрый доступ',
-                    trailing: DeckButton(
-                      onPressed: openServers,
-                      child: const Text('Все серверы'),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  for (final p in quick) panel._server(p, c),
+                  if (c.error == null && config.monitoring != null)
+                    _mobileCharts(rows, config.monitoring!),
                 ],
                 const SizedBox(height: 12),
                 DeckButton(
@@ -161,6 +146,104 @@ class _MobileOverview extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _mobileCharts(List<_ServerRow> rows, MonitoringOwner monitor) {
+    final row =
+        rows.where((r) => r.id == prefs.mobileFocus).firstOrNull ??
+        rows
+            .where(
+              (r) => r.readings.values.any((v) => v.isCritical(monitor.now)),
+            )
+            .firstOrNull ??
+        rows
+            .where((r) => r.readings.isNotEmpty || r.traffic.isNotEmpty)
+            .firstOrNull ??
+        rows.where((r) => r.rank < 2).firstOrNull ??
+        rows.first;
+    final profile = row.profile;
+    final index = rows.indexOf(row);
+    final end = monitor.historyUtcNow;
+    final points = monitor
+        .history(row.id, profile.connectionRevision)
+        .where((p) => p.utcMs > end - 300000 && p.utcMs <= end)
+        .toList();
+    final trafficEnd = monitor.now.inMilliseconds;
+    void move(int delta) =>
+        _focusMobile(rows[(index + delta) % rows.length].id);
+    Widget trend(String label, Widget chart) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 2,
+            child: Text(label, style: Theme.of(context).textTheme.labelLarge),
+          ),
+          Expanded(flex: 5, child: chart),
+        ],
+      ),
+    );
+    return DeckSurface(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  profile.displayName,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              if (rows.length > 1) ...[
+                IconButton(
+                  tooltip: 'Предыдущий сервер',
+                  onPressed: () => move(-1),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                Text('${index + 1} из ${rows.length}'),
+                IconButton(
+                  tooltip: 'Следующий сервер',
+                  onPressed: () => move(1),
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ],
+          ),
+          Text('${profile.username}@${profile.host}:${profile.port}'),
+          const SizedBox(height: 8),
+          Wrap(
+            children: [DeckStatus(label: row.label, tone: row.tone)],
+          ),
+          const SizedBox(height: 12),
+          const DeckSectionHeader(
+            title: 'Нагрузка',
+            description: 'Последние 5 минут',
+          ),
+          for (final kind in MetricKind.values)
+            trend(kind.label, _metric(row, kind, points, end, 100)),
+          const Divider(),
+          for (final incoming in [true, false])
+            trend(
+              incoming ? 'Вход' : 'Выход',
+              _traffic(row, incoming, trafficEnd),
+            ),
+          if (row.traffic.isEmpty &&
+              row.online &&
+              monitor.waitingForTraffic(row.id, profile.connectionRevision))
+            const Text('Для скорости сети нужны два свежих замера.')
+          else if (row.traffic.isEmpty && row.readings.isNotEmpty)
+            const Text(
+              'Скорость сети недоступна. Нет свежих сетевых счётчиков.',
+            ),
+          const SizedBox(height: 10),
+          DeckButton(
+            onPressed: () => _open(row, _ServerSection.monitoring),
+            child: const Text('Мониторинг за час'),
+          ),
+        ],
+      ),
     );
   }
 }

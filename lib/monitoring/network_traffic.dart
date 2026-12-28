@@ -70,6 +70,13 @@ class TrafficWindow {
     _gap = false;
   }
 
+  bool waitingForRate(Duration now) =>
+      _gap &&
+      _previous?.isNotEmpty == true &&
+      _at != null &&
+      now >= _at! &&
+      now - _at! < freshness;
+
   bool fresh(Duration now) =>
       !_gap &&
       _points.isNotEmpty &&

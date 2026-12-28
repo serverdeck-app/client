@@ -79,7 +79,7 @@ void main() {
     expect(platform.epoch, epoch);
     expect(platform.capabilities, PlatformCapabilities.android);
     expect(platform.capabilities.supportsMcp, isFalse);
-    expect(platform.capabilities.supportsMonitoring, isFalse);
+    expect(platform.capabilities.supportsMonitoring, isTrue);
     expect(await platform.availableStorageBytes(), 123456);
     for (final call in calls.where((c) => c.method != 'initialize')) {
       expect((call.arguments as Map)['ownerEpoch'], epoch);

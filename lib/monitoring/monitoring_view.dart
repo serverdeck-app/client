@@ -356,6 +356,9 @@ String _connectionLabel(ConnectionState state) => switch (state) {
   ConnectionState.cancelled => 'Подключение отменено',
   ConnectionState.failed => 'Ошибка подключения',
 };
+String monitoringFailureTitle(MonitoringReason reason) =>
+    _reason(reason, connected: true).$1;
+
 (String, String, String, DeckTone) _reason(
   MonitoringReason reason, {
   required bool connected,

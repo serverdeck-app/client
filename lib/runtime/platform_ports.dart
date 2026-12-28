@@ -21,7 +21,7 @@ enum PlatformCapabilities {
   ),
   android(
     supportsMcp: false,
-    supportsMonitoring: false,
+    supportsMonitoring: true,
     supportsJournals: false,
     supportsConsole: false,
     supportsUpdates: false,

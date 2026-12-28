@@ -1,6 +1,12 @@
 import 'dart:typed_data';
+import 'dart:collection';
 
-import 'package:flutter/material.dart';
+import 'package:serverdeck/monitoring/linux_metrics.dart';
+import 'package:serverdeck/monitoring/monitoring_models.dart';
+
+import '../fixtures/monitoring_widgets.dart';
+
+import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/app.dart';
 import 'package:serverdeck/domain/actor.dart';
@@ -8,6 +14,7 @@ import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/domain/app_operations.dart';
 import 'package:serverdeck/domain/mutation_receipts.dart';
 import 'package:serverdeck/runtime/feature_runtime.dart';
+import 'package:serverdeck/runtime/runtime_view.dart';
 import 'package:serverdeck/runtime/platform_ports.dart';
 import 'package:serverdeck/runtime/runtime_coordinator.dart';
 import 'package:serverdeck/profiles/profile_controller.dart';
@@ -17,6 +24,7 @@ import 'package:serverdeck/ui/deck_components.dart';
 
 import '../fixtures/domain_repository.dart';
 import 'fakes.dart';
+import '../fixtures/monitoring_harness.dart' show MonitoringHarness, mid;
 import '../profiles/profile_list_actions_test.dart' as profiles;
 import '../fixtures/sync_lifecycle.dart' show LifecycleBrowser;
 import '../sync/transport_test.dart' as wire;
@@ -68,6 +76,228 @@ FeatureRuntime _features(
 );
 
 void main() {
+  testWidgets(
+    'Android explains missing network counters while keeping all percentage trends',
+    (tester) async {
+      final w = MonitoringWidgetHarness();
+      addTearDown(w.dispose);
+      final h = w.h;
+      h.add(1, connected: true);
+      h.port.samples[mid(1)] = Queue.of([
+        for (final i in [0, 1])
+          LinuxSample(
+            cpu: CpuCounters([10 * i, 0, 0, 90 * i, 0, 0, 0, 0]),
+            memoryPercent: 40,
+            diskPercent: 50,
+          ),
+      ]);
+      h.owner.setActive(true);
+      await h.owner.reconcile();
+      await w.controller.refresh();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: ProfileViewPanel(
+              controller: w.controller,
+              monitoring: h.owner,
+              pickKey: () async => null,
+              capabilities: PlatformCapabilities.android,
+            ),
+          ),
+        ),
+      );
+      await w.tick(tester, 5);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Нет свежих сетевых счётчиков'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('два свежих замера'), findsNothing);
+      expect(
+        tester
+            .widgetList<DeckResourceTrend>(find.byType(DeckResourceTrend))
+            .map((t) => t.current),
+        [10, 40, 50],
+      );
+      await w.finish(tester);
+    },
+  );
+  testWidgets(
+    'Android unsupported OS reports the terminal reason without promising network rates',
+    (tester) async {
+      final w = MonitoringWidgetHarness();
+      addTearDown(w.dispose);
+      final h = w.h;
+      h.add(1, connected: true);
+      h.port.samples[mid(1)] = Queue.of([
+        const LinuxSample.failed(MonitoringReason.unsupportedOs),
+      ]);
+      h.owner.setActive(true);
+      await h.owner.reconcile();
+      await w.controller.refresh();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: ProfileViewPanel(
+              controller: w.controller,
+              monitoring: h.owner,
+              pickKey: () async => null,
+              capabilities: PlatformCapabilities.android,
+            ),
+          ),
+        ),
+      );
+      await w.tick(tester, 5);
+      await tester.pumpAndSettle();
+      expect(find.text('Мониторинг недоступен для этой ОС'), findsOneWidget);
+      expect(find.textContaining('два свежих замера'), findsNothing);
+      expect(h.port.collected, hasLength(1));
+      await w.finish(tester);
+    },
+  );
+  testWidgets('fresh network alone takes priority over an offline warning', (
+    tester,
+  ) async {
+    final w = MonitoringWidgetHarness();
+    addTearDown(w.dispose);
+    final h = w.h;
+    h.add(1);
+    h.port.views[mid(1)] = const ConnectionView(
+      state: ConnectionState.failed,
+      failureCode: FailureCode.networkError,
+    );
+    h.add(2, connected: true);
+    h.port.samples[mid(2)] = Queue.of([
+      for (final i in [0, 1])
+        LinuxSample(
+          network: {
+            'eth0': (rx: BigInt.from(5000 * i), tx: BigInt.from(2500 * i)),
+          },
+        ),
+    ]);
+    h.owner.setActive(true);
+    await h.owner.reconcile();
+    await w.controller.refresh();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: BrandTheme.dark,
+        home: Scaffold(
+          body: ProfileViewPanel(
+            controller: w.controller,
+            monitoring: h.owner,
+            pickKey: () async => null,
+            capabilities: PlatformCapabilities.android,
+          ),
+        ),
+      ),
+    );
+    await w.tick(tester, 5);
+    await tester.pumpAndSettle();
+    expect(find.text('Host2'), findsOneWidget);
+    expect(find.text('Частичные данные'), findsOneWidget);
+    expect(find.text('Нет свежих данных'), findsNothing);
+    expect(
+      tester
+          .widgetList<DeckResourceTrend>(find.byType(DeckResourceTrend))
+          .map((t) => t.current),
+      [1000, 500],
+    );
+    await w.finish(tester);
+  });
+  testWidgets(
+    'Android overview shows five live trends for one host, drawer selection and hourly history',
+    (tester) async {
+      final w = MonitoringWidgetHarness();
+      addTearDown(w.dispose);
+      final h = w.h;
+      for (final n in [1, 2]) {
+        h.add(n, connected: true);
+        h.port.samples[mid(n)] = Queue.of([
+          for (final interval in [0, 1])
+            LinuxSample(
+              cpu: CpuCounters([
+                20 * interval,
+                0,
+                0,
+                80 * interval,
+                0,
+                0,
+                0,
+                0,
+              ]),
+              memoryPercent: n == 2 ? 90 : 41,
+              diskPercent: 55,
+              network: {
+                'eth0': (
+                  rx: BigInt.from(5000000 * interval),
+                  tx: BigInt.from(2500 * interval),
+                ),
+              },
+            ),
+        ]);
+      }
+      h.owner.setActive(true);
+      await h.owner.reconcile();
+      await w.controller.refresh();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: ProfileViewPanel(
+              controller: w.controller,
+              monitoring: h.owner,
+              pickKey: () async => null,
+              capabilities: PlatformCapabilities.android,
+            ),
+          ),
+        ),
+      );
+      await w.tick(tester, 5);
+      await tester.pumpAndSettle();
+      expect(find.text('Host2'), findsOneWidget);
+      expect(find.text('Host1'), findsNothing);
+      expect(find.text('Быстрый доступ'), findsNothing);
+      expect(find.text('Требуют внимания: 1'), findsOneWidget);
+      final trends = tester.widgetList<DeckResourceTrend>(
+        find.byType(DeckResourceTrend),
+      );
+      expect(trends.map((t) => t.current), [20, 90, 55, 1000000, 500]);
+      expect(find.text('↓ 1 МБ/с'), findsOneWidget);
+      expect(find.text('↑ 500 Б/с'), findsOneWidget);
+      await tester.tap(find.byTooltip('Следующий сервер'));
+      await tester.pumpAndSettle();
+      expect(find.text('Host1'), findsOneWidget);
+      expect(w.controller.selected, isNull);
+      tester
+          .widget<DeckButton>(
+            find.widgetWithText(DeckButton, 'Мониторинг за час'),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(w.controller.selected, mid(1));
+      expect(find.byType(DeckHistory), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Host1'), findsOneWidget);
+      await tester.tap(find.byTooltip('Открыть меню серверов'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(of: find.byType(Drawer), matching: find.text('Host2')),
+      );
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Host2'), findsOneWidget);
+      h.owner.setActive(false);
+      await tester.pumpAndSettle();
+      expect(find.byType(DeckResourceTrend), findsNothing);
+      expect(find.text('Мониторинг на паузе'), findsOneWidget);
+      expect(w.operations.manualConnects, 0);
+      await w.finish(tester);
+    },
+  );
   test(
     'sync registration closes before the first initialize continuation',
     () async {
@@ -143,75 +373,111 @@ void main() {
       expect(platform.restores, 0);
     },
   );
-  testWidgets('mobile profile sections expose software and settings only', (
-    tester,
-  ) async {
-    final operations = profiles.ListOperations();
-    final controller = ProfileController(
-      operations: operations,
-      actor: ActorAuthority(profiles.epoch).ui,
-      newId: () => profiles.profileId,
-      poll: false,
-    );
-    addTearDown(controller.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: BrandTheme.dark,
-        home: Scaffold(
-          body: ProfileViewPanel(
-            controller: controller,
-            pickKey: () async => null,
+  testWidgets(
+    'Android monitoring follows foreground admission and pauses on removal',
+    (tester) async {
+      final runtime = RuntimeCoordinator(
+        platform: _MobilePlatform()..tray = false,
+        store: FakeStore(),
+        epoch: 'owner',
+        capabilities: PlatformCapabilities.android,
+      );
+      final f = MonitoringHarness();
+      addTearDown(runtime.dispose);
+      await runtime.start();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: RuntimeView(
+            runtime: runtime,
+            monitoring: f.owner,
             capabilities: PlatformCapabilities.android,
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Выберите сервер'), findsNothing);
-    expect(find.text('Обзор'), findsOneWidget);
-    expect(find.text('Всего серверов: 1'), findsOneWidget);
-    expect(find.text('Требуют внимания: 1'), findsOneWidget);
-    expect(find.byType(TextField), findsNothing);
-    await tester.tap(find.byTooltip('Открыть меню серверов'));
-    await tester.pumpAndSettle();
-    expect(find.byType(Drawer), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'absent');
-    await tester.pumpAndSettle();
-    expect(find.text('Серверы не найдены'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'Fixture');
-    await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.byType(Drawer),
-        matching: find.text('Fixture server'),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.widget<DeckTabs>(find.byType(DeckTabs)).labels, [
-      'ПО',
-      'Настройки',
-    ]);
-    expect(find.text('Настройки'), findsOneWidget);
-    for (final label in ['Журналы', 'Задания', 'Мониторинг', 'Консоль']) {
-      expect(find.text(label), findsNothing);
-    }
-    expect(find.text('Добавить сервер'), findsNothing);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(controller.selected, isNull);
-    expect(find.text('Добавить сервер'), findsOneWidget);
-    expect(find.text('Обзор'), findsOneWidget);
-    expect(find.byType(Drawer), findsNothing);
-    await tester.tap(find.text('Все серверы'));
-    await tester.pumpAndSettle();
-    expect(find.text('Fixture'), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(find.byType(Drawer), findsNothing);
-    expect(controller.selected, isNull);
-    expect(operations.connects, 0);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      );
+      expect(f.owner.active, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      expect(f.owner.active, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      expect(f.owner.active, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(f.owner.active, isFalse);
+      await runtime.requestExit();
+      await tester.runAsync(f.dispose);
+    },
+  );
+  testWidgets(
+    'mobile profile sections expose monitoring, software and settings',
+    (tester) async {
+      final operations = profiles.ListOperations();
+      final controller = ProfileController(
+        operations: operations,
+        actor: ActorAuthority(profiles.epoch).ui,
+        newId: () => profiles.profileId,
+        poll: false,
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(
+            body: ProfileViewPanel(
+              controller: controller,
+              pickKey: () async => null,
+              capabilities: PlatformCapabilities.android,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Выберите сервер'), findsNothing);
+      expect(find.text('Обзор'), findsOneWidget);
+      expect(find.text('Всего серверов: 1'), findsOneWidget);
+      expect(find.text('Требуют внимания: 1'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.byTooltip('Открыть меню серверов'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Drawer), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'absent');
+      await tester.pumpAndSettle();
+      expect(find.text('Серверы не найдены'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Fixture');
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Drawer),
+          matching: find.text('Fixture server'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<DeckTabs>(find.byType(DeckTabs)).labels, [
+        'ПО',
+        'Мониторинг',
+        'Настройки',
+      ]);
+      expect(find.text('Настройки'), findsOneWidget);
+      for (final label in ['Журналы', 'Задания', 'Консоль']) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(find.text('Добавить сервер'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(controller.selected, isNull);
+      expect(find.text('Добавить сервер'), findsOneWidget);
+      expect(find.text('Обзор'), findsOneWidget);
+      expect(find.byType(Drawer), findsNothing);
+      await tester.tap(find.text('Все серверы'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fixture'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(Drawer), findsNothing);
+      expect(controller.selected, isNull);
+      expect(operations.connects, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
   test(
     'mobile shared owners use one canonical repository with no desktop owners',
     () async {
@@ -224,9 +490,9 @@ void main() {
       expect(identical(f.software.repository, repository), isTrue);
       expect(identical(f.trust.repository, repository), isTrue);
       expect(f.capabilities, PlatformCapabilities.android);
+      expect(f.monitoringOwner!.historyStore, same(repository));
       expect([
         f.grantOwner,
-        f.monitoringOwner,
         f.journalsOwner,
         f.consoleOwner,
         f.terminalSettings,

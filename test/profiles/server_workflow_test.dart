@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import '../fixtures/monitoring_harness.dart' show MonitoringHarness;
+
+import 'package:serverdeck/monitoring/monitoring_owner.dart';
+
 import 'package:flutter/services.dart' show SystemChannels;
 
 import 'package:flutter/material.dart' hide ConnectionState;
@@ -83,6 +87,7 @@ final class WorkflowOperations extends Fake implements AppOperations {
   );
   bool failConnectionRead = false;
   bool failTrustRead = false;
+  bool confirmKnown = false;
   @override
   Future<OperationResult<ConnectionView>> getConnection(
     Actor actor,
@@ -196,6 +201,7 @@ final class WorkflowOperations extends Fake implements AppOperations {
       );
     } else {
       challenge = TrustChallenge(
+        confirmKnown: confirmKnown,
         kind:
             connectTrustKind ?? (changed ? TrustKind.replace : TrustKind.first),
         nonce: nonce,
@@ -483,6 +489,7 @@ Future<ProfileController> mount(
   WidgetTester tester,
   WorkflowOperations operations, {
   Future<void> Function()? applicationSettings,
+  MonitoringOwner? monitoring,
   PlatformCapabilities capabilities = PlatformCapabilities.windows,
 }) async {
   var counter = 10;
@@ -502,6 +509,7 @@ Future<ProfileController> mount(
           controller: controller,
           pickKey: () async => null,
           onApplicationSettings: applicationSettings,
+          monitoring: monitoring,
           capabilities: capabilities,
         ),
       ),
@@ -543,7 +551,200 @@ Future<void> finish(WidgetTester tester) async {
 
 void main() {
   testWidgets(
-    'Android quick access prioritizes alerts and sessions, drawer searches all profiles',
+    'Android trusts the challenge purpose when separate trust reads fail',
+    (tester) async {
+      final monitor = MonitoringHarness();
+      addTearDown(monitor.dispose);
+      monitor.owner.setActive(true);
+      final ops = WorkflowOperations()
+        ..failTrustRead = true
+        ..confirmKnown = true
+        ..pin = 'SHA256:first-public';
+      ops.profile = ops.make();
+      await ops.connect(
+        ActorAuthority(epoch).ui,
+        profileId,
+        expectedRevision: 1,
+      );
+      final c = await mount(
+        tester,
+        ops,
+        capabilities: PlatformCapabilities.android,
+        monitoring: monitor.owner,
+      );
+      expect(c.trusts, isEmpty);
+      expect(find.text('Подтвердить вход на сервер?'), findsOneWidget);
+      expect(find.text('Принять ключ'), findsNothing);
+      ops.failTrustRead = false;
+      await c.refresh();
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+      await tester.tap(find.text('Подтвердить вход'));
+      await tester.pumpAndSettle();
+      expect(ops.accepts, 1);
+      await finish(tester);
+      await monitor.owner.stopAdmission();
+    },
+  );
+  for (final atPhrase in [false, true]) {
+    testWidgets(
+      'Android cancellation during a read failure targets the original attempt, phrase=$atPhrase',
+      (tester) async {
+        final monitor = MonitoringHarness();
+        addTearDown(monitor.dispose);
+        monitor.owner.setActive(true);
+        final ops = WorkflowOperations()..requirePhrase = true;
+        ops.profile = ops.make();
+        await ops.connect(
+          ActorAuthority(epoch).ui,
+          profileId,
+          expectedRevision: 1,
+        );
+        final c = await mount(
+          tester,
+          ops,
+          capabilities: PlatformCapabilities.android,
+          monitoring: monitor.owner,
+        );
+        if (atPhrase) {
+          await tester.tap(find.text('Принять ключ').last);
+          await tester.pumpAndSettle();
+          await tester.enterText(find.byType(TextField), 'synthetic-phrase');
+        }
+        ops.failConnectionRead = true;
+        await c.refresh();
+        await tester.pumpAndSettle();
+        expect(c.connections[profileId], isNull);
+        final submit = find.widgetWithText(
+          DeckButton,
+          atPhrase ? 'Продолжить' : 'Принять ключ',
+        );
+        expect(tester.widget<DeckButton>(submit).onPressed, isNull);
+        expect(find.byType(Dialog), findsOneWidget);
+        ops.failConnectionRead = false;
+        await c.refresh();
+        await tester.pumpAndSettle();
+        expect(tester.widget<DeckButton>(submit).onPressed, isNotNull);
+        expect(find.byType(Dialog), findsOneWidget);
+        ops.failConnectionRead = true;
+        await c.refresh();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Отмена').last);
+        await tester.pumpAndSettle();
+        expect(ops.cancels, 1);
+        expect(ops.accepts, atPhrase ? 1 : 0);
+        expect(ops.phrases, 0);
+        ops.failConnectionRead = false;
+        await c.refresh();
+        await tester.pumpAndSettle();
+        expect(find.byType(Dialog), findsNothing);
+        expect(c.connections[profileId]!.state, ConnectionState.cancelled);
+        await finish(tester);
+        await monitor.owner.stopAdmission();
+      },
+    );
+  }
+  testWidgets(
+    'Android trusts the fresh details request while list reads lag behind',
+    (tester) async {
+      final monitor = MonitoringHarness();
+      addTearDown(monitor.dispose);
+      monitor.owner.setActive(true);
+      final ops = WorkflowOperations();
+      ops.profile = ops.make();
+      final c = await mount(
+        tester,
+        ops,
+        capabilities: PlatformCapabilities.android,
+        monitoring: monitor.owner,
+      );
+      await tester.tap(find.byTooltip('Открыть меню серверов'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Drawer),
+          matching: find.text('Synthetic server'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      ops.failConnectionRead = true;
+      ops.failTrustRead = true;
+      await ops.connect(
+        ActorAuthority(epoch).ui,
+        profileId,
+        expectedRevision: 1,
+      );
+      await c.refresh();
+      await tester.pumpAndSettle();
+      expect(c.connections[profileId], isNull);
+      expect(c.details!.trust.challenge, isNotNull);
+      expect(ops.cancels, 0);
+      expect(find.text('Принять ключ сервера SSH?'), findsOneWidget);
+      await tester.tap(find.text('Принять ключ').last);
+      await tester.pumpAndSettle();
+      expect(ops.accepts, 1);
+      expect(ops.cancels, 0);
+      await finish(tester);
+      await monitor.owner.stopAdmission();
+    },
+  );
+  for (final approve in [true, false]) {
+    testWidgets(
+      'Android home offers SSH trust and continues without selecting a profile, approve=$approve',
+      (tester) async {
+        final monitor = MonitoringHarness();
+        addTearDown(monitor.dispose);
+        monitor.owner.setActive(true);
+        final ops = WorkflowOperations()..requirePhrase = true;
+        ops.profile = ops.make();
+        await ops.connect(
+          ActorAuthority(epoch).ui,
+          profileId,
+          expectedRevision: 1,
+        );
+        final c = await mount(
+          tester,
+          ops,
+          capabilities: PlatformCapabilities.android,
+          monitoring: monitor.owner,
+        );
+        expect(find.text('Принять ключ сервера SSH?'), findsOneWidget);
+        expect(c.selected, isNull);
+        await tester.tap(find.text(approve ? 'Принять ключ' : 'Отмена').last);
+        await tester.pumpAndSettle();
+        expect(ops.accepts, approve ? 1 : 0);
+        expect(ops.cancels, approve ? 0 : 1);
+        if (approve) {
+          expect(
+            find.textContaining('Парольная фраза приватного ключа'),
+            findsOneWidget,
+          );
+          await tester.enterText(find.byType(TextField), 'synthetic-phrase');
+          ops.failConnectionRead = true;
+          await c.refresh();
+          await tester.pumpAndSettle();
+          expect(ops.cancels, 0);
+          expect(find.byType(TextField), findsOneWidget);
+          ops.failConnectionRead = false;
+          await c.refresh();
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<TextField>(find.byType(TextField)).controller!.text,
+            'synthetic-phrase',
+          );
+          await tester.tap(find.text('Продолжить'));
+          await tester.pumpAndSettle();
+          expect(ops.phrases, 1);
+        }
+        expect(ops.connects, 1);
+        expect(c.selected, isNull);
+        await finish(tester);
+        await monitor.owner.stopAdmission();
+      },
+    );
+  }
+  testWidgets(
+    'Android summary counts alerts and sessions, only the drawer lists profiles',
     (tester) async {
       final ops = OverviewOperations()..pin = 'SHA256:public-pin';
       var settings = 0;
@@ -558,9 +759,9 @@ void main() {
       expect(find.text('Всего серверов: 7'), findsOneWidget);
       expect(find.text('Онлайн: 1'), findsOneWidget);
       expect(find.text('Требуют внимания: 1'), findsOneWidget);
-      expect(find.text('Связь потеряна'), findsOneWidget);
-      expect(find.text('Node 6'), findsOneWidget);
-      expect(find.text('Node 7'), findsOneWidget);
+      expect(find.text('Быстрый доступ'), findsNothing);
+      expect(find.text('Node 6'), findsNothing);
+      expect(find.text('Node 7'), findsNothing);
       expect(find.text('Node 5'), findsNothing);
       await tester.tap(find.byTooltip('Открыть меню серверов'));
       await tester.pumpAndSettle();
@@ -644,6 +845,8 @@ void main() {
           ops,
           capabilities: PlatformCapabilities.android,
         );
+        await tester.tap(find.byTooltip('Открыть меню серверов'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Synthetic server'));
         await tester.pumpAndSettle();
         await chooseProfileAction(tester, 'Изменить профиль');
@@ -732,6 +935,10 @@ void main() {
         ops.profile = ops.make();
         await mount(tester, ops, capabilities: capabilities);
         expect(find.text('Подключиться'), findsNothing);
+        if (capabilities == PlatformCapabilities.android) {
+          await tester.tap(find.byTooltip('Открыть меню серверов'));
+          await tester.pumpAndSettle();
+        }
         await tester.tap(find.text('Synthetic server'));
         await tester.pumpAndSettle();
         expect(find.text('Задания'), findsNothing);
@@ -760,7 +967,7 @@ void main() {
         final tabs = tester.widget<DeckTabs>(find.byType(DeckTabs));
         expect(tabs.selected, 0);
         if (capabilities == PlatformCapabilities.android) {
-          expect(tabs.labels, ['ПО', 'Настройки']);
+          expect(tabs.labels, ['ПО', 'Мониторинг', 'Настройки']);
         }
         await finish(tester);
       },
