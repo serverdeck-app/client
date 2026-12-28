@@ -307,3 +307,12 @@ jobs:
           }
           gh release upload $env:GITHUB_REF_NAME output/android/ServerDeck-android.apk output/android/ServerDeck-android.apk.sha256
           if($LASTEXITCODE) { throw 'Android publication failed' }
+
+  website:
+    if: github.ref_type == 'tag'
+    needs: [publish, attach-android]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/website.yml
+    with:
+      tag: ${{ github.ref_name }}
