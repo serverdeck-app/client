@@ -6,10 +6,12 @@ import '../domain/actor.dart';
 import '../runtime/background_timing.dart';
 import '../domain/models.dart';
 import 'grant_owner.dart';
+import 'codex_plugin.dart';
 
 final class McpSettingsController extends ChangeNotifier {
   McpSettingsController({
     required this.owner,
+    this.codex,
     required this.actor,
     required this.retryTransport,
     required this.transportError,
@@ -22,6 +24,7 @@ final class McpSettingsController extends ChangeNotifier {
       );
   }
   final GrantOwner owner;
+  final CodexPlugin? codex;
   final UiActor actor;
   final Future<void> Function() retryTransport;
   final String? Function() transportError;

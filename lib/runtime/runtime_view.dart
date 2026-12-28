@@ -125,6 +125,7 @@ class _RuntimeViewState extends State<RuntimeView> {
     if (f.grantOwner != null)
       _settings ??= McpSettingsController(
         owner: f.grantOwner!,
+        codex: f.codex,
         actor: f.actors.ui,
         retryTransport: f.retryMcp,
         transportError: () => f.mcpError,
@@ -205,7 +206,6 @@ class _RuntimeViewState extends State<RuntimeView> {
     final session = _applicationSettings;
     await session.show(
       context,
-      fullscreen: widget.capabilities == PlatformCapabilities.android,
       updateActivity: widget.capabilities.supportsUpdates
           ? runtime.updateActivity
           : null,

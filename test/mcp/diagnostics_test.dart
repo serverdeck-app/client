@@ -2,6 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/mcp/settings_controller.dart';
 import 'package:serverdeck/mcp/settings_view.dart';
+import 'package:serverdeck/mcp/codex_plugin.dart';
+import 'package:serverdeck/ui/deck_components.dart';
+
+import 'codex_plugin_test.dart' show FakeCodex;
+
+import 'dart:async';
+
 import 'package:serverdeck/theme/brand_theme.dart';
 
 import '../fixtures/feature_harness.dart';
@@ -10,6 +17,45 @@ import 'package:serverdeck/operations/models.dart';
 import 'package:serverdeck/domain/models.dart';
 
 void main() {
+  testWidgets('plugin install requires no MCP access or second click', (
+    tester,
+  ) async {
+    final h = FeatureHarness();
+    final cli = FakeCodex()..wait = Completer();
+    final plugin = CodexPlugin('data', cli: cli, publish: (_) async {});
+    final c = McpSettingsController(
+      owner: h.grants,
+      actor: h.actors.ui,
+      retryTransport: () async {},
+      transportError: () => null,
+      poll: false,
+      codex: plugin,
+    );
+    final enabled = c.enabled;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: BrandTheme.dark,
+        home: Scaffold(body: McpSettingsView(controller: c)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final button = find.widgetWithText(
+      DeckButton,
+      'Установить или обновить плагин Codex',
+    );
+    await tester.tap(button);
+    await tester.pump();
+    expect(tester.widget<DeckButton>(button).onPressed, isNull);
+    cli.wait!.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Плагин установлен.'), findsOneWidget);
+    expect(c.enabled, enabled);
+    expect(await h.grants.list(h.actors.ui), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    c.dispose();
+    await plugin.dispose();
+    await h.dispose();
+  });
   testWidgets(
     'MCP settings show local capacity, scope and sanitized failures',
     (tester) async {

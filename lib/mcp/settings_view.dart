@@ -6,6 +6,8 @@ import '../ui/deck_components.dart';
 import '../domain/error_presentation.dart';
 import 'settings_controller.dart';
 import 'configuration_view.dart';
+import 'codex_bundle.dart';
+import 'codex_plugin.dart';
 
 class McpSettingsView extends StatefulWidget {
   const McpSettingsView({super.key, required this.controller});
@@ -67,6 +69,37 @@ class _McpSettingsViewState extends State<McpSettingsView> {
         child: DeckFormSection(
           title: 'Доступ MCP',
           children: [
+            if (c.codex case final plugin?)
+              ValueListenableBuilder(
+                valueListenable: plugin.status,
+                builder: (context, state, _) => DeckNotice(
+                  title: 'ServerDeck для Codex · $codexVersion',
+                  tone: switch (state) {
+                    CodexStatus.failed => DeckTone.error,
+                    CodexStatus.running => DeckTone.running,
+                    CodexStatus.idle => DeckTone.neutral,
+                    _ => DeckTone.success,
+                  },
+                  message: switch (state) {
+                    CodexStatus.idle => 'Шесть навыков для учёта, диагностики, журналов, установки, обновления и удаления ПО. Требуется Codex CLI.',
+                    CodexStatus.running => 'Проверяем и устанавливаем плагин…',
+                    CodexStatus.failed => plugin.failure!.message,
+                    CodexStatus.installed =>
+                      'Плагин установлен. Откройте новый диалог Codex.',
+                    CodexStatus.present =>
+                      'Плагин уже установлен. Откройте новый диалог Codex.',
+                  },
+                  nextStep: 'Доступ к серверам подключается отдельно. Для работы навыков включите MCP и настройте клиента Codex.',
+                  actions: [
+                    DeckButton(
+                      onPressed: state == CodexStatus.running
+                          ? null
+                          : plugin.install,
+                      child: const Text('Установить или обновить плагин Codex'),
+                    ),
+                  ],
+                ),
+              ),
             SwitchListTile(
               title: const Text('Разрешить MCP'),
               subtitle: const Text(

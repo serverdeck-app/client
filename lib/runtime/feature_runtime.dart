@@ -18,6 +18,7 @@ import '../domain/mutation_receipts.dart';
 import '../domain/owned_app_operations.dart';
 import '../domain/receipt_book.dart';
 import '../mcp/grant_owner.dart';
+import '../mcp/codex_plugin.dart';
 import '../mcp/pipe_adapter.dart';
 import '../mcp/router.dart';
 import '../mcp/tool_schemas.dart';
@@ -270,7 +271,9 @@ final class FeatureRuntime implements RuntimeCapability {
     );
     _buildInteractive();
     updates = UpdateOwner(port: updatePort, currentVersion: context.release);
+    codex = CodexPlugin(_dataRoot, activity: updateActivity);
     _capabilities.insertAll(1, [
+      codex!,
       commands,
       consoles,
       consoleSettings,
@@ -334,6 +337,7 @@ final class FeatureRuntime implements RuntimeCapability {
   OperationOwner? get commandOwner =>
       capabilities.supportsMcp ? commands : null;
   GrantOwner? get grantOwner => capabilities.supportsMcp ? grants : null;
+  CodexPlugin? codex;
   MonitoringOwner? get monitoringOwner =>
       capabilities.supportsMonitoring ? monitoring : null;
   JournalsOwner? get journalsOwner =>

@@ -1,7 +1,7 @@
 name: serverdeck
 description: ServerDeck brand and shared component library.
 publish_to: none
-version: 0.3.46
+version: 0.3.47
 environment:
   sdk: '>=3.13.5 <4.0.0'
 dependencies:
@@ -33,6 +33,8 @@ flutter:
     - assets/third_party/mlkem-native-LICENSE.txt
   uses-material-design: true
   assets:
+    - path: assets/codex.json
+      platforms: [windows, macos, linux]
     - assets/mcp/tools.json
     - assets/brand/fonts/OFL.txt
     - assets/brand/fonts/OFL-NotoSansSC.txt
