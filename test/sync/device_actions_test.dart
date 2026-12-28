@@ -8,7 +8,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/sync/device_view.dart';
-import 'package:serverdeck/sync/account_view.dart' show SyncAccountView;
+import 'package:serverdeck/sync/account_view.dart'
+    show AccountSection, SyncAccountView;
 import 'package:serverdeck/sync/sync_http.dart';
 import 'package:serverdeck/sync/sync_owner.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
@@ -468,6 +469,38 @@ void main() {
   );
 
   testWidgets(
+    'reopened devices recover actions when previous cleanup finishes',
+    (t) async {
+      final h = await harness(t);
+      final release = Completer<void>();
+      await t.runAsync(() async {
+        final id = await h.local.feature.create();
+        await h.local.remote([h.local.stored(id)], pending: true);
+        await h.lifecycle.disconnect(await h.lifecycle.preview());
+      });
+      await show(t, h);
+      await tap(t, 'sync-detached-preview');
+      await tap(t, 'sync-detached-consent');
+      h.local.feature.repository.beforeWrite = () => release.future;
+      await tap(t, 'sync-detached-delete');
+      expect(h.lifecycle.busy, isTrue);
+      await t.pumpWidget(const SizedBox.shrink());
+      await show(t, h);
+      expect(enabled(t, 'sync-cache-reclaim'), isFalse);
+      expect(key('sync-detached-consent'), findsNothing);
+      h.local.feature.repository.beforeWrite = null;
+      await t.runAsync(() async {
+        release.complete();
+        await h.lifecycle.drain();
+      });
+      await t.pumpAndSettle();
+      expect(enabled(t, 'sync-cache-reclaim'), isTrue);
+      expect(key('sync-detached-consent'), findsNothing);
+      await finish(t, h);
+    },
+  );
+
+  testWidgets(
     'detached intent requires explicit discard and does not delete current profiles',
     (t) async {
       final h = await harness(t);
@@ -635,13 +668,14 @@ void main() {
     'legacy rebind offers explicit ServerDeck login without automatic requests',
     (t) async {
       final h = await harness(t);
-      await t.pumpWidget(
+      Future<void> showSection(AccountSection section) => t.pumpWidget(
         MaterialApp(
           theme: BrandTheme.dark,
           home: Scaffold(
             body: SingleChildScrollView(
               child: SyncAccountView(
                 owner: h.owner,
+                section: section,
                 platform: 'windows',
                 defaultDeviceName: 'Desktop',
               ),
@@ -649,11 +683,29 @@ void main() {
           ),
         ),
       );
+      await showSection(AccountSection.account);
       await t.pumpAndSettle();
+      final accountId = find.text(h.owner.view.accountId!);
+      final deviceId = find.text(h.owner.view.deviceId!);
+      expect(accountId, findsNothing);
+      expect(deviceId, findsNothing);
+      expect(key('sync-logout'), findsNothing);
+      final ids = find.text('Идентификаторы');
+      await t.ensureVisible(ids);
+      await t.tap(ids);
+      await t.pumpAndSettle();
+      expect(accountId, findsOneWidget);
+      expect(deviceId, findsOneWidget);
+      await showSection(AccountSection.devices);
+      await t.pumpAndSettle();
+      expect(find.text('Управление аккаунтом'), findsOneWidget);
       expect(key('sync-next-origin'), findsNothing);
       await tap(t, 'sync-rebind-preview');
       await tap(t, 'sync-disconnect-consent');
       await tap(t, 'sync-disconnect-confirm');
+      expect(key('sync-login'), findsNothing);
+      await showSection(AccountSection.account);
+      await t.pumpAndSettle();
       expect(key('sync-service-origin'), findsNothing);
       expect(key('sync-enable-consent'), findsNothing);
       expect(enabled(t, 'sync-login'), isTrue);

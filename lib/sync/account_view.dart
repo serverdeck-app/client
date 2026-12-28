@@ -303,6 +303,52 @@ bool _loginInProgress(SyncAuthPhase phase) => {
   SyncAuthPhase.protecting,
 }.contains(phase);
 
+enum AccountSection {
+  account('Аккаунт', Icons.person_outline),
+  sync('Синхронизация', Icons.sync),
+  devices('Устройства', Icons.devices_outlined);
+
+  const AccountSection(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+/// The Android subpage stays mounted while the account changes underneath it.
+class SyncDetailsView extends StatelessWidget {
+  const SyncDetailsView({
+    super.key,
+    required this.owner,
+    required this.platform,
+  });
+  final SyncOwner owner;
+  final String platform;
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<SyncAuthView>(
+    stream: owner.changes,
+    builder: (_, _) {
+      if (owner.view.phase != SyncAuthPhase.signedIn) {
+        return const DeckNotice(
+          title: 'Синхронизация недоступна',
+          message: 'Проверьте вход в разделе «Аккаунт».',
+        );
+      }
+      final cycle = owner.cycle;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SyncRecoveryView(owner: owner.vault, platform: platform),
+          const Divider(height: 32),
+          if (cycle != null)
+            SyncStatusView(owner: cycle)
+          else
+            const DeckStatus(label: 'Сведения об обмене пока недоступны.'),
+        ],
+      );
+    },
+  );
+}
+
 /// C02/C03/C10/C11/C13/C17/C18 account section around the C24 recovery/choice flow.
 /// Closing a view cancels only its unfinished login, never a running sync cycle.
 class SyncAccountView extends StatefulWidget {
@@ -311,11 +357,11 @@ class SyncAccountView extends StatefulWidget {
     required this.owner,
     required this.platform,
     required this.defaultDeviceName,
-    this.separateDevices = false,
+    this.section = AccountSection.account,
   });
   final SyncOwner owner;
   final String platform, defaultDeviceName;
-  final bool separateDevices;
+  final AccountSection section;
   @override
   State<SyncAccountView> createState() => _SyncAccountViewState();
 }
@@ -455,6 +501,12 @@ class _SyncAccountViewState extends State<SyncAccountView> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.section == AccountSection.devices) {
+      return SyncDeviceView(owner: widget.owner);
+    }
+    if (widget.section == AccountSection.sync) {
+      return SyncDetailsView(owner: widget.owner, platform: widget.platform);
+    }
     final view = widget.owner.view;
     final inProgress =
         _loginInProgress(view.phase) ||
@@ -472,7 +524,7 @@ class _SyncAccountViewState extends State<SyncAccountView> {
     final origin = _loginOrigin;
     if (origin == null) {
       return const DeckFormSection(
-        title: 'Аккаунт и синхронизация',
+        title: 'Аккаунт',
         children: [
           DeckNotice(
             message: 'Не удалось прочитать адрес связанного сервиса. Вход заблокирован. Локальные данные сохранены.',
@@ -492,13 +544,13 @@ class _SyncAccountViewState extends State<SyncAccountView> {
                   : 'Подтвердите подключение этого устройства в браузере.',
             SyncAuthPhase.protecting => 'Сохраняем защищённый вход…',
             SyncAuthPhase.signedIn => 'Вход выполнен.',
-            SyncAuthPhase.disconnectRequired => 'Выход не завершён. Локальные данные сохранены. Завершите выход в управлении аккаунтом.',
+            SyncAuthPhase.disconnectRequired => 'Выход не завершён. Локальные данные сохранены. Завершите выход в разделе «Устройства».',
             SyncAuthPhase.loginRequired =>
               view.errorCode == null
                   ? 'Для синхронизации нужен вход.'
                   : _authError(view.errorCode),
             SyncAuthPhase.revoked => 'Доступ устройства отозван. Локальные SSH-данные сохранены; при компрометации замените их на серверах.',
-            SyncAuthPhase.vaultReset => 'Хранилище сброшено. Для синхронизации нужно подключиться к новому хранилищу. Локальные данные сохранены.',
+            SyncAuthPhase.vaultReset => 'Хранилище сброшено. Для синхронизации подключитесь к новому хранилищу в разделе «Устройства». Локальные данные сохранены.',
             SyncAuthPhase.paused =>
               widget.owner.hasPendingLogin
                   ? 'Вход приостановлен. Продолжим после возврата из браузера.'
@@ -506,7 +558,7 @@ class _SyncAccountViewState extends State<SyncAccountView> {
             SyncAuthPhase.error => _authError(view.errorCode),
           };
     return DeckFormSection(
-      title: 'Аккаунт и синхронизация',
+      title: 'Аккаунт',
       children: [
         DeckStatus(
           label: message,
@@ -523,14 +575,19 @@ class _SyncAccountViewState extends State<SyncAccountView> {
         if (!_restoring && view.phase == SyncAuthPhase.signedIn)
           _SyncSummary(owner: widget.owner),
         if (_error != null) DeckNotice(message: _error!, tone: DeckTone.error),
-        if (widget.separateDevices && view.phase == SyncAuthPhase.signedIn)
-          SyncRecoveryView(
-            owner: widget.owner.vault,
-            platform: widget.platform,
+        if (view.phase == SyncAuthPhase.signedIn)
+          StreamBuilder<SyncVaultView>(
+            stream: widget.owner.vault.changes,
+            builder: (_, _) =>
+                widget.owner.vault.view.phase == SyncVaultPhase.ready
+                ? const SizedBox.shrink()
+                : SyncRecoveryView(
+                    owner: widget.owner.vault,
+                    platform: widget.platform,
+                  ),
           ),
-        if (widget.platform == 'android' &&
-            (view.accountId != null || view.deviceId != null))
-          ExpansionTile(
+        if (view.accountId != null || view.deviceId != null)
+          DeckExpander(
             key: ValueKey((widget.owner, view.accountId, view.deviceId)),
             tilePadding: EdgeInsets.zero,
             title: const Text('Идентификаторы'),
@@ -548,13 +605,10 @@ class _SyncAccountViewState extends State<SyncAccountView> {
                   selectable: true,
                 ),
             ],
-          )
-        else ...[
-          if (view.accountId != null)
-            DeckKeyValue(label: 'Аккаунт', value: view.accountId!),
-          if (view.deviceId != null)
-            DeckKeyValue(label: 'Это устройство', value: view.deviceId!),
-        ],
+          ),
+        if (widget.owner.lifecycle != null &&
+            view.phase == SyncAuthPhase.signedIn)
+          const Text('Выход и смена аккаунта доступны в разделе «Устройства».'),
         if (canLogin || inProgress) ...[
           DeckTextField(
             key: const ValueKey('sync-device-name'),
@@ -618,17 +672,6 @@ class _SyncAccountViewState extends State<SyncAccountView> {
             ],
           ),
         ],
-        if (!widget.separateDevices && widget.owner.lifecycle != null)
-          SyncDeviceView(owner: widget.owner),
-        if (view.phase == SyncAuthPhase.signedIn) ...[
-          if (!widget.separateDevices)
-            SyncRecoveryView(
-              owner: widget.owner.vault,
-              platform: widget.platform,
-            ),
-          if (widget.owner.cycle != null)
-            SyncStatusView(owner: widget.owner.cycle!),
-        ],
       ],
     );
   }
@@ -655,13 +698,13 @@ class _SyncSummary extends StatelessWidget {
           SyncVaultPhase.unavailable => 'Хранилище пока недоступно.',
           SyncVaultPhase.ready => switch (phase) {
             SyncCyclePhase.conflict =>
-              'Конфликт данных. Проверьте план и выберите набор ниже.',
-            SyncCyclePhase.consent => 'Подтвердите синхронизацию ниже.',
+              'Конфликт данных. Выберите набор в разделе «Синхронизация».',
+            SyncCyclePhase.consent =>
+              'Подтвердите обмен в разделе «Синхронизация».',
             SyncCyclePhase.offlinePending =>
               'Ожидается отправка изменений или повторная сверка.',
             SyncCyclePhase.synced => 'Синхронизация завершена.',
-            SyncCyclePhase.error =>
-              'Синхронизация остановлена. Проверьте причину ниже.',
+            SyncCyclePhase.error => 'Синхронизация остановлена. Проверьте причину в разделе «Синхронизация».',
             SyncCyclePhase.paused => 'Синхронизация на паузе.',
             SyncCyclePhase.checking => 'Идёт сверка данных.',
             SyncCyclePhase.publishing => 'Идёт отправка данных.',

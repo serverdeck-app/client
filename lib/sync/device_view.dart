@@ -94,6 +94,17 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
     _clear = _discard = _consent = _discardConsent = false;
     _binding = _identity();
     final owner = widget.owner;
+    // A previous page may still be finishing a local operation. Its completion
+    // need not change auth state, so refresh availability independently.
+    final life = owner.lifecycle;
+    if (life != null && life.busy) {
+      final work = _work;
+      unawaited(
+        life.drain().then((_) {
+          if (_current(owner, work)) setState(() {});
+        }),
+      );
+    }
     _subscription = owner.changes.listen((_) {
       if (!mounted || !identical(owner, widget.owner)) return;
       final binding = _identity();
@@ -292,13 +303,12 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
     );
     final preview = _preview, detached = _detached, result = _result;
     return DeckFormSection(
-      title: 'Устройства и управление аккаунтом',
+      title: 'Доступ устройств',
       children: [
-        Text(
-          widget.mobile
-              ? 'Отзыв остановит синхронизацию. Скачанные данные могут остаться. При утечке замените пароли и ключи SSH на серверах.'
-              : 'Отзыв запрещает будущую синхронизацию, но не гарантирует удаление уже скачанных данных. При компрометации замените SSH-пароли и ключи на серверах.',
-        ),
+        if (!bound && result == null)
+          const DeckStatus(
+            label: 'Чтобы увидеть подключённые устройства, войдите в разделе «Аккаунт».',
+          ),
         if (_error != null) DeckNotice(message: _error!, tone: DeckTone.error),
         if (_notice != null) DeckNotice(message: _notice!),
         if (phase == SyncAuthPhase.revoked)
@@ -314,6 +324,12 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
           const DeckNotice(
             message: 'Завершите локальный выход: выберите сохранение или удаление локальных данных. Повторный вход пока заблокирован.',
             tone: DeckTone.warning,
+          ),
+        if (bound)
+          Text(
+            widget.mobile
+                ? 'Отзыв остановит синхронизацию. Скачанные данные могут остаться. При утечке замените пароли и ключи SSH на серверах.'
+                : 'Отзыв запрещает будущую синхронизацию, но не гарантирует удаление уже скачанных данных. При компрометации замените SSH-пароли и ключи на серверах.',
           ),
         if (bound)
           DeckActions(
@@ -370,6 +386,8 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
               ],
             ),
         ],
+        if (bound || preview != null || result != null)
+          const DeckSectionHeader(title: 'Управление аккаунтом'),
         if (bound && life != null && preview == null)
           DeckActions(
             children: [
@@ -570,6 +588,14 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
             onPressed: ready ? () => _web(origin: _leftOrigin) : null,
             child: const Text('Проверить прежний сервис в браузере'),
           ),
+        if (bound)
+          Text(
+            widget.mobile
+                ? 'Отзыв других устройств и сброс требуют входа через VK ID в браузере. Сайт не получает ключи SSH, пароли и ключ хранилища.'
+                : 'Отзыв других устройств и сброс облачного хранилища выполняются в браузере с повторным входом через VK ID. Веб-страница не получает ваши SSH-секреты или ключ хранилища.',
+          ),
+        if (life != null && preview == null)
+          const DeckSectionHeader(title: 'Локальные данные'),
         if (life != null && preview == null)
           DeckButton(
             key: const ValueKey('sync-detached-preview'),
@@ -624,11 +650,6 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
             onPressed: ready ? _reclaim : null,
             child: const Text('Повторить очистку кэша'),
           ),
-        Text(
-          widget.mobile
-              ? 'Отзыв других устройств и сброс требуют входа через VK ID в браузере. Сайт не получает ключи SSH, пароли и ключ хранилища.'
-              : 'Отзыв других устройств и сброс облачного хранилища выполняются в браузере с повторным входом через VK ID. Веб-страница не получает ваши SSH-секреты или ключ хранилища.',
-        ),
       ],
     );
   }

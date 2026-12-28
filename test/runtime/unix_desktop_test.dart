@@ -542,7 +542,9 @@ void main() {
         await tester.tap(find.text('Настройки приложения'));
         await tester.pumpAndSettle();
         expect(find.text('Обновления'), findsWidgets);
-        expect(find.text('Аккаунт и синхронизация'), findsOneWidget);
+        for (final label in ['Аккаунт', 'Синхронизация', 'Устройства']) {
+          expect(find.text(label), findsOneWidget);
+        }
         expect(find.text('MCP'), findsOneWidget);
         await tester.tap(find.text('Терминал'));
         await tester.pumpAndSettle();

@@ -75,12 +75,16 @@ class _Harness {
   }
 }
 
-Future<void> show(WidgetTester t, _Harness h) async {
+Future<void> show(
+  WidgetTester t,
+  _Harness h, {
+  String platform = 'android',
+}) async {
   await t.pumpWidget(
     MaterialApp(
       theme: BrandTheme.dark,
       home: Scaffold(
-        body: ApplicationSettingsView(sync: h.runtime, platform: 'android'),
+        body: ApplicationSettingsView(sync: h.runtime, platform: platform),
       ),
     ),
   );
@@ -94,6 +98,43 @@ Future<void> finish(WidgetTester t, _Harness h) async {
 }
 
 void main() {
+  testWidgets('desktop sections keep one pending login and isolate actions', (
+    t,
+  ) async {
+    final h = (await t.runAsync(() async {
+      final value = _Harness();
+      await value.runtime.initialize();
+      return value;
+    }))!;
+    await show(t, h, platform: 'windows');
+    expect(find.text('Доступ устройств'), findsNothing);
+    expect(find.text('Состояние синхронизации'), findsNothing);
+    await ui.tap(t, 'sync-login');
+    expect(h.runtime.owner.hasPendingLogin, isTrue);
+    for (final section in ['Синхронизация', 'Устройства', 'Аккаунт']) {
+      final tab = find.widgetWithText(DeckButton, section);
+      await t.ensureVisible(tab);
+      await t.tap(tab);
+      await t.pumpAndSettle();
+      expect(h.runtime.owner.hasPendingLogin, isTrue);
+      if (section == 'Синхронизация') {
+        expect(find.text('Синхронизация недоступна'), findsOneWidget);
+        expect(find.text('Ключ хранилища'), findsNothing);
+      }
+      if (section == 'Устройства') {
+        expect(find.text('Доступ устройств'), findsOneWidget);
+        expect(find.text('Локальные данные'), findsOneWidget);
+      }
+    }
+    await ui.tap(t, 'sync-cancel-login');
+    expect(h.runtime.owner.hasPendingLogin, isFalse);
+    expect(
+      h.http.requests.where((r) => r.uri.path == '/v1/device-authorizations'),
+      hasLength(1),
+    );
+    await finish(t, h);
+  });
+
   testWidgets('Android subpages return to account without requesting login', (
     t,
   ) async {
@@ -104,7 +145,8 @@ void main() {
     }))!;
     await show(t, h);
     for (final entry in {
-      'Устройства': 'Устройства и управление аккаунтом',
+      'Синхронизация': 'Синхронизация недоступна',
+      'Устройства': 'Доступ устройств',
       'Безопасность': 'Для доступа к хранилищу войдите в аккаунт',
       'Конфиденциальность': 'Перейти к удалению аккаунта',
     }.entries) {
@@ -158,7 +200,7 @@ void main() {
       await t.pumpAndSettle();
       expect(h.runtime.owner.view.phase, SyncAuthPhase.signedIn);
       expect(find.text('Ключ хранилища'), findsOneWidget);
-      expect(find.text('Устройства и управление аккаунтом'), findsNothing);
+      expect(find.text('Доступ устройств'), findsNothing);
       expect(find.text('Устройства'), findsOneWidget);
       final ids = find.text('Идентификаторы');
       final account = find.text(h.runtime.owner.view.accountId!);
@@ -179,6 +221,18 @@ void main() {
         h.http.requests.where((r) => r.uri.path == '/v1/device-token').length,
         1,
       );
+      expect(find.text('Состояние синхронизации'), findsNothing);
+      final sync = find.text('Синхронизация');
+      await t.ensureVisible(sync);
+      await t.tap(sync);
+      await t.pumpAndSettle();
+      expect(find.text('Состояние синхронизации'), findsOneWidget);
+      expect(find.text('Ключ хранилища'), findsOneWidget);
+      h.runtime.owner.pause();
+      await t.pumpAndSettle();
+      expect(find.text('Состояние синхронизации'), findsNothing);
+      expect(find.text('Ключ хранилища'), findsNothing);
+      expect(find.text('Синхронизация недоступна'), findsOneWidget);
       await finish(t, h);
       expect(h.feature.repository.state.syncState.enabled, isTrue);
     },

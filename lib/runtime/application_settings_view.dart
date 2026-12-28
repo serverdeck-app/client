@@ -83,11 +83,19 @@ class _ApplicationSettingsViewState extends State<ApplicationSettingsView> {
           ),
         ),
       if (widget.sync != null)
-        (
-          'Аккаунт и синхронизация',
-          Icons.sync,
-          _SyncSettings(runtime: widget.sync!, platform: widget.platform),
-        ),
+        for (final section in AccountSection.values)
+          if (section != AccountSection.devices ||
+              widget.sync!.owner.lifecycle != null)
+            (
+              section.label,
+              section.icon,
+              _SyncSettings(
+                key: ObjectKey(widget.sync),
+                runtime: widget.sync!,
+                platform: widget.platform,
+                section: section,
+              ),
+            ),
     ];
     if (sections.isEmpty)
       return const DeckNotice(
@@ -143,7 +151,9 @@ final class _SyncSettings extends StatefulWidget {
     required this.runtime,
     required this.platform,
     this.release,
+    this.section = AccountSection.account,
   });
+  final AccountSection section;
   final ValueListenable<String?>? release;
   final SyncRuntime runtime;
   final String platform;
@@ -172,6 +182,14 @@ final class _SyncSettingsState extends State<_SyncSettings> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ?notice,
+          if (_admitted)
+            _link(
+              AccountSection.sync.label,
+              AccountSection.sync.icon,
+              (_) => SingleChildScrollView(
+                child: SyncDetailsView(owner: owner, platform: widget.platform),
+              ),
+            ),
           if (_admitted && owner.lifecycle != null)
             _link(
               'Устройства',
@@ -266,7 +284,7 @@ final class _SyncSettingsState extends State<_SyncSettings> {
             : Platform.isLinux
             ? 'Ubuntu'
             : 'Windows',
-        separateDevices: mobile,
+        section: widget.section,
       );
       if (mobile)
         return _mobileSettings(
