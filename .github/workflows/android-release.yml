@@ -1,19 +1,21 @@
 name: Signed Android APK
 on:
-  push:
-    tags:
-      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_call:
+    secrets:
+      SERVERDECK_ANDROID_KEYSTORE_BASE64:
+        required: true
+      SERVERDECK_ANDROID_SIGNING_PASSWORD:
+        required: true
 permissions:
-  contents: write
-concurrency:
-  group: publish-android-release
-  cancel-in-progress: false
+  contents: read
 jobs:
   android:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -55,41 +57,12 @@ jobs:
             $env:KEYSTORE_BASE64='';$env:SERVERDECK_ANDROID_SIGNING_PASSWORD=''
             if(Test-Path -LiteralPath $env:SERVERDECK_ANDROID_KEYSTORE) { Remove-Item -LiteralPath $env:SERVERDECK_ANDROID_KEYSTORE -Force }
           }
-      - name: Attach Android assets to matching published release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          $ErrorActionPreference='Stop'
-          $deadline=[DateTime]::UtcNow.AddMinutes(20)
-          $release=$null
-          while([DateTime]::UtcNow -lt $deadline) {
-            $json=gh release view $env:GITHUB_REF_NAME --json isDraft,assets,tagName 2>$null
-            if(!$LASTEXITCODE) {
-              $candidate=$json|ConvertFrom-Json
-              if(!$candidate.isDraft) { $release=$candidate;break }
-            }
-            Start-Sleep -Seconds 15
-          }
-          if(!$release -or $release.tagName -cne $env:GITHUB_REF_NAME) { throw 'Matching published Windows release unavailable' }
-          $tagCommit=(gh api "repos/$env:GH_REPO/commits/$env:GITHUB_REF_NAME" --jq .sha)
-          if($LASTEXITCODE -or $tagCommit -cne $env:GITHUB_SHA) { throw 'Release tag commit mismatch' }
-          $names=@($release.assets.name)
-          if($names -cnotcontains 'ServerDeckSetup.exe' -or $names -cnotcontains 'serverdeck-update-catalog.txt') { throw 'Windows release assets incomplete' }
-          if($names -ccontains 'ServerDeck-android.apk' -or $names -ccontains 'ServerDeck-android.apk.sha256') { throw 'Android assets already exist; refusing replacement' }
-          $older=gh api "repos/$env:GH_REPO/releases" --paginate --jq '.[] | select(.draft == false and .prerelease == false) | select(any(.assets[]; .name == "ServerDeck-android.apk")) | .tag_name'
-          if($LASTEXITCODE) { throw 'Cannot inspect previous Android releases' }
-          $prior=@($older | Where-Object {$_ -cne $env:GITHUB_REF_NAME}) | Select-Object -First 1
-          if($prior) {
-            $previousDirectory=Join-Path $env:RUNNER_TEMP 'previous-android'
-            gh release download $prior --pattern ServerDeck-android.apk --dir $previousDirectory
-            if($LASTEXITCODE) { throw 'Cannot retrieve previous Android version code' }
-            $badging=& "$env:ANDROID_HOME/build-tools/36.0.0/aapt.exe" dump badging "$previousDirectory/ServerDeck-android.apk"
-            if($LASTEXITCODE) { throw 'Cannot inspect previous Android package' }
-            $match=[regex]::Match(($badging -join "`n"),"^package: name='com\.unng\.serverdeck' versionCode='([0-9]+)'",'Multiline')
-            $currentCode=[long](Get-Content -Raw release/android-version-code.txt).Trim()
-            if(!$match.Success -or $currentCode -le [long]$match.Groups[1].Value) { throw 'Android version code must increase' }
-          }
-          gh release upload $env:GITHUB_REF_NAME output/android/ServerDeck-android.apk output/android/ServerDeck-android.apk.sha256
-          if($LASTEXITCODE) { throw 'Android publication failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServerDeck-signed-android
+          path: |
+            output/android/ServerDeck-android.apk
+            output/android/ServerDeck-android.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true

@@ -1,11 +1,11 @@
-name: ServerDeck desktop releases
+name: ServerDeck releases
 on:
   push:
     branches: [main]
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: ${{ github.ref_type == 'tag' && 'publish-release' || github.ref }}
   cancel-in-progress: false
@@ -73,29 +73,23 @@ jobs:
           path: output/desktop/ServerDeck-*
           if-no-files-found: error
           retention-days: 30
+          overwrite: true
 
-  build:
+  android:
     if: github.ref_type == 'tag'
-    needs: unix
+    uses: ./.github/workflows/android-release.yml
+    secrets:
+      SERVERDECK_ANDROID_KEYSTORE_BASE64: ${{ secrets.SERVERDECK_ANDROID_KEYSTORE_BASE64 }}
+      SERVERDECK_ANDROID_SIGNING_PASSWORD: ${{ secrets.SERVERDECK_ANDROID_SIGNING_PASSWORD }}
+
+  windows:
+    if: github.ref_type == 'tag'
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Validate release identity
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = ([regex]::Match((Get-Content -Raw pubspec.yaml), '(?m)^version:\s*(\S+)\s*$')).Groups[1].Value
-          if ($version -cnotmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
-              @($version.Split('.') | Where-Object { [int]$_ -gt 65535 }).Count -or
-              $env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag must exactly match stable pubspec version' }
-          if (!(Test-Path -LiteralPath "release/notes/$version.md")) { throw 'Release notes missing' }
-          $existing = gh api "repos/$env:GH_REPO/releases" --paginate --jq '.[].tag_name'
-          if ($LASTEXITCODE) { throw 'Cannot inspect existing releases' }
-          if ($existing -ccontains $env:GITHUB_REF_NAME) { throw 'Release already exists; publish a new tag' }
+        with:
+          persist-credentials: false
       - name: Install pinned Flutter
         shell: pwsh
         run: |
@@ -110,6 +104,56 @@ jobs:
       - name: Build update-enabled installer and audit embedded trust
         shell: pwsh
         run: ./tools/build-release.ps1 -Profile publishable -UpdatePolicy release/update-policy.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServerDeck-windows-input
+          path: |
+            output/release/ServerDeckSetup.exe
+            output/release-evidence/
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [windows, unix]
+    permissions:
+      contents: write
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate release identity
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = ([regex]::Match((Get-Content -Raw pubspec.yaml), '(?m)^version:\s*(\S+)\s*$')).Groups[1].Value
+          if ($version -cnotmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
+              @($version.Split('.') | Where-Object { [int]$_ -gt 65535 }).Count -or
+              $env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag must exactly match stable pubspec version' }
+          if (!(Test-Path -LiteralPath "release/notes/$version.md")) { throw 'Release notes missing' }
+          $tagCommit = gh api "repos/$env:GH_REPO/commits/$env:GITHUB_REF_NAME" --jq .sha
+          if ($LASTEXITCODE -or $tagCommit -cne $env:GITHUB_SHA) { throw 'Release tag commit mismatch' }
+          $existing = gh api "repos/$env:GH_REPO/releases" --paginate --jq '.[].tag_name'
+          if ($LASTEXITCODE) { throw 'Cannot inspect existing releases' }
+          if ($existing -ccontains $env:GITHUB_REF_NAME) { throw 'Release already exists; publish a new tag' }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ServerDeck-windows-input
+          path: output
+      - name: Check installer version before signing
+        shell: pwsh
+        run: |
+          $audit = Get-Content -Raw output/release-evidence/setup-audit.json | ConvertFrom-Json
+          if ("v$($audit.version)" -cne $env:GITHUB_REF_NAME) { throw 'Installer version does not match tag' }
       - uses: actions/download-artifact@v4
         with:
           pattern: ServerDeck-*-release
@@ -165,6 +209,17 @@ jobs:
             if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Force }
             if (Test-Path -LiteralPath $seedFile) { Remove-Item -LiteralPath $seedFile -Force }
           }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServerDeck-windows-x64-update-enabled
+          overwrite: true
+          if-no-files-found: error
+          path: |
+            output/release/ServerDeckSetup.exe
+            output/release/serverdeck-update-catalog.txt
+            output/release/serverdeck-update-catalog-pq.txt
+            output/release/catalog-pair.json
+            output/release-evidence/
       - name: Publish tag release
         shell: pwsh
         env:
@@ -181,12 +236,72 @@ jobs:
           if ($LASTEXITCODE) { throw 'Draft release upload failed' }
           gh release edit $env:GITHUB_REF_NAME --draft=false --latest
           if ($LASTEXITCODE) { throw 'Release publication failed' }
-      - uses: actions/upload-artifact@v4
+
+  attach-android:
+    if: github.ref_type == 'tag'
+    needs: [publish, android]
+    permissions:
+      contents: write
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: ServerDeck-windows-x64-update-enabled
-          path: |
-            output/release/ServerDeckSetup.exe
-            output/release/serverdeck-update-catalog.txt
-            output/release/serverdeck-update-catalog-pq.txt
-            output/release/catalog-pair.json
-            output/release-evidence/
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ServerDeck-signed-android
+          path: output/android
+      - name: Attach Android assets to matching published release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $digest=(Get-FileHash output/android/ServerDeck-android.apk -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksum=(Get-Content -Raw output/android/ServerDeck-android.apk.sha256).Trim()
+          if($checksum -cne "$digest  ServerDeck-android.apk") { throw 'APK checksum mismatch' }
+          $tools="$env:ANDROID_HOME/build-tools/36.0.0"
+          $apk='output/android/ServerDeck-android.apk'
+          $certificate=(Get-Content -Raw release/android-signing-certificate.sha256).Trim()
+          $verification=& "$tools/apksigner.bat" verify --verbose --print-certs $apk
+          if($LASTEXITCODE) { throw 'Android signature verification failed' }
+          $signers=@($verification | Select-String '^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)$' | ForEach-Object {$_.Matches[0].Groups[1].Value})
+          if($signers.Count -ne 1 -or $signers[0] -cne $certificate) { throw 'Android signing certificate mismatch' }
+          $currentCode=[long](Get-Content -Raw release/android-version-code.txt).Trim()
+          python tools/audit-android-release.py --apk $apk --aapt "$tools/aapt.exe" --version $env:GITHUB_REF_NAME.Substring(1) --code $currentCode
+          if($LASTEXITCODE) { throw 'Downloaded APK audit failed' }
+          $release=gh release view $env:GITHUB_REF_NAME --json isDraft,assets,tagName | ConvertFrom-Json
+          if($LASTEXITCODE -or $release.isDraft) { throw 'Published release required' }
+          if(!$release -or $release.tagName -cne $env:GITHUB_REF_NAME) { throw 'Matching published Windows release unavailable' }
+          $tagCommit=(gh api "repos/$env:GH_REPO/commits/$env:GITHUB_REF_NAME" --jq .sha)
+          if($LASTEXITCODE -or $tagCommit -cne $env:GITHUB_SHA) { throw 'Release tag commit mismatch' }
+          $names=@($release.assets.name)
+          if($names -cnotcontains 'ServerDeckSetup.exe' -or $names -cnotcontains 'serverdeck-update-catalog.txt') { throw 'Windows release assets incomplete' }
+          if($names -ccontains 'ServerDeck-android.apk' -or $names -ccontains 'ServerDeck-android.apk.sha256') { throw 'Android assets already exist; refusing replacement' }
+          $older=gh api "repos/$env:GH_REPO/releases" --paginate --jq '.[] | select(.draft == false and .prerelease == false) | select(any(.assets[]; .name == "ServerDeck-android.apk")) | .tag_name'
+          if($LASTEXITCODE) { throw 'Cannot inspect previous Android releases' }
+          $prior=@($older | Where-Object {$_ -cne $env:GITHUB_REF_NAME}) | Select-Object -First 1
+          if($prior) {
+            $previousDirectory=Join-Path $env:RUNNER_TEMP 'previous-android'
+            gh release download $prior --pattern ServerDeck-android.apk --dir $previousDirectory
+            if($LASTEXITCODE) { throw 'Cannot retrieve previous Android version code' }
+            $badging=& "$env:ANDROID_HOME/build-tools/36.0.0/aapt.exe" dump badging "$previousDirectory/ServerDeck-android.apk"
+            if($LASTEXITCODE) { throw 'Cannot inspect previous Android package' }
+            $match=[regex]::Match(($badging -join "`n"),"^package: name='com\.unng\.serverdeck' versionCode='([0-9]+)'",'Multiline')
+            if(!$match.Success -or $currentCode -le [long]$match.Groups[1].Value) { throw 'Android version code must increase' }
+          }
+          gh release upload $env:GITHUB_REF_NAME output/android/ServerDeck-android.apk output/android/ServerDeck-android.apk.sha256
+          if($LASTEXITCODE) { throw 'Android publication failed' }
