@@ -25,6 +25,7 @@ class DeckHistory extends StatefulWidget {
     this.maxPoints = 120,
     this.periodLabel = 'До 10 минут',
     this.fullSize = false,
+    this.formatRate,
     this.windowEnd,
   }) : assert(maxPoints >= 1 && maxPoints <= 720),
        assert(!fullSize || windowEnd != null);
@@ -36,6 +37,7 @@ class DeckHistory extends StatefulWidget {
   final int maxPoints;
   final String periodLabel;
   final bool fullSize;
+  final String Function(double)? formatRate;
   final DateTime? windowEnd;
 
   @override
@@ -157,7 +159,9 @@ class _DeckHistoryState extends State<DeckHistory> {
       children: [
         DeckSectionHeader(
           title: 'История ресурсов',
-          description: '${widget.periodLabel} · значения от 0 до 100%',
+          description: widget.formatRate == null
+              ? '${widget.periodLabel} · значения от 0 до 100%'
+              : '${widget.periodLabel} · CPU, RAM и диск в процентах · сеть в байтах в секунду',
         ),
         const SizedBox(height: BrandSpacing.space8),
         if (widget.source != null) Text('Источник: ${widget.source}'),
@@ -177,6 +181,7 @@ class _DeckHistoryState extends State<DeckHistory> {
         if (widget.fullSize)
           _FullHistory(
             rows: rows,
+            formatRate: widget.formatRate,
             windowEnd: widget.windowEnd!,
             stale: stale,
             quality: quality,
@@ -346,7 +351,7 @@ class _DeckHistoryState extends State<DeckHistory> {
                                       'Разрыв перед наблюдением ${index + 1}: $gap',
                                     ),
                                   _HistoryValue(
-                                    '${_timeLabel(row)} · CPU: ${_valueLabel(row['cpuPercent'])} · RAM: ${_valueLabel(row['memoryUsedPercent'])} · Диск /: ${_valueLabel(row['rootDiskUsedPercent'])}',
+                                    '${_timeLabel(row)} · CPU: ${_valueLabel(row['cpuPercent'])} · RAM: ${_valueLabel(row['memoryUsedPercent'])} · Диск /: ${_valueLabel(row['rootDiskUsedPercent'])}${_rateLabels(row, widget.formatRate)}',
                                     style: BrandTypography.table.copyWith(
                                       color: colors['text'],
                                     ),
@@ -468,6 +473,27 @@ class _Series {
   const _Series(this.id, this.label, this.field, this.role, this.pattern);
   final String id, label, field, role;
   final List<double> pattern;
+  bool get network => id == 'rx' || id == 'tx';
+  num? valid(Object? value) => network ? _validRate(value) : _validValue(value);
+}
+
+const _networkSeries = [
+  _Series('rx', 'Вход', 'rxBytesPerSecond', 'running', []),
+  _Series('tx', 'Выход', 'txBytesPerSecond', 'chart2', []),
+];
+
+double? _validRate(Object? value) =>
+    value is num && value.isFinite && value >= 0 ? value.toDouble() : null;
+
+String _rateLabels(Map<String, Object?> row, String Function(double)? format) {
+  if (format == null) return '';
+  return [
+    for (final series in _networkSeries)
+      ' · ${series.label}: ${switch (_validRate(row[series.field])) {
+        final rate? => format(rate),
+        null => 'нет данных',
+      }}',
+  ].join();
 }
 
 const _series = [

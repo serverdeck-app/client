@@ -492,6 +492,9 @@ Future<ProfileController> mount(
   MonitoringOwner? monitoring,
   PlatformCapabilities capabilities = PlatformCapabilities.windows,
 }) async {
+  if (capabilities == PlatformCapabilities.android) {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  }
   var counter = 10;
   final controller = ProfileController(
     operations: operations,
@@ -550,6 +553,50 @@ Future<void> finish(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'Android defers SSH approval while monitoring continues in background',
+    (tester) async {
+      final monitor = MonitoringHarness();
+      addTearDown(monitor.dispose);
+      monitor.owner.setActive(true);
+      final ops = WorkflowOperations()..requirePhrase = true;
+      ops.profile = ops.make();
+      final c = await mount(
+        tester,
+        ops,
+        capabilities: PlatformCapabilities.android,
+        monitoring: monitor.owner,
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await ops.connect(
+        ActorAuthority(epoch).ui,
+        profileId,
+        expectedRevision: 1,
+      );
+      await c.refresh();
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(monitor.owner.active, isTrue);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('Принять ключ сервера SSH?'), findsOneWidget);
+      await tester.tap(find.text('Принять ключ').last);
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      final submit = find.widgetWithText(DeckButton, 'Продолжить');
+      expect(tester.widget<DeckButton>(submit).onPressed, isNull);
+      expect(ops.phrases, 0);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(tester.widget<DeckButton>(submit).onPressed, isNotNull);
+      await tester.tap(find.text('Отмена').last);
+      await tester.pumpAndSettle();
+      expect(ops.cancels, 1);
+      await finish(tester);
+      await monitor.owner.stopAdmission();
+    },
+  );
   testWidgets(
     'Android trusts the challenge purpose when separate trust reads fail',
     (tester) async {
@@ -667,6 +714,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       ops.failConnectionRead = true;
       ops.failTrustRead = true;
       await ops.connect(
@@ -678,6 +726,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(c.connections[profileId], isNull);
       expect(c.details!.trust.challenge, isNotNull);
+      final manual = find.widgetWithText(
+        DeckButton,
+        'Проверить и принять ключ',
+      );
+      tester.widget<DeckButton>(manual).onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.text('Принять ключ сервера SSH?'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
       expect(ops.cancels, 0);
       expect(find.text('Принять ключ сервера SSH?'), findsOneWidget);
       await tester.tap(find.text('Принять ключ').last);

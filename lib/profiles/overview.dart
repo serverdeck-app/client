@@ -12,7 +12,7 @@ class _OverviewState {
   _Scope scope = _Scope.all;
   DeckSort? sort;
   int minutes = 60, level = 3;
-  String? server, source, chart, mobileFocus;
+  String? server, source, chart;
   Set<EventId>? paused;
 }
 
@@ -65,6 +65,45 @@ class _ServerRow {
     }
     return sort?.direction == DeckSortDirection.descending ? -result : result;
   }
+}
+
+Widget _monitoringTrend({
+  required bool compact,
+  required List<DeckTrendSample> samples,
+  required int endMs,
+  required int observedMs,
+  required double current,
+  required double maximum,
+  required Color color,
+  required String caption,
+  required String label,
+}) {
+  final chart = DeckResourceTrend(
+    samples: samples,
+    endMs: endMs,
+    observedMs: observedMs,
+    current: current,
+    maximum: maximum,
+    color: color,
+    caption: compact ? null : caption,
+    label: label,
+  );
+  if (!compact) return chart;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      ExcludeSemantics(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            caption,
+            style: TextStyle(color: color, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ),
+      chart,
+    ],
+  );
 }
 
 class _Overview extends StatefulWidget {
@@ -174,25 +213,28 @@ class _OverviewBody extends State<_Overview> {
           },
         ),
     ];
-    return InkWell(
-      onTap: () => _open(row, _ServerSection.monitoring),
-      child: DeckResourceTrend(
-        samples: samples,
-        endMs: end,
-        current: reading.percent!,
-        maximum: maximum,
-        caption: '${reading.formattedPercent} %',
-        observedMs: reading.displayAt!,
-        color: colors[critical ? 'error' : role],
-        label:
-            '${kind.label} · ${reading.formattedPercent} %${critical ? ' · Высокая нагрузка' : ''}\n${row.profile.displayName} · Последние 5 минут · 0–${maximum.toInt()} %',
-      ),
+    final trend = _monitoringTrend(
+      compact: panel._mobile,
+      samples: samples,
+      endMs: end,
+      current: reading.percent!,
+      maximum: maximum,
+      caption: '${reading.formattedPercent} %',
+      observedMs: reading.displayAt!,
+      color: colors[critical ? 'error' : role],
+      label:
+          '${kind.label} · ${reading.formattedPercent} %${critical ? ' · Высокая нагрузка' : ''}\n${row.profile.displayName} · Последние 5 минут · 0–${maximum.toInt()} %',
     );
+    return panel._mobile
+        ? trend
+        : InkWell(
+            onTap: () => _open(row, _ServerSection.monitoring),
+            child: trend,
+          );
   }
 
   Widget _traffic(_ServerRow row, bool incoming, int end) {
     final points = row.traffic;
-    final title = incoming ? 'Вход' : 'Выход';
     if (points.isEmpty && panel._mobile) return const Center(child: Text('—'));
     if (points.isEmpty)
       return Tooltip(
@@ -209,7 +251,9 @@ class _OverviewBody extends State<_Overview> {
     }
     final value = rate(points.last);
     final text = formatRate(value);
-    return DeckResourceTrend(
+    final title = incoming ? 'Вход' : 'Выход';
+    return _monitoringTrend(
+      compact: panel._mobile,
       samples: [
         for (final p in points)
           (at: p.at.inMilliseconds, value: rate(p), breakBefore: p.breakBefore),
@@ -652,8 +696,6 @@ class _OverviewBody extends State<_Overview> {
         ? _content()
         : ListenableBuilder(listenable: owner, builder: (_, _) => _content());
   }
-
-  void _focusMobile(String id) => setState(() => prefs.mobileFocus = id);
 
   Widget _history(ProfileView profile, MonitoringOwner monitor) {
     final end = monitor.historyUtcNow;

@@ -480,7 +480,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
     }
     state.reason = null;
     final received = now, display = _utc();
-    state.traffic.sample(sample.network, received);
+    final rates = state.traffic.sample(sample.network, received);
     void value(MetricKind kind, double? percent, MonitoringReason? reason) {
       if (percent == null) {
         state.readings[kind] = state.readings[kind]!.unavailable(
@@ -520,7 +520,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       sample.diskPercent,
       sample.reasonFor(MetricKind.disk),
     );
-    _appendHistory(state);
+    _appendHistory(state, rates);
   }
 
   void _pruneHistory(_ProfileHistory history) {
@@ -581,6 +581,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
             cpu: p.cpu,
             memory: p.memory,
             disk: p.disk,
+            rates: p.rates,
             monotonicAt: monotonic - Duration(milliseconds: utc - p.utcMs),
           ),
       ];
@@ -603,7 +604,7 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
     }
   }
 
-  void _appendHistory(_ProfileMonitoring state) {
+  void _appendHistory(_ProfileMonitoring state, [NetworkRate? rates]) {
     final history = state.history;
     final time = _utc();
     if (history.lastUtc != null && time < history.lastUtc!)
@@ -623,6 +624,9 @@ final class MonitoringOwner implements Listenable, RuntimeCapability {
       cpu: value(MetricKind.cpu),
       memory: value(MetricKind.memory),
       disk: value(MetricKind.disk),
+      rates: rates == null
+          ? null
+          : (rx: rates.rx, tx: rates.tx, breakBefore: rates.breakBefore),
     );
     final points = history.points;
     final replace =

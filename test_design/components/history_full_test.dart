@@ -48,6 +48,38 @@ class _ChartCanvas extends Fake implements Canvas {
 }
 
 void main() {
+  testWidgets('C22 hourly traffic uses rates and a common sample selection', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      componentHarness(
+        DeckHistory(
+          points: [
+            {..._row(1800), 'rxBytesPerSecond': 1234, 'txBytesPerSecond': 0},
+            {..._row(0), 'rxBytesPerSecond': -1, 'txBytesPerSecond': 5678},
+          ],
+          fullSize: true,
+          windowEnd: _end,
+          maxPoints: 720,
+          periodLabel: 'Последний час',
+          formatRate: (rate) => '${rate.toInt()} Б/с',
+        ),
+      ),
+    );
+    String? value(String id) =>
+        tester.widget<Text>(find.byKey(ValueKey('resource-value-$id'))).data;
+    expect(value('rx'), 'Нет данных');
+    expect(value('tx'), '5678 Б/с');
+    final plot = find.byKey(const ValueKey('resource-plot-rx'));
+    await tester.ensureVisible(plot);
+    await tester.pumpAndSettle();
+    await tester.tap(plot);
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    expect(value('rx'), '1234 Б/с');
+    expect(value('tx'), '0 Б/с');
+  });
   testWidgets('C22 wide overview compares readings and expands one series', (
     tester,
   ) async {

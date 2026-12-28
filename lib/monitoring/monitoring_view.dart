@@ -7,6 +7,7 @@ import '../domain/error_presentation.dart';
 import '../ui/deck_components.dart';
 import 'monitoring_models.dart';
 import 'monitoring_owner.dart';
+import 'network_traffic.dart';
 
 String _emptyHistoryHint(MonitoringSnapshot? snapshot) {
   final connection = snapshot?.connection;
@@ -61,7 +62,11 @@ class MonitoringHistoryPanel extends StatelessWidget {
     final snapshot = owner.snapshot(profileId);
     final current = snapshot.connectionRevision == connectionRevision;
     final partial = points.any(
-      (p) => p.cpu == null || p.memory == null || p.disk == null,
+      (p) =>
+          p.cpu == null ||
+          p.memory == null ||
+          p.disk == null ||
+          p.rates == null,
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -79,7 +84,11 @@ class MonitoringHistoryPanel extends StatelessWidget {
             child: const Text('Повторить сохранение истории'),
           ),
         ] else if (points.every(
-          (p) => p.cpu == null && p.memory == null && p.disk == null,
+          (p) =>
+              p.cpu == null &&
+              p.memory == null &&
+              p.disk == null &&
+              p.rates == null,
         ))
           Text(_emptyHistoryHint(current ? snapshot : null)),
         DeckHistory(
@@ -87,6 +96,7 @@ class MonitoringHistoryPanel extends StatelessWidget {
           maxPoints: HistoryCodec.maxPoints,
           periodLabel: 'Последний час',
           fullSize: true,
+          formatRate: formatRate,
           windowEnd: DateTime.fromMillisecondsSinceEpoch(
             owner.historyUtcNow,
             isUtc: true,

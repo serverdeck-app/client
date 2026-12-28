@@ -4,11 +4,13 @@ part of 'deck_history.dart';
 class _FullHistory extends StatefulWidget {
   const _FullHistory({
     required this.rows,
+    required this.formatRate,
     required this.windowEnd,
     required this.stale,
     this.quality,
   });
   final List<Map<String, Object?>> rows;
+  final String Function(double)? formatRate;
   final DateTime windowEnd;
   final bool stale;
   final String? quality;
@@ -81,10 +83,31 @@ class _FullHistoryState extends State<_FullHistory> {
       return true;
     }).toList();
 
+    final allSeries = [
+      ..._series,
+      if (widget.formatRate != null) ..._networkSeries,
+    ];
+    final networkMax = widget.formatRate == null
+        ? 1.0
+        : inWindow
+              .expand((r) => _networkSeries.map((s) => _validRate(r[s.field])))
+              .whereType<double>()
+              .fold<double>(1, math.max);
+    final missing = inWindow.any(
+      (row) => allSeries.any((s) => s.valid(row[s.field]) == null),
+    );
+    String format(_Series series, Object? value) {
+      if (!series.network) return _resourcePercent(value);
+      final v = _validRate(value);
+      return v == null ? 'Нет данных' : widget.formatRate!(v);
+    }
+
     Widget chart(_Series series, {required bool wide}) {
+      final maximum = series.network ? networkMax : 100.0;
+      final axisLabel = series.network ? widget.formatRate!(maximum) : '100%';
       final expanded = wide && _expanded == series;
       final values = inWindow
-          .map((row) => _validValue(row[series.field]))
+          .map((row) => series.valid(row[series.field]))
           .whereType<num>()
           .toList();
       return DeckSurface(
@@ -106,12 +129,13 @@ class _FullHistoryState extends State<_FullHistory> {
                             : switch (series.id) {
                                 'cpu' => 'Процессор · CPU',
                                 'memory' => 'Оперативная память · RAM',
-                                _ => 'Корневой диск · /',
+                                'disk' => 'Корневой диск · /',
+                                _ => series.label,
                               },
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       Text(
-                        _resourcePercent(reading?[series.field]),
+                        format(series, reading?[series.field]),
                         key: ValueKey('resource-value-${series.id}'),
                         style: BrandTypography.title.copyWith(
                           color: colors[series.role],
@@ -140,7 +164,7 @@ class _FullHistoryState extends State<_FullHistory> {
                 child: Text(
                   readingTime == null
                       ? 'Замеров пока нет'
-                      : '${selected == null ? 'Последний замер' : 'Выбранный замер'}: ${_resourceTime(readingTime, seconds: true)} UTC · ${_resourcePercent(reading?[series.field])}',
+                      : '${selected == null ? 'Последний замер' : 'Выбранный замер'}: ${_resourceTime(readingTime, seconds: true)} UTC · ${format(series, reading?[series.field])}',
                   key: ValueKey('resource-reading-${series.id}'),
                   style: BrandTypography.caption.copyWith(
                     color: colors['muted'],
@@ -155,10 +179,21 @@ class _FullHistoryState extends State<_FullHistory> {
                       .scale(BrandTypography.caption.fontSize ?? 12),
                 );
                 final label = TextPainter(
-                  text: TextSpan(text: '100%', style: style),
+                  text: TextSpan(text: axisLabel, style: style),
                   textDirection: TextDirection.ltr,
                 )..layout();
-                final left = label.width + BrandSpacing.space12;
+                var labelWidth = label.width;
+                if (series.network) {
+                  for (final step in [0, 25, 50, 75]) {
+                    label.text = TextSpan(
+                      text: widget.formatRate!(maximum * (step / 100)),
+                      style: style,
+                    );
+                    label.layout();
+                    labelWidth = math.max(labelWidth, label.width);
+                  }
+                }
+                final left = labelWidth + BrandSpacing.space12;
                 final height = 220.0 + label.height * 2;
                 void select(Offset position) => _hover(
                   ((position.dx - left) /
@@ -175,14 +210,17 @@ class _FullHistoryState extends State<_FullHistory> {
                       select(event.localPosition);
                     },
                     child: Semantics(
-                      label:
-                          '${series.label}: график за последний час, от 0 до 100 процентов, время UTC. Пунктир — порог 90 процентов.',
+                      label: series.network
+                          ? '${series.label}: график за последний час, от 0 до $axisLabel, время UTC.'
+                          : '${series.label}: график за последний час, от 0 до 100 процентов, время UTC. Пунктир — порог 90 процентов.',
                       child: CustomPaint(
                         key: ValueKey('resource-plot-${series.id}'),
                         size: Size(constraints.maxWidth, height),
                         painter: _FullResourcePainter(
                           rows: widget.rows,
                           series: series,
+                          maximum: maximum,
+                          rateLabel: series.network ? widget.formatRate : null,
                           start: _start,
                           end: _end,
                           selected: selected,
@@ -213,12 +251,13 @@ class _FullHistoryState extends State<_FullHistory> {
                       color: colors['muted'],
                     ),
                   ),
-                  Text(
-                    'Порог 90%',
-                    style: BrandTypography.caption.copyWith(
-                      color: colors['muted'],
+                  if (!series.network)
+                    Text(
+                      'Порог 90%',
+                      style: BrandTypography.caption.copyWith(
+                        color: colors['muted'],
+                      ),
                     ),
-                  ),
                 ],
               ),
             if (values.isEmpty)
@@ -229,11 +268,11 @@ class _FullHistoryState extends State<_FullHistory> {
                 runSpacing: BrandSpacing.space4,
                 children: [
                   Text(
-                    'Мин. за час  ${_resourcePercent(values.reduce(math.min))}',
+                    'Мин. за час  ${format(series, values.reduce(math.min))}',
                     style: caption,
                   ),
                   Text(
-                    'Макс. за час  ${_resourcePercent(values.reduce(math.max))}',
+                    'Макс. за час  ${format(series, values.reduce(math.max))}',
                     style: caption,
                   ),
                 ],
@@ -262,7 +301,9 @@ class _FullHistoryState extends State<_FullHistory> {
                 final wide =
                     constraints.maxWidth.isFinite &&
                     constraints.maxWidth >= 1080 * math.max(1, scale);
-                final expanded = wide ? _expanded : null;
+                final expanded = wide && allSeries.contains(_expanded)
+                    ? _expanded
+                    : null;
                 final timeLabel = readingTime == null
                     ? 'Замеров пока нет'
                     : "${selected == null ? 'Последний замер' : 'Выбранный замер'}: ${_resourceTime(readingTime, seconds: true)} UTC";
@@ -282,24 +323,26 @@ class _FullHistoryState extends State<_FullHistory> {
                               timeLabel,
                               semanticsLabel: [
                                 timeLabel,
-                                for (final metric in _series)
-                                  '${metric.label} ${_resourcePercent(reading?[metric.field])}',
+                                for (final metric in allSeries)
+                                  '${metric.label} ${format(metric, reading?[metric.field])}',
                               ].join(', '),
                               key: const ValueKey('resource-reading-time'),
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                           ),
                           if (expanded != null)
-                            for (final metric in _series)
+                            for (final metric in allSeries)
                               if (metric != expanded)
                                 Text(
-                                  '${metric.label}  ${_resourcePercent(reading?[metric.field])}',
+                                  '${metric.label}  ${format(metric, reading?[metric.field])}',
                                   style: BrandTypography.body.copyWith(
                                     color: colors[metric.role],
                                   ),
                                 ),
                           Text(
-                            'Время, UTC  ·  Пунктир — порог 90%',
+                            widget.formatRate == null
+                                ? 'Время, UTC  ·  Пунктир — порог 90%'
+                                : 'Время, UTC  ·  Порог 90% только для CPU, RAM и диска',
                             style: caption,
                           ),
                         ],
@@ -308,7 +351,7 @@ class _FullHistoryState extends State<_FullHistory> {
                     ],
                     if (expanded != null)
                       chart(expanded, wide: true)
-                    else if (wide)
+                    else if (wide) ...[
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -318,9 +361,22 @@ class _FullHistoryState extends State<_FullHistory> {
                             Expanded(child: chart(series, wide: true)),
                           ],
                         ],
-                      )
-                    else
-                      for (final series in _series) ...[
+                      ),
+                      if (widget.formatRate != null) ...[
+                        const SizedBox(height: BrandSpacing.space12),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final series in _networkSeries) ...[
+                              if (series != _networkSeries.first)
+                                const SizedBox(width: BrandSpacing.space16),
+                              Expanded(child: chart(series, wide: true)),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ] else
+                      for (final series in allSeries) ...[
                         chart(series, wide: false),
                         const SizedBox(height: BrandSpacing.space12),
                       ],
@@ -350,7 +406,7 @@ class _FullHistoryState extends State<_FullHistory> {
                     ? widget.quality == 'unknown'
                           ? 'Состояние источника неизвестно'
                           : _qualityLabel(widget.quality)
-                    : _hasMissingValues(widget.rows)
+                    : missing
                     ? 'В истории есть пропуски'
                     : 'История получена',
                 tone:
@@ -358,7 +414,7 @@ class _FullHistoryState extends State<_FullHistory> {
                         widget.quality != 'known' &&
                         widget.quality != 'incomplete'
                     ? _qualityTone(widget.quality)
-                    : widget.stale || _hasMissingValues(widget.rows)
+                    : widget.stale || missing
                     ? DeckTone.warning
                     : DeckTone.available,
               ),
@@ -387,6 +443,8 @@ class _FullResourcePainter extends CustomPainter {
   const _FullResourcePainter({
     required this.rows,
     required this.series,
+    required this.maximum,
+    required this.rateLabel,
     required this.start,
     required this.end,
     required this.selected,
@@ -402,6 +460,8 @@ class _FullResourcePainter extends CustomPainter {
   });
   final List<Map<String, Object?>> rows;
   final _Series series;
+  final double maximum;
+  final String Function(double)? rateLabel;
   final int start, end;
   final int? selected;
   final Color color, grid, threshold, focus;
@@ -420,7 +480,7 @@ class _FullResourcePainter extends CustomPainter {
     if (plot.isEmpty) return;
     double x(int time) =>
         plot.left + plot.width * (time - start) / (end - start);
-    double y(num value) => plot.bottom - plot.height * value / 100;
+    double y(num value) => plot.bottom - plot.height * (value / maximum);
     void label(
       String text,
       Offset offset, {
@@ -445,14 +505,15 @@ class _FullResourcePainter extends CustomPainter {
       );
     }
 
-    for (final value in [0, 25, 50, 75, 100]) {
+    for (final step in [0, 25, 50, 75, 100]) {
+      final value = maximum * (step / 100);
       canvas.drawLine(
         Offset(plot.left, y(value)),
         Offset(plot.right, y(value)),
         Paint()..color = grid.withValues(alpha: .5),
       );
       label(
-        '$value%',
+        rateLabel?.call(value) ?? '$step%',
         Offset(plot.left - 12, y(value) - (style.fontSize ?? 12) * .65),
         right: true,
       );
@@ -474,18 +535,19 @@ class _FullResourcePainter extends CustomPainter {
     }
     canvas.save();
     canvas.clipRect(plot.inflate(3));
-    canvas.drawPath(
-      _patternPath(
-        Path()
-          ..moveTo(plot.left, y(90))
-          ..lineTo(plot.right, y(90)),
-        const [5, 5],
-      ),
-      Paint()
-        ..color = threshold.withValues(alpha: .6)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
+    if (!series.network)
+      canvas.drawPath(
+        _patternPath(
+          Path()
+            ..moveTo(plot.left, y(90))
+            ..lineTo(plot.right, y(90)),
+          const [5, 5],
+        ),
+        Paint()
+          ..color = threshold.withValues(alpha: .6)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1,
+      );
     final segments = <List<Offset>>[];
     var segment = <Offset>[];
     int? previous;
@@ -496,13 +558,14 @@ class _FullResourcePainter extends CustomPainter {
     }
 
     for (final row in rows) {
-      final time = _time(row), value = _validValue(row[series.field]);
+      final time = _time(row), value = series.valid(row[series.field]);
       if (time == null || time <= start || time > end || value == null) {
         flush();
         continue;
       }
       if (previous != null &&
           (row['breakBefore'] == true ||
+              (series.network && row['networkBreakBefore'] == true) ||
               time <= previous! ||
               time - previous! > 15000))
         flush();
@@ -554,7 +617,7 @@ class _FullResourcePainter extends CustomPainter {
           ..strokeWidth = 1,
       );
       for (final row in rows) {
-        final value = _validValue(row[series.field]);
+        final value = series.valid(row[series.field]);
         if (_time(row) == selected && value != null) {
           canvas.drawCircle(
             Offset(x(selected!), y(value)),
@@ -578,6 +641,8 @@ class _FullResourcePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _FullResourcePainter old) =>
       old.rows != rows ||
+      old.maximum != maximum ||
+      old.rateLabel != rateLabel ||
       old.start != start ||
       old.end != end ||
       old.selected != selected ||

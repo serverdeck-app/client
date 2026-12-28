@@ -78,7 +78,8 @@ enum _ServerSection {
 
 enum _ProfileAction { edit, delete }
 
-class _ProfileViewPanelState extends State<ProfileViewPanel> {
+class _ProfileViewPanelState extends State<ProfileViewPanel>
+    with WidgetsBindingObserver {
   final _search = TextEditingController();
   _OverviewState _overview = _OverviewState();
   _EventTarget? _event;
@@ -102,9 +103,25 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   ];
   final _shownPrompts = <String>{};
   int _navigationGeneration = 0;
+  // Background monitoring must never imply foreground authorization.
+  final _interactive = ValueNotifier<bool>(
+    WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+  );
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _interactive.value = state == AppLifecycleState.resumed;
+    if (_mobile && _interactive.value) {
+      // Pending challenges may have arrived without a frame while hidden.
+      _changed();
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_changed);
     unawaited(widget.controller.refresh());
   }
@@ -264,6 +281,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   void _offerPrompt() {
     final c = widget.controller, d = c.details;
     final mobile = _mobile && widget.monitoring != null;
+    if (_mobile && !_interactive.value) return;
     if (mobile && widget.monitoring?.active != true) return;
     if (_promptOpen || c.pending || _ownedRoutes.isNotEmpty) return;
     if (mobile) {
@@ -327,7 +345,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   }
 
   bool _currentPrompt(String id, bool home) {
-    if (_mobile && widget.monitoring?.active == false) return false;
+    if (_mobile && (!_interactive.value || widget.monitoring?.active == false))
+      return false;
     if (home)
       return widget.controller.selected == null &&
           widget.controller.items.any((p) => p.profileId == id);
@@ -363,7 +382,6 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     _EventTarget? event,
   }) async {
     _retireWorkspace();
-    if (_mobile) _overview.mobileFocus = id;
     if (section != null) _section = section;
     _event = event;
     _workspaceOpen = true;
@@ -393,13 +411,20 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   }
 
   Widget _watchPrompt(String? homeId, Widget Function(bool) builder) {
-    if (homeId == null) return builder(true);
+    if (homeId == null) {
+      if (!_mobile) return builder(true);
+      return ValueListenableBuilder<bool>(
+        valueListenable: _interactive,
+        builder: (_, enabled, _) => builder(enabled),
+      );
+    }
     final controller = widget.controller, monitor = widget.monitoring;
     return ListenableBuilder(
-      listenable: Listenable.merge([controller, monitor]),
+      listenable: Listenable.merge([controller, monitor, _interactive]),
       builder: (_, _) => builder(
         mounted &&
             controller == widget.controller &&
+            _interactive.value &&
             !controller.pending &&
             monitor?.active == true &&
             controller.connections[homeId] != null,
@@ -497,7 +522,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     TrustChallenge c, {
     bool home = false,
   }) async {
-    if (_promptOpen) return;
+    if (_promptOpen || (_mobile && !_interactive.value)) return;
     _promptOpen = true;
     final navigation = _navigationGeneration, controller = widget.controller;
     try {
@@ -599,7 +624,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
     PendingInput pending, {
     bool home = false,
   }) async {
-    if (_promptOpen) return;
+    if (_promptOpen || (_mobile && !_interactive.value)) return;
     _promptOpen = true;
     final navigation = _navigationGeneration, controller = widget.controller;
     String? phrase;
@@ -1418,6 +1443,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel> {
   void dispose() {
     _retireWorkspace();
     _workspaceOpen = false;
+    WidgetsBinding.instance.removeObserver(this);
+    _interactive.dispose();
     widget.controller.removeListener(_changed);
     _search.dispose();
     super.dispose();

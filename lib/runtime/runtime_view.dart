@@ -73,10 +73,12 @@ class _RuntimeViewState extends State<RuntimeView> with WidgetsBindingObserver {
   }
 
   void _syncMonitoring() {
-    final foreground =
-        widget.capabilities != PlatformCapabilities.android ||
-        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
-    _monitoring?.setActive(runtime.acceptsOperations && foreground);
+    // A hidden Activity still owns the same runtime and SSH sessions.
+    // Only detachment starts AndroidRuntimePlatform's terminal shutdown.
+    final detached =
+        widget.capabilities == PlatformCapabilities.android &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.detached;
+    _monitoring?.setActive(runtime.acceptsOperations && !detached);
     final keyboardActive =
         runtime.acceptsOperations &&
         runtime.window != WindowState.trayHidden &&

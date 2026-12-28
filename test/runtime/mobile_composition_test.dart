@@ -123,6 +123,33 @@ void main() {
       await w.finish(tester);
     },
   );
+  testWidgets('Android explains a pending first collection', (tester) async {
+    final w = MonitoringWidgetHarness();
+    addTearDown(w.dispose);
+    final h = w.h;
+    h.add(1, connected: true);
+    h.port.holdCollections = true;
+    h.owner.setActive(true);
+    await h.owner.reconcile();
+    await w.controller.refresh();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: BrandTheme.dark,
+        home: Scaffold(
+          body: ProfileViewPanel(
+            controller: w.controller,
+            monitoring: h.owner,
+            pickKey: () async => null,
+            capabilities: PlatformCapabilities.android,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(h.port.collected, hasLength(1));
+    expect(find.text('Ожидаем замеры'), findsOneWidget);
+    await w.finish(tester);
+  });
   testWidgets(
     'Android unsupported OS reports the terminal reason without promising network rates',
     (tester) async {
@@ -157,7 +184,7 @@ void main() {
       await w.finish(tester);
     },
   );
-  testWidgets('fresh network alone takes priority over an offline warning', (
+  testWidgets('network-only readings and offline warnings coexist', (
     tester,
   ) async {
     final w = MonitoringWidgetHarness();
@@ -207,7 +234,7 @@ void main() {
     await w.finish(tester);
   });
   testWidgets(
-    'Android overview shows five live trends for one host, drawer selection and hourly history',
+    'Android overview shows all hosts, opens matching network and hourly history',
     (tester) async {
       final w = MonitoringWidgetHarness();
       addTearDown(w.dispose);
@@ -231,8 +258,8 @@ void main() {
               diskPercent: 55,
               network: {
                 'eth0': (
-                  rx: BigInt.from(5000000 * interval),
-                  tx: BigInt.from(2500 * interval),
+                  rx: BigInt.from(5000000 * interval * n),
+                  tx: BigInt.from(2500 * interval * n),
                 ),
               },
             ),
@@ -257,27 +284,39 @@ void main() {
       await w.tick(tester, 5);
       await tester.pumpAndSettle();
       expect(find.text('Host2'), findsOneWidget);
-      expect(find.text('Host1'), findsNothing);
+      expect(find.text('Host1'), findsOneWidget);
       expect(find.text('Быстрый доступ'), findsNothing);
       expect(find.text('Требуют внимания: 1'), findsOneWidget);
       final trends = tester.widgetList<DeckResourceTrend>(
         find.byType(DeckResourceTrend),
       );
-      expect(trends.map((t) => t.current), [20, 90, 55, 1000000, 500]);
+      expect(trends.map((t) => t.current), [
+        20,
+        41,
+        55,
+        1000000,
+        500,
+        20,
+        90,
+        55,
+        2000000,
+        1000,
+      ]);
       expect(find.text('↓ 1 МБ/с'), findsOneWidget);
+      expect(find.text('↓ 2 МБ/с'), findsOneWidget);
       expect(find.text('↑ 500 Б/с'), findsOneWidget);
-      await tester.tap(find.byTooltip('Следующий сервер'));
-      await tester.pumpAndSettle();
-      expect(find.text('Host1'), findsOneWidget);
-      expect(w.controller.selected, isNull);
-      tester
-          .widget<DeckButton>(
-            find.widgetWithText(DeckButton, 'Мониторинг за час'),
-          )
-          .onPressed!();
+      expect(find.text('Добавить сервер'), findsOneWidget);
+      await tester.tap(find.text('Host1'));
       await tester.pumpAndSettle();
       expect(w.controller.selected, mid(1));
       expect(find.byType(DeckHistory), findsOneWidget);
+      final history = tester.widget<DeckHistory>(find.byType(DeckHistory));
+      expect(history.periodLabel, 'Последний час');
+      final last = history.points.last as Map;
+      expect(last['rxBytesPerSecond'], 1000000);
+      expect(last['txBytesPerSecond'], 500);
+      expect(find.byKey(const ValueKey('resource-value-rx')), findsOneWidget);
+      expect(find.byKey(const ValueKey('resource-value-tx')), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('Host1'), findsOneWidget);
@@ -293,7 +332,7 @@ void main() {
       h.owner.setActive(false);
       await tester.pumpAndSettle();
       expect(find.byType(DeckResourceTrend), findsNothing);
-      expect(find.text('Мониторинг на паузе'), findsOneWidget);
+      expect(find.text('Мониторинг на паузе'), findsNWidgets(2));
       expect(w.operations.manualConnects, 0);
       await w.finish(tester);
     },
@@ -374,7 +413,7 @@ void main() {
     },
   );
   testWidgets(
-    'Android monitoring follows foreground admission and pauses on removal',
+    'Android keeps collecting in background and stops at runtime shutdown',
     (tester) async {
       final runtime = RuntimeCoordinator(
         platform: _MobilePlatform()..tray = false,
@@ -382,7 +421,18 @@ void main() {
         epoch: 'owner',
         capabilities: PlatformCapabilities.android,
       );
-      final f = MonitoringHarness();
+      final f = MonitoringHarness()..add(1, connected: true);
+      f.port.samples[mid(1)] = Queue.of([
+        for (final i in [0, 1, 2])
+          LinuxSample(
+            cpu: CpuCounters([20 * i, 0, 0, 80 * i, 0, 0, 0, 0]),
+            memoryPercent: 40 + i.toDouble(),
+            diskPercent: 50,
+            network: {
+              'eth0': (rx: BigInt.from(5000 * i), tx: BigInt.from(2500 * i)),
+            },
+          ),
+      ]);
       addTearDown(runtime.dispose);
       await runtime.start();
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -396,14 +446,36 @@ void main() {
           ),
         ),
       );
-      expect(f.owner.active, isTrue);
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      expect(f.owner.active, isFalse);
+      await tester.pump();
+      expect(f.port.collected, [mid(1)]);
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        expect(f.owner.active, isTrue);
+      }
+      f.clock.advance(const Duration(seconds: 5));
+      await tester.idle();
+      expect(f.port.collected, [mid(1), mid(1)]);
+      expect(f.owner.snapshot(mid(1)).readings[MetricKind.cpu]!.percent, 20);
+      expect(f.owner.traffic(mid(1), 1).single.rx, 1000);
+      expect(f.owner.history(mid(1), 1).last.memory, 41);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
       expect(f.owner.active, isTrue);
-      await tester.pumpWidget(const SizedBox.shrink());
-      expect(f.owner.active, isFalse);
+      f.clock.advance(const Duration(seconds: 5));
+      await tester.pump();
+      expect(f.port.collected, hasLength(3));
+      expect(f.port.cancelled, 0);
+      expect(f.port.attempts, isEmpty);
+      expect(f.owner.traffic(mid(1), 1), hasLength(2));
       await runtime.requestExit();
+      expect(f.owner.active, isFalse);
+      f.clock.advance(const Duration(seconds: 5));
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(f.port.collected, hasLength(3));
       await tester.runAsync(f.dispose);
     },
   );

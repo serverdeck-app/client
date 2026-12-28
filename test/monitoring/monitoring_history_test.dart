@@ -7,6 +7,33 @@ import 'package:serverdeck/storage/records.dart';
 import '../fixtures/domain_repository.dart';
 
 void main() {
+  test('network rates survive reload for the same hour as percentages', () {
+    const rates = (rx: 0.0, tx: 42000.5, breakBefore: true);
+    final payload = HistoryCodec.encode(const [
+      HistoryPoint(utcMs: 1, segment: 'a', cpu: 5, rates: rates),
+      HistoryPoint(utcMs: 2, segment: 'a', cpu: 6),
+      HistoryPoint(utcMs: 3, segment: 'a', cpu: 7, rates: rates),
+    ]);
+    final rows = HistoryCodec.prune(
+      HistoryCodec.decode(payload),
+      3600001,
+      Duration.zero,
+    );
+    expect(rows, hasLength(2));
+    expect(rows.first.rates, isNull);
+    expect(rows.last.rates, rates);
+    final last = HistoryCodec.chart(rows).last;
+    expect(last['networkBreakBefore'], isTrue);
+    expect(last['breakBefore'], isFalse);
+    for (final suffix in ['0,1', '-1,2,true', '1,null,true', '1,2,1']) {
+      expect(
+        () => HistoryCodec.decode(
+          '{"version":1,"points":[[1,"a",0,0,0,$suffix]]}',
+        ),
+        throwsFormatException,
+      );
+    }
+  });
   test('strict history preserves fractions, nulls and segment boundaries', () {
     final points = [
       const HistoryPoint(utcMs: 1, segment: 'a', cpu: 89.95, disk: 0),

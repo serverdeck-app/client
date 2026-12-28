@@ -10,7 +10,8 @@ extension _MobileOverview on _OverviewBody {
     final connected = rows.where((r) => r.online && r.rank >= 2);
     final attention = rows.where((r) => r.rank < 2);
     final other = rows.where((r) => !r.online && r.rank >= 2);
-    if (!rows.any((r) => r.id == prefs.mobileFocus)) prefs.mobileFocus = null;
+    final monitor = config.monitoring;
+    final showRows = monitor != null && c.error == null && rows.isNotEmpty;
     void openServers() => Scaffold.of(context).openDrawer();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -42,105 +43,154 @@ extension _MobileOverview on _OverviewBody {
             ),
           ],
         ),
+        DeckSectionHeader(
+          title: 'Обзор',
+          trailing: DeckButton(
+            kind: DeckButtonKind.primary,
+            onPressed: c.pending ? null : () => panel._edit(),
+            child: const Text('Добавить сервер'),
+          ),
+        ),
         Expanded(
           child: RefreshIndicator(
             onRefresh: c.refresh,
-            child: ListView(
+            child: CustomScrollView(
               key: PageStorageKey(('mobile-overview', panel._overview)),
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.only(top: 12, bottom: 24),
-              children: [
-                DeckSectionHeader(
-                  title: 'Обзор',
-                  trailing: DeckButton(
-                    onPressed: openServers,
-                    child: const Text('Все серверы'),
-                  ),
-                ),
-                if (config.monitoring case final monitor?)
-                  MonitoringControls(owner: monitor),
-                const SizedBox(height: 12),
-                ?config.runtimeNotice,
-                if (c.error != null) panel._error(c),
-                if (c.loading && c.items.isEmpty)
-                  const DeckStatus(label: 'Загружаем серверы', pending: true)
-                else if (c.items.isEmpty && c.error == null)
-                  const DeckNotice(
-                    title: 'Серверов пока нет',
-                    tone: DeckTone.neutral,
-                    message: 'Добавьте SSH-профиль. Список программ можно вести без подключения.',
-                  )
-                else if (c.items.isNotEmpty) ...[
-                  DeckSurface(
-                    child: Row(
-                      children: [
-                        if (c.error == null)
-                          DeckShareRing(
-                            icon: Icons.dns_outlined,
-                            label:
-                                'Онлайн без предупреждений: ${connected.length}. Требуют внимания: ${attention.length}. Остальные: ${other.length}.',
-                            parts: [
-                              (
-                                count: connected.length,
-                                color: colors['available'],
-                              ),
-                              (
-                                count: attention.length,
-                                color: colors['warning'],
-                              ),
-                              (count: other.length, color: colors['muted']),
-                            ],
-                          ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (config.monitoring case final monitor?)
+                        MonitoringControls(owner: monitor),
+                      const SizedBox(height: 12),
+                      ?config.runtimeNotice,
+                      if (c.error != null) panel._error(c),
+                      if (c.loading && c.items.isEmpty)
+                        const DeckStatus(
+                          label: 'Загружаем серверы',
+                          pending: true,
+                        )
+                      else if (c.items.isEmpty && c.error == null)
+                        const DeckNotice(
+                          title: 'Серверов пока нет',
+                          tone: DeckTone.neutral,
+                          message: 'Добавьте SSH-профиль. Список программ можно вести без подключения.',
+                        )
+                      else if (c.items.isNotEmpty) ...[
+                        DeckSurface(
+                          child: Row(
                             children: [
-                              Text(
-                                'Всего серверов: ${c.items.length}',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 8),
-                              if (c.error == null) ...[
-                                DeckStatus(
-                                  label: 'Онлайн: $online',
-                                  tone: online > 0
-                                      ? DeckTone.available
-                                      : DeckTone.neutral,
-                                ),
-                                DeckStatus(
+                              if (c.error == null)
+                                DeckShareRing(
+                                  icon: Icons.dns_outlined,
                                   label:
-                                      'Требуют внимания: ${attention.length}',
-                                  tone: attention.isEmpty
-                                      ? DeckTone.neutral
-                                      : DeckTone.warning,
+                                      'Онлайн без предупреждений: ${connected.length}. Требуют внимания: ${attention.length}. Остальные: ${other.length}.',
+                                  parts: [
+                                    (
+                                      count: connected.length,
+                                      color: colors['available'],
+                                    ),
+                                    (
+                                      count: attention.length,
+                                      color: colors['warning'],
+                                    ),
+                                    (
+                                      count: other.length,
+                                      color: colors['muted'],
+                                    ),
+                                  ],
                                 ),
-                              ] else
-                                const DeckStatus(
-                                  label: 'Состояния могут быть устаревшими',
-                                  tone: DeckTone.warning,
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Всего серверов: ${c.items.length}',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    if (c.error == null) ...[
+                                      DeckStatus(
+                                        label: 'Онлайн: $online',
+                                        tone: online > 0
+                                            ? DeckTone.available
+                                            : DeckTone.neutral,
+                                      ),
+                                      DeckStatus(
+                                        label:
+                                            'Требуют внимания: ${attention.length}',
+                                        tone: attention.isEmpty
+                                            ? DeckTone.neutral
+                                            : DeckTone.warning,
+                                      ),
+                                    ] else
+                                      const DeckStatus(
+                                        label:
+                                            'Состояния могут быть устаревшими',
+                                        tone: DeckTone.warning,
+                                      ),
+                                  ],
                                 ),
+                              ),
                             ],
                           ),
                         ),
+                        const SizedBox(height: 12),
+                        DeckSectionHeader(
+                          title: 'Нагрузка за 5 минут',
+                          trailing: DeckButton(
+                            onPressed: openServers,
+                            child: const Text('Все серверы'),
+                          ),
+                        ),
+                        if (showRows)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: _columns(
+                              Text(
+                                'Сервер',
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                              [
+                                for (final label in [
+                                  'CPU',
+                                  'RAM',
+                                  'Диск',
+                                  'Вход',
+                                  'Выход',
+                                ])
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      label,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelMedium,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                       ],
-                    ),
+                    ],
                   ),
-                  const SizedBox(height: 16),
-                  if (c.error == null && config.monitoring != null)
-                    _mobileCharts(rows, config.monitoring!),
-                ],
-                const SizedBox(height: 12),
-                DeckButton(
-                  kind: DeckButtonKind.primary,
-                  onPressed: c.pending ? null : () => panel._edit(),
-                  child: const Text('Добавить сервер'),
                 ),
-                if (config.applicationStatus != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
+                if (showRows)
+                  SliverList.builder(
+                    itemCount: rows.length,
+                    itemBuilder: (_, index) => _mobileRow(rows[index], monitor),
+                  ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 12, bottom: 24),
                     child: config.applicationStatus,
                   ),
+                ),
               ],
             ),
           ),
@@ -149,86 +199,73 @@ extension _MobileOverview on _OverviewBody {
     );
   }
 
-  Widget _mobileCharts(List<_ServerRow> rows, MonitoringOwner monitor) {
-    final row =
-        rows.where((r) => r.id == prefs.mobileFocus).firstOrNull ??
-        rows
-            .where(
-              (r) => r.readings.values.any((v) => v.isCritical(monitor.now)),
-            )
-            .firstOrNull ??
-        rows
-            .where((r) => r.readings.isNotEmpty || r.traffic.isNotEmpty)
-            .firstOrNull ??
-        rows.where((r) => r.rank < 2).firstOrNull ??
-        rows.first;
-    final profile = row.profile;
-    final index = rows.indexOf(row);
-    final end = monitor.historyUtcNow;
-    final points = monitor
-        .history(row.id, profile.connectionRevision)
-        .where((p) => p.utcMs > end - 300000 && p.utcMs <= end)
-        .toList();
-    final trafficEnd = monitor.now.inMilliseconds;
-    void move(int delta) =>
-        _focusMobile(rows[(index + delta) % rows.length].id);
-    Widget trend(String label, Widget chart) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        children: [
-          Expanded(
-            flex: 2,
-            child: Text(label, style: Theme.of(context).textTheme.labelLarge),
+  Widget _columns(Widget server, List<Widget> values) => Row(
+    children: [
+      Expanded(flex: 5, child: server),
+      for (final value in values)
+        Expanded(
+          flex: 3,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2),
+            child: value,
           ),
-          Expanded(flex: 5, child: chart),
-        ],
-      ),
-    );
-    return DeckSurface(
+        ),
+    ],
+  );
+
+  Widget _mobileRow(_ServerRow row, MonitoringOwner monitor) {
+    final profile = row.profile;
+    final end = monitor.historyUtcNow;
+    final points = row.readings.isEmpty
+        ? const <HistoryPoint>[]
+        : monitor
+              .history(row.id, profile.connectionRevision)
+              .where((p) => p.utcMs > end - 300000 && p.utcMs <= end)
+              .toList();
+    final trafficEnd = monitor.now.inMilliseconds;
+    final target = '${profile.username}@${profile.host}:${profile.port}';
+    return InkWell(
+      key: ValueKey(row.id),
+      onTap: () => _open(row, _ServerSection.monitoring),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  profile.displayName,
-                  style: Theme.of(context).textTheme.titleMedium,
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: _columns(
+              Tooltip(
+                message: '${profile.displayName} · $target · ${row.label}',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      profile.displayName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    Text(
+                      target,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
                 ),
               ),
-              if (rows.length > 1) ...[
-                IconButton(
-                  tooltip: 'Предыдущий сервер',
-                  onPressed: () => move(-1),
-                  icon: const Icon(Icons.chevron_left),
-                ),
-                Text('${index + 1} из ${rows.length}'),
-                IconButton(
-                  tooltip: 'Следующий сервер',
-                  onPressed: () => move(1),
-                  icon: const Icon(Icons.chevron_right),
-                ),
+              [
+                for (final kind in MetricKind.values)
+                  _metric(row, kind, points, end, 100),
+                for (final incoming in [true, false])
+                  _traffic(row, incoming, trafficEnd),
               ],
-            ],
-          ),
-          Text('${profile.username}@${profile.host}:${profile.port}'),
-          const SizedBox(height: 8),
-          Wrap(
-            children: [DeckStatus(label: row.label, tone: row.tone)],
-          ),
-          const SizedBox(height: 12),
-          const DeckSectionHeader(
-            title: 'Нагрузка',
-            description: 'Последние 5 минут',
-          ),
-          for (final kind in MetricKind.values)
-            trend(kind.label, _metric(row, kind, points, end, 100)),
-          const Divider(),
-          for (final incoming in [true, false])
-            trend(
-              incoming ? 'Вход' : 'Выход',
-              _traffic(row, incoming, trafficEnd),
             ),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: DeckStatus(label: row.label, tone: row.tone),
+          ),
           if (row.traffic.isEmpty &&
               row.online &&
               monitor.waitingForTraffic(row.id, profile.connectionRevision))
@@ -237,11 +274,6 @@ extension _MobileOverview on _OverviewBody {
             const Text(
               'Скорость сети недоступна. Нет свежих сетевых счётчиков.',
             ),
-          const SizedBox(height: 10),
-          DeckButton(
-            onPressed: () => _open(row, _ServerSection.monitoring),
-            child: const Text('Мониторинг за час'),
-          ),
         ],
       ),
     );

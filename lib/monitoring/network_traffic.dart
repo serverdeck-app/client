@@ -37,7 +37,7 @@ class TrafficWindow {
     _points.clear();
   }
 
-  void sample(NetworkCounters? counters, Duration at) {
+  NetworkRate? sample(NetworkCounters? counters, Duration at) {
     final before = _previous, last = _at;
     _previous = counters;
     _at = at;
@@ -49,13 +49,14 @@ class TrafficWindow {
         last == null ||
         before.length != counters.length ||
         counters.isEmpty)
-      return;
+      return null;
     final elapsed = at - last;
-    if (elapsed <= Duration.zero || elapsed > freshness) return;
+    if (elapsed <= Duration.zero || elapsed > freshness) return null;
     var rx = BigInt.zero, tx = BigInt.zero;
     for (final e in counters.entries) {
       final old = before[e.key];
-      if (old == null || e.value.rx < old.rx || e.value.tx < old.tx) return;
+      if (old == null || e.value.rx < old.rx || e.value.tx < old.tx)
+        return null;
       rx += e.value.rx - old.rx;
       tx += e.value.tx - old.tx;
     }
@@ -68,6 +69,7 @@ class TrafficWindow {
     ));
     if (_points.length > 60) _points.removeAt(0);
     _gap = false;
+    return _points.last;
   }
 
   bool waitingForRate(Duration now) =>

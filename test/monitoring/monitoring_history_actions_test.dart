@@ -144,7 +144,9 @@ void main() {
       expect(first.quality, 'incomplete');
       expect(find.text('Качество истории не указано'), findsNothing);
       expect(
-        find.text('Последний час · значения от 0 до 100%'),
+        find.text(
+          'Последний час · CPU, RAM и диск в процентах · сеть в байтах в секунду',
+        ),
         findsOneWidget,
       );
       await tester.tap(find.text('Host2'));

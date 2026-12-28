@@ -32,6 +32,8 @@ abstract interface class PointHistoryStore {
   );
 }
 
+typedef HistoryRates = ({double rx, double tx, bool breakBefore});
+
 final class HistoryPoint {
   const HistoryPoint({
     required this.utcMs,
@@ -40,13 +42,23 @@ final class HistoryPoint {
     this.memory,
     this.disk,
     this.monotonicAt,
+    this.rates,
   });
   final int utcMs;
   final String segment;
   final double? cpu, memory, disk;
   final Duration? monotonicAt;
+  final HistoryRates? rates;
 
-  List<Object?> toRow() => [utcMs, segment, cpu, memory, disk];
+  // The optional suffix keeps existing five-field observations unchanged.
+  List<Object?> toRow() => [
+    utcMs,
+    segment,
+    cpu,
+    memory,
+    disk,
+    if (rates case final pair?) ...[pair.rx, pair.tx, pair.breakBefore],
+  ];
   Map<String, Object?> toChart({required bool breakBefore}) => {
     'receivedAt': DateTime.fromMillisecondsSinceEpoch(
       utcMs,
@@ -56,6 +68,11 @@ final class HistoryPoint {
     'memoryUsedPercent': memory,
     'rootDiskUsedPercent': disk,
     'breakBefore': breakBefore,
+    if (rates case final pair?) ...{
+      'rxBytesPerSecond': pair.rx,
+      'txBytesPerSecond': pair.tx,
+      'networkBreakBefore': pair.breakBefore,
+    },
   };
 }
 
@@ -88,10 +105,16 @@ abstract final class HistoryCodec {
       return v.toDouble();
     }
 
+    double rate(Object? v) {
+      if (v is! num || !v.isFinite || v < 0)
+        throw const FormatException('History rate');
+      return v.toDouble();
+    }
+
     return [
       for (final row in rows)
         if (row is List &&
-            row.length == 5 &&
+            (row.length == 5 || (row.length == 8 && row[7] is bool)) &&
             row[0] is int &&
             row[0] >= 0 &&
             row[0] <= 8640000000000000 &&
@@ -104,6 +127,13 @@ abstract final class HistoryCodec {
             cpu: percent(row[2]),
             memory: percent(row[3]),
             disk: percent(row[4]),
+            rates: row.length == 5
+                ? null
+                : (
+                    rx: rate(row[5]),
+                    tx: rate(row[6]),
+                    breakBefore: row[7] as bool,
+                  ),
           )
         else
           throw const FormatException('History row'),
