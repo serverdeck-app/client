@@ -8906,39 +8906,44 @@ const McpGrantSchema = CollectionSchema(
       name: r'clientId',
       type: IsarType.string,
     ),
-    r'createdAt': PropertySchema(
+    r'codexPlugin': PropertySchema(
       id: 2,
+      name: r'codexPlugin',
+      type: IsarType.bool,
+    ),
+    r'createdAt': PropertySchema(
+      id: 3,
       name: r'createdAt',
       type: IsarType.long,
     ),
     r'expiresAt': PropertySchema(
-      id: 3,
+      id: 4,
       name: r'expiresAt',
       type: IsarType.long,
     ),
     r'exportPending': PropertySchema(
-      id: 4,
+      id: 5,
       name: r'exportPending',
       type: IsarType.bool,
     ),
     r'grantVersion': PropertySchema(
-      id: 5,
+      id: 6,
       name: r'grantVersion',
       type: IsarType.long,
     ),
-    r'name': PropertySchema(id: 6, name: r'name', type: IsarType.string),
+    r'name': PropertySchema(id: 7, name: r'name', type: IsarType.string),
     r'ownerUserSid': PropertySchema(
-      id: 7,
+      id: 8,
       name: r'ownerUserSid',
       type: IsarType.string,
     ),
     r'protectedSecret': PropertySchema(
-      id: 8,
+      id: 9,
       name: r'protectedSecret',
       type: IsarType.byteList,
     ),
     r'revokedAt': PropertySchema(
-      id: 9,
+      id: 10,
       name: r'revokedAt',
       type: IsarType.long,
     ),
@@ -9007,14 +9012,15 @@ void _mcpGrantSerialize(
 ) {
   writer.writeLong(offsets[0], object.authorizationEpoch);
   writer.writeString(offsets[1], object.clientId);
-  writer.writeLong(offsets[2], object.createdAt);
-  writer.writeLong(offsets[3], object.expiresAt);
-  writer.writeBool(offsets[4], object.exportPending);
-  writer.writeLong(offsets[5], object.grantVersion);
-  writer.writeString(offsets[6], object.name);
-  writer.writeString(offsets[7], object.ownerUserSid);
-  writer.writeByteList(offsets[8], object.protectedSecret);
-  writer.writeLong(offsets[9], object.revokedAt);
+  writer.writeBool(offsets[2], object.codexPlugin);
+  writer.writeLong(offsets[3], object.createdAt);
+  writer.writeLong(offsets[4], object.expiresAt);
+  writer.writeBool(offsets[5], object.exportPending);
+  writer.writeLong(offsets[6], object.grantVersion);
+  writer.writeString(offsets[7], object.name);
+  writer.writeString(offsets[8], object.ownerUserSid);
+  writer.writeByteList(offsets[9], object.protectedSecret);
+  writer.writeLong(offsets[10], object.revokedAt);
 }
 
 McpGrant _mcpGrantDeserialize(
@@ -9026,15 +9032,16 @@ McpGrant _mcpGrantDeserialize(
   final object = McpGrant();
   object.authorizationEpoch = reader.readLong(offsets[0]);
   object.clientId = reader.readString(offsets[1]);
-  object.createdAt = reader.readLong(offsets[2]);
-  object.expiresAt = reader.readLong(offsets[3]);
-  object.exportPending = reader.readBool(offsets[4]);
-  object.grantVersion = reader.readLong(offsets[5]);
+  object.codexPlugin = reader.readBool(offsets[2]);
+  object.createdAt = reader.readLong(offsets[3]);
+  object.expiresAt = reader.readLong(offsets[4]);
+  object.exportPending = reader.readBool(offsets[5]);
+  object.grantVersion = reader.readLong(offsets[6]);
   object.id = id;
-  object.name = reader.readString(offsets[6]);
-  object.ownerUserSid = reader.readString(offsets[7]);
-  object.protectedSecret = reader.readByteList(offsets[8]) ?? [];
-  object.revokedAt = reader.readLongOrNull(offsets[9]);
+  object.name = reader.readString(offsets[7]);
+  object.ownerUserSid = reader.readString(offsets[8]);
+  object.protectedSecret = reader.readByteList(offsets[9]) ?? [];
+  object.revokedAt = reader.readLongOrNull(offsets[10]);
   return object;
 }
 
@@ -9050,20 +9057,22 @@ P _mcpGrantDeserializeProp<P>(
     case 1:
       return (reader.readString(offset)) as P;
     case 2:
-      return (reader.readLong(offset)) as P;
+      return (reader.readBool(offset)) as P;
     case 3:
       return (reader.readLong(offset)) as P;
     case 4:
-      return (reader.readBool(offset)) as P;
-    case 5:
       return (reader.readLong(offset)) as P;
+    case 5:
+      return (reader.readBool(offset)) as P;
     case 6:
-      return (reader.readString(offset)) as P;
+      return (reader.readLong(offset)) as P;
     case 7:
       return (reader.readString(offset)) as P;
     case 8:
-      return (reader.readByteList(offset) ?? []) as P;
+      return (reader.readString(offset)) as P;
     case 9:
+      return (reader.readByteList(offset) ?? []) as P;
+    case 10:
       return (reader.readLongOrNull(offset)) as P;
     default:
       throw IsarError('Unknown property with id $propertyId');
@@ -9583,6 +9592,16 @@ extension McpGrantQueryFilter
     return QueryBuilder.apply(this, (query) {
       return query.addFilterCondition(
         FilterCondition.greaterThan(property: r'clientId', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<McpGrant, McpGrant, QAfterFilterCondition> codexPluginEqualTo(
+    bool value,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'codexPlugin', value: value),
       );
     });
   }
@@ -10344,6 +10363,18 @@ extension McpGrantQuerySortBy on QueryBuilder<McpGrant, McpGrant, QSortBy> {
     });
   }
 
+  QueryBuilder<McpGrant, McpGrant, QAfterSortBy> sortByCodexPlugin() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'codexPlugin', Sort.asc);
+    });
+  }
+
+  QueryBuilder<McpGrant, McpGrant, QAfterSortBy> sortByCodexPluginDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'codexPlugin', Sort.desc);
+    });
+  }
+
   QueryBuilder<McpGrant, McpGrant, QAfterSortBy> sortByCreatedAt() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'createdAt', Sort.asc);
@@ -10453,6 +10484,18 @@ extension McpGrantQuerySortThenBy
   QueryBuilder<McpGrant, McpGrant, QAfterSortBy> thenByClientIdDesc() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'clientId', Sort.desc);
+    });
+  }
+
+  QueryBuilder<McpGrant, McpGrant, QAfterSortBy> thenByCodexPlugin() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'codexPlugin', Sort.asc);
+    });
+  }
+
+  QueryBuilder<McpGrant, McpGrant, QAfterSortBy> thenByCodexPluginDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'codexPlugin', Sort.desc);
     });
   }
 
@@ -10569,6 +10612,12 @@ extension McpGrantQueryWhereDistinct
     });
   }
 
+  QueryBuilder<McpGrant, McpGrant, QDistinct> distinctByCodexPlugin() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'codexPlugin');
+    });
+  }
+
   QueryBuilder<McpGrant, McpGrant, QDistinct> distinctByCreatedAt() {
     return QueryBuilder.apply(this, (query) {
       return query.addDistinctBy(r'createdAt');
@@ -10639,6 +10688,12 @@ extension McpGrantQueryProperty
   QueryBuilder<McpGrant, String, QQueryOperations> clientIdProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'clientId');
+    });
+  }
+
+  QueryBuilder<McpGrant, bool, QQueryOperations> codexPluginProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'codexPlugin');
     });
   }
 

@@ -89,7 +89,7 @@ class _McpSettingsViewState extends State<McpSettingsView> {
                     CodexStatus.present =>
                       'Плагин уже установлен. Откройте новый диалог Codex.',
                   },
-                  nextStep: 'Доступ к серверам подключается отдельно. Для работы навыков включите MCP и настройте клиента Codex.',
+                  nextStep: 'Оставьте ServerDeck открытым. При первом подключении Codex появится запрос доступа. Подтвердите его в этом окне.',
                   actions: [
                     DeckButton(
                       onPressed: state == CodexStatus.running
@@ -159,6 +159,11 @@ class _McpSettingsViewState extends State<McpSettingsView> {
                   description: grant.clientId,
                   children: [
                     Text(
+                      grant.codexPlugin
+                          ? 'Назначение · Плагин Codex'
+                          : 'Назначение · Ручной клиент',
+                    ),
+                    Text(
                       grant.revoked
                           ? 'Доступ отозван'
                           : 'Действует до ${DateTime.fromMillisecondsSinceEpoch(grant.expiresAt).toLocal()}',
@@ -227,8 +232,10 @@ class _McpSettingsViewState extends State<McpSettingsView> {
                                 ? null
                                 : () async {
                                     if (await _confirm(
-                                      'Отозвать доступ?',
-                                      grant.name + '\nКаналы и ожидающие подключения клиента будут закрыты. Установленные SSH-сеансы приложения сохранятся.',
+                                      grant.codexPlugin
+                                          ? 'Отозвать доступ плагина Codex?'
+                                          : 'Отозвать доступ клиента?',
+                                      '${grant.name} · ${grant.clientId}\nКаналы и ожидающие подключения клиента будут закрыты. Установленные SSH-сеансы приложения сохранятся.',
                                       'Отозвать',
                                     ))
                                       await c.revoke(
@@ -237,7 +244,11 @@ class _McpSettingsViewState extends State<McpSettingsView> {
                                       );
                                   },
                             kind: DeckButtonKind.danger,
-                            child: const Text('Отозвать'),
+                            child: Text(
+                              grant.codexPlugin
+                                  ? 'Отозвать доступ Codex'
+                                  : 'Отозвать',
+                            ),
                           ),
                       ],
                     ),

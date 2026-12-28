@@ -80,6 +80,7 @@ class EndpointTrust {
 
 @collection
 class McpGrant {
+  bool codexPlugin = false;
   Id id = Isar.autoIncrement;
   @Index(unique: true)
   String clientId = '';

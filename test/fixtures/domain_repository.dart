@@ -1053,6 +1053,7 @@ EndpointTrust copyEndpoint(EndpointTrust e) => EndpointTrust()
   ..lastSeenAt = e.lastSeenAt
   ..profileRefCount = e.profileRefCount;
 McpGrant copyGrant(McpGrant g) => McpGrant()
+  ..codexPlugin = g.codexPlugin
   ..id = g.id
   ..clientId = g.clientId
   ..name = g.name

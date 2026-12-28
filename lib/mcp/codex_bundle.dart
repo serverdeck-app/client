@@ -4,7 +4,7 @@ import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 
-const codexVersion = '0.3.0';
+const codexVersion = '0.5.0';
 const codexMarket = 'serverdeck-local';
 const codexId = 'serverdeck@$codexMarket';
 const _market = '.agents/plugins/marketplace.json';
@@ -49,14 +49,34 @@ void _directory(String path) {
     throw const FileSystemException();
 }
 
-void writeCodexBundle(String root, String raw) {
+void writeCodexBundle(String root, String raw, {bool? windows}) {
   if (utf8.encode(raw).length > 256 * 1024) throw const FormatException();
   final files = Map<String, String>.from(jsonDecode(raw) as Map);
-  if (files.length != 8) throw const FormatException();
+  final expected = {
+    _market,
+    _manifest,
+    '$_plugin/launch.sh',
+    '$_plugin/.mcp.json',
+    '$_plugin/.mcp.unix.json',
+    for (final suffix in _skills) '$_plugin/skills/serverdeck-$suffix/SKILL.md',
+  };
+  if (files.length != expected.length || !expected.containsAll(files.keys)) {
+    throw const FormatException();
+  }
   final plugin = jsonDecode(files[_manifest]!);
   if (plugin['name'] != 'serverdeck' ||
       plugin['version'] != codexVersion ||
-      plugin['skills'] != './skills/')
+      plugin['skills'] != './skills/' ||
+      plugin['mcpServers'] != './.mcp.json' ||
+      files['$_plugin/launch.sh']?.isNotEmpty != true)
+    throw const FormatException();
+  const config = '$_plugin/.mcp.json';
+  final unix = files.remove('$_plugin/.mcp.unix.json')!;
+  if (!(windows ?? Platform.isWindows)) files[config] = unix;
+  final server = jsonDecode(files[config]!)['mcpServers']['serverdeck'];
+  if (server['command'] !=
+          ((windows ?? Platform.isWindows) ? 'powershell.exe' : '/bin/sh') ||
+      server['startup_timeout_sec'] != 95)
     throw const FormatException();
   for (final suffix in _skills) {
     final name = 'serverdeck-$suffix';

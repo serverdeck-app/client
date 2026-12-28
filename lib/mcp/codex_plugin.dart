@@ -16,12 +16,14 @@ final class CodexPlugin implements RuntimeCapability {
     CodexCli? cli,
     this.activity,
     this.publish = publishCodexBundle,
-  }) : root = Directory('$dataRoot/codex-plugin').absolute.path,
+  }) : inbox = Directory('$dataRoot/codex-connect'),
+       root = Directory('$dataRoot/codex-plugin').absolute.path,
        _cli = cli ?? LocalCodexCli();
 
   @override
   String get id => 'codex-plugin';
   final String root;
+  final Directory inbox;
   final UpdateActivity? activity;
   final CodexCli _cli;
   final Future<void> Function(String) publish;

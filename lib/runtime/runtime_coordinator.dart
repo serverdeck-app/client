@@ -407,6 +407,14 @@ class RuntimeCoordinator extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> revealForConsent() async {
+    if (!admitsNewWork || !await platform.restore() || !admitsNewWork)
+      return false;
+    _setWindow(WindowState.visible, trayAvailable);
+    notifyListeners();
+    return true;
+  }
+
   Future<void> retryTray() async {
     if (state == RuntimeState.terminated) return;
     final available = await platform.retryTray();

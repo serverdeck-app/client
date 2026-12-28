@@ -78,7 +78,40 @@ void main() {
       index.readAsStringSync(),
     )['plugins'][0]['source']['path'];
     final dir = Directory('$root/$source');
-    expect(dir.listSync(recursive: true).whereType<File>().length, 7);
+    expect(dir.listSync(recursive: true).whereType<File>().length, 9);
+    for (final windows in [false, true]) {
+      final target = path.createTempSync('platform');
+      final tampered = jsonDecode(raw) as Map<String, dynamic>;
+      tampered['plugins/serverdeck/unexpected'] = tampered.remove(
+        'plugins/serverdeck/.mcp.json',
+      );
+      expect(
+        () => writeCodexBundle(
+          target.path,
+          jsonEncode(tampered),
+          windows: windows,
+        ),
+        throwsFormatException,
+      );
+      expect(target.listSync(), isEmpty);
+      writeCodexBundle(target.path, raw, windows: windows);
+      final package = Directory('${target.path}/$source');
+      final server = jsonDecode(
+        File('${package.path}/.mcp.json').readAsStringSync(),
+      )['mcpServers']['serverdeck'];
+      expect(server['startup_timeout_sec'], 95);
+      expect(server['command'], windows ? 'powershell.exe' : '/bin/sh');
+      if (windows) {
+        expect(server['args'].last, contains('--mcp-stdio --client'));
+      } else {
+        expect(server['env_vars'], [
+          'DBUS_SESSION_BUS_ADDRESS',
+          'XDG_RUNTIME_DIR',
+        ]);
+        expect(server['cwd'], '.');
+        expect(server['args'], ['./launch.sh']);
+      }
+    }
     final extra = File(dir.path + '/hooks.json')..writeAsStringSync('{}');
     expect(write, throwsA(isA<FileSystemException>()));
     extra.deleteSync();

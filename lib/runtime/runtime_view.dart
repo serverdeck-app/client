@@ -9,6 +9,7 @@ import 'feature_runtime.dart';
 import '../profiles/profile_controller.dart';
 import '../profiles/profile_view.dart';
 import '../mcp/settings_controller.dart';
+import '../mcp/codex_connect.dart';
 import 'application_settings_view.dart';
 import '../updates/update_owner.dart';
 import '../updates/update_view.dart';
@@ -42,6 +43,8 @@ class _RuntimeViewState extends State<RuntimeView> {
   RuntimeCoordinator get runtime => widget.runtime;
   ProfileController? _profiles;
   McpSettingsController? _settings;
+  CodexConnect? _codexConnect;
+  DialogRoute<bool>? _consent;
   UpdateRestartPrompt? _restartPrompt;
   OwnedSettingsRoute _applicationSettings = OwnedSettingsRoute();
   MonitoringOwner? get _monitoring =>
@@ -69,6 +72,7 @@ class _RuntimeViewState extends State<RuntimeView> {
         runtime.acceptsOperations &&
         runtime.window != WindowState.trayHidden &&
         !_applicationSettings.isOpen &&
+        _consent == null &&
         _restartPrompt == null;
     widget.features?.consoleOwner?.setKeyboardActive(keyboardActive);
   }
@@ -100,6 +104,8 @@ class _RuntimeViewState extends State<RuntimeView> {
   }
 
   void _release() {
+    _codexConnect?.dispose();
+    _codexConnect = null;
     _restartPrompt?.retire();
     _restartPrompt = null;
     _applicationSettings.retire();
@@ -130,6 +136,94 @@ class _RuntimeViewState extends State<RuntimeView> {
         retryTransport: f.retryMcp,
         transportError: () => f.mcpError,
       );
+    if (f.codex case final plugin?) {
+      _codexConnect ??= CodexConnect(
+        plugin.inbox,
+        f.grants,
+        f.actors.ui,
+        _askCodex,
+        activity: f.updateActivity,
+        onError: () {
+          if (mounted)
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Не удалось подключить Codex. Проверьте разрешение и состояние MCP в настройках.',
+                ),
+              ),
+            );
+        },
+      )..start();
+    }
+  }
+
+  Future<bool> _askCodex(bool enable, bool renew, bool Function() live) async {
+    bool current() => mounted && runtime.admitsNewWork && live();
+    if (!current() ||
+        _consent != null ||
+        _restartPrompt != null ||
+        !await runtime.revealForConsent() ||
+        !mounted ||
+        !current())
+      return false;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final prompt = _consent = DialogRoute<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => DeckDialogLayout(
+        title: renew
+            ? 'Продлить доступ Codex?'
+            : 'Разрешить подключение Codex?',
+        child: DeckFormSection(
+          title: 'ServerDeck для Codex',
+          children: [
+            const Text(
+              'Подтвердите, только если вы запустили Codex. Это локальный запрос, приложение не проверяет издателя процесса. Доступ действует для всех профилей Codex этой учётной записи ОС.',
+            ),
+            if (enable)
+              const DeckNotice(
+                tone: DeckTone.warning,
+                message: 'Будет включён MCP. Другие клиенты с действующими разрешениями также смогут подключаться.',
+              ),
+            const Text(
+              'Плагин сможет менять профили и учётные данные, подтверждать ключи SSH, читать консоли, файлы, метрики и журналы, выполнять произвольные команды с правами SSH и перезапускать службы. Команды могут продолжаться после закрытия чата.',
+            ),
+            const Text(
+              'Срок нового разрешения — 90 дней. Отозвать доступ можно в настройках MCP.',
+            ),
+          ],
+        ),
+        actions: [
+          DeckButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отклонить'),
+          ),
+          DeckButton(
+            kind: DeckButtonKind.primary,
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              enable ? 'Включить MCP и разрешить' : 'Разрешить доступ',
+            ),
+          ),
+        ],
+      ),
+    );
+    _syncMonitoring();
+    final deadline = Stopwatch()..start();
+    final timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if ((!current() || deadline.elapsed.inSeconds >= 65) && prompt.isActive) {
+        navigator.removeRoute(prompt);
+      }
+    });
+    try {
+      return await navigator.push(prompt) == true &&
+          current() &&
+          deadline.elapsed.inSeconds < 65;
+    } finally {
+      timer.cancel();
+      _consent = null;
+      if (mounted) _syncMonitoring();
+    }
   }
 
   Future<void> _restart(UpdateOwner owner) async {

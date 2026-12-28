@@ -17,6 +17,57 @@ import 'package:serverdeck/operations/models.dart';
 import 'package:serverdeck/domain/models.dart';
 
 void main() {
+  testWidgets(
+    'revoke distinguishes the plugin from an identically named client',
+    (tester) async {
+      final h = FeatureHarness();
+      final ui = h.actors.ui;
+      await h.grants.setEnabled(ui, true);
+      final plugin = await h.grants.issueCodex(ui, confirmed: true);
+      final manual = await h.grants.issue(ui, plugin.name, confirmed: true);
+      final c = McpSettingsController(
+        owner: h.grants,
+        actor: ui,
+        retryTransport: () async {},
+        transportError: () => null,
+        poll: false,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(body: McpSettingsView(controller: c)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Назначение · Плагин Codex'), findsOneWidget);
+      expect(find.text('Назначение · Ручной клиент'), findsOneWidget);
+      tester
+          .widget<DeckButton>(
+            find.widgetWithText(DeckButton, 'Отозвать доступ Codex'),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.text('Отозвать доступ плагина Codex?'), findsOneWidget);
+      expect(
+        find.textContaining('${plugin.name} · ${plugin.clientId}'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Отозвать').last);
+      await tester.pumpAndSettle();
+      final list = await h.grants.list(ui);
+      expect(
+        list.singleWhere((g) => g.clientId == plugin.clientId).revoked,
+        isTrue,
+      );
+      expect(
+        list.singleWhere((g) => g.clientId == manual.clientId).revoked,
+        isFalse,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      c.dispose();
+      await h.dispose();
+    },
+  );
   testWidgets('plugin install requires no MCP access or second click', (
     tester,
   ) async {

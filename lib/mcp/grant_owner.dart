@@ -27,6 +27,7 @@ abstract interface class GrantTransport {
 final class GrantInfo {
   const GrantInfo({
     required this.clientId,
+    this.codexPlugin = false,
     required this.name,
     required this.version,
     required this.expiresAt,
@@ -36,6 +37,7 @@ final class GrantInfo {
     required this.clockRollback,
   });
   final String clientId, name;
+  final bool codexPlugin;
   final int version, expiresAt;
   final bool revoked, exportPending, cleanupRequired, clockRollback;
 }
@@ -143,6 +145,7 @@ final class GrantOwner
 
   GrantInfo _view(McpGrant g, SecurityState s) => GrantInfo(
     clientId: g.clientId,
+    codexPlugin: g.codexPlugin,
     name: g.name,
     version: g.grantVersion,
     expiresAt: g.expiresAt,
@@ -334,7 +337,17 @@ final class GrantOwner
     String name, {
     required bool confirmed,
   }) => _owned(_issue(actor, name, confirmed));
-  Future<GrantInfo> _issue(UiActor actor, String name, bool confirmed) async {
+  Future<GrantInfo> issueCodex(UiActor actor, {required bool confirmed}) =>
+      _owned(
+        _issue(actor, 'Плагин ServerDeck для Codex', confirmed, codex: true),
+      );
+
+  Future<GrantInfo> _issue(
+    UiActor actor,
+    String name,
+    bool confirmed, {
+    bool codex = false,
+  }) async {
     final label = name.trim();
     await getGate().prepare(actor, (ctx) {
       _admit();
@@ -354,9 +367,15 @@ final class GrantOwner
         await _guard();
         await repository.write(
           (r) => ctx.linearize(() {
-            if (r.grant(client) != null)
+            if (r.grant(client) != null ||
+                (codex &&
+                    (!r.settings.mcpEnabled ||
+                        r.grants().any(
+                          (g) => g.codexPlugin && g.revokedAt == null,
+                        ))))
               throw const OperationFailure(FailureCode.conflict);
             final g = McpGrant()
+              ..codexPlugin = codex
               ..clientId = client
               ..name = label
               ..ownerUserSid = userSid
