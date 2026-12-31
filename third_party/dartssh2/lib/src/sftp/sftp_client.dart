@@ -153,12 +153,16 @@ class SftpClient {
   /// of items.
   Stream<List<SftpName>> readdir(String path) async* {
     final dir = await _opendir(path);
-    while (true) {
-      final names = await _readdir(dir);
-      if (names == null) break;
-      yield names;
+    try {
+      while (true) {
+        final names = await _readdir(dir);
+        if (names == null) break;
+        yield names;
+      }
+    } finally {
+      // Await CLOSE also on cancellation or rejection of a batch.
+      await _close(dir);
     }
-    await _close(dir);
   }
 
   /// List the items of a directory. This is a convenience method wrapping
@@ -201,6 +205,16 @@ class SftpClient {
     if (reply is SftpNamePacket) return reply.names.first.filename;
     if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
     throw SftpStatusError.fromStatus(reply);
+  }
+
+  /// Return the single REALPATH result with its original filename bytes.
+  Future<SftpName> absoluteName(String path) async {
+    final reply = await _sendRealPath(path);
+    if (reply is SftpStatusPacket) throw SftpStatusError.fromStatus(reply);
+    if (reply is! SftpNamePacket || reply.names.length != 1) {
+      throw SftpError('Invalid REALPATH response');
+    }
+    return reply.names.single;
   }
 
   /// Renames a file or directory from [oldPath] to [newPath].
@@ -572,25 +586,38 @@ class SftpClient {
   }
 
   void _handlePacket(Uint8List payload) {
-    final type = payload[0];
-    switch (type) {
-      case SftpVersionPacket.packetType:
-        return _handleVersionPacket(payload);
-      case SftpStatusPacket.packetType:
-        return _handleStatusPacket(payload);
-      case SftpHandlePacket.packetType:
-        return _handleHandlePacket(payload);
-      case SftpDataPacket.packetType:
-        return _handleDataPacket(payload);
-      case SftpNamePacket.packetType:
-        return _handleNamePacket(payload);
-      case SftpAttrsPacket.packetType:
-        return _handleAttrsPacket(payload);
-      case SftpExtendedReplyPacket.packetType:
-        return _handleExtendedReplyPacket(payload);
-      default:
-        printDebug?.call('SftpClient._handlePacket: unknown packet: $type');
+    final reader = SSHMessageReader(payload);
+    final type = reader.readUint8();
+    if (type == SftpVersionPacket.packetType) {
+      return _handleVersionPacket(payload);
     }
+
+    // The frame length alone cannot establish that the reply is complete.
+    // Consume every field before a STATUS can acknowledge a pending mutation.
+    final id = reader.readUint32();
+    final SftpResponsePacket packet = switch (type) {
+      SftpStatusPacket.packetType => SftpStatusPacket(
+          requestId: id,
+          code: reader.readUint32(),
+          message: reader.readUtf8(),
+          language: reader.readUtf8(),
+        ),
+      SftpHandlePacket.packetType => SftpHandlePacket(id, reader.readString()),
+      SftpDataPacket.packetType => SftpDataPacket(id, reader.readString()),
+      SftpNamePacket.packetType => SftpNamePacket(id, _readNames(reader)),
+      SftpAttrsPacket.packetType =>
+        SftpAttrsPacket(id, SftpFileAttrs.readFrom(reader)),
+      SftpExtendedReplyPacket.packetType =>
+        SftpExtendedReplyPacket(id, reader.readToEnd()),
+      _ => throw SftpError('Unexpected SFTP packet type: $type'),
+    };
+    if (!reader.isDone) throw SftpError('Trailing SFTP reply data');
+    if (packet is SftpDataPacket) {
+      printTrace?.call('<- $_channel: len=${packet.data.length}');
+    } else {
+      printTrace?.call('<- $_channel: $packet');
+    }
+    _dispatchReply(packet);
   }
 
   void _handleVersionPacket(Uint8List payload) {
@@ -610,39 +637,12 @@ class SftpClient {
     _closeError(SftpError('Version mismatch: ${packet.version}'));
   }
 
-  void _handleStatusPacket(Uint8List payload) {
-    final packet = SftpStatusPacket.decode(payload);
-    printTrace?.call('<- $_channel: $packet');
-    _dispatchReply(packet);
-  }
-
-  void _handleHandlePacket(Uint8List payload) {
-    final packet = SftpHandlePacket.decode(payload);
-    printTrace?.call('<- $_channel: $packet');
-    _dispatchReply(packet);
-  }
-
-  void _handleNamePacket(Uint8List payload) {
-    final packet = SftpNamePacket.decode(payload);
-    printTrace?.call('<- $_channel: $packet');
-    _dispatchReply(packet);
-  }
-
-  void _handleDataPacket(Uint8List payload) {
-    final packet = SftpDataPacket.decode(payload);
-    printTrace?.call('<- $_channel: len=${packet.data.length}');
-    _dispatchReply(packet);
-  }
-
-  void _handleAttrsPacket(Uint8List payload) {
-    final packet = SftpAttrsPacket.decode(payload);
-    printTrace?.call('<- $_channel: $packet');
-    _dispatchReply(packet);
-  }
-
-  void _handleExtendedReplyPacket(Uint8List payload) {
-    final packet = SftpExtendedReplyPacket.decode(payload);
-    printTrace?.call('<- $_channel: $packet');
-    _dispatchReply(packet);
+  List<SftpName> _readNames(SSHMessageReader reader) {
+    final count = reader.readUint32();
+    // Every entry carries two string lengths and at least the attribute flags.
+    if (count > (reader.data.length - 9) ~/ 12) {
+      throw SftpError('Invalid NAME count');
+    }
+    return List.generate(count, (_) => SftpName.readFrom(reader));
   }
 }

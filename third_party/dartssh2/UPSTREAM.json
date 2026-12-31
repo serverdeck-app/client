@@ -108,9 +108,10 @@
     "lib/src/algorithm/ssh_kex_type.dart": "7f5ca1128f42c6f4c01df8be11763a244a021e2f934c7d75201360095cdb56b3",
     "lib/src/ssh_kex.dart": "86c37bbd78c42eef0546c9c1574fcc7fb27b63eaee6f4971f418774464412899",
     "lib/src/ssh_kex_utils.dart": "601721e2aea7a5928fe7fce62691fb4e8b5bdb5858b650d569ab4433ff1be99a",
-    "lib/src/sftp/sftp_client.dart": "44aeab017bdd0fec681eac60c93f789d88085e9c523ca4926a8eb45de13b81f6"
+    "lib/src/sftp/sftp_client.dart": "c64825def62ae231092341b09ef5a82a5b2eb4e7549d55aad7851cb2b3953aaf",
+    "lib/src/sftp/sftp_name.dart": "740ec4530d96f8cdf3ee8f77bfe1b0db6ce954eb7e578efb8baa57b5b8c7c57f"
   },
-  "patchSHA256": "d054cee33a53c25fc96fad75927ecd9ac1166021287a38c9d524cf0ebea0b26a",
+  "patchSHA256": "257e0fb5febf5debe2b34f56ff46421678512d43bef85603f73ea07f91c9a7b6",
   "addedFiles": {
     "analysis_options.yaml": "ee0713c7c353785621f40c4a3f5d07ff966fa607682132f7904654c09394158b",
     "SERVERDECK.md": "a650dc87d75bdecdaa797b76e00dcdfd427b4bb041a5a3d5f9552a1dfd440fcf",

@@ -9,6 +9,8 @@ import 'package:serverdeck/sync/sync_merge.dart';
 import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/ui/deck_components.dart';
 
+import '../fixtures/sync_catalog.dart';
+import '../fixtures/sync_merge.dart';
 import '../fixtures/sync_ui.dart';
 
 Finder key(String value) => find.byKey(ValueKey(value));
@@ -47,6 +49,173 @@ Future<void> finish(WidgetTester tester, CycleActionsFake owner) async {
 }
 
 void main() {
+  const upgrade =
+      'Обновите ServerDeck на остальных устройствах. Старые версии не смогут синхронизировать этот набор';
+  testWidgets(
+    'lost v2 base with an unpublished tag shows pending changes and last success',
+    (tester) async {
+      final h = MergeHarness();
+      await h.setup();
+      addTearDown(h.controller.dispose);
+      h.root.domain.state.syncState
+        ..baseRevision = 1
+        ..catalogVaultId = h.root.fence.identity.vaultId;
+      final preview = await h.controller.propose(
+        local: h.local([], catalog: syncCatalog(tag: 'private-tag')),
+        remote: h.remote([], revision: 2, catalog: syncCatalog()),
+      );
+      expect(preview.baseUnavailable, isTrue);
+      expect(preview.upgradesCatalog(SyncMergeChoice.automatic), isFalse);
+      final owner = CycleActionsFake(
+        SyncCycleView(
+          SyncCyclePhase.consent,
+          preview: preview,
+          pendingChanges: 1,
+          lastSuccessUtc: DateTime(2026, 11, 12, 10).millisecondsSinceEpoch,
+        ),
+      );
+      await show(tester, owner);
+      expect(find.text('Локальные правки без подтверждения'), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
+      expect(
+        find.text('Будет известен после подготовки изменений'),
+        findsOneWidget,
+      );
+      expect(find.text('12.11.2026 10:00'), findsOneWidget);
+      expect(find.textContaining('удалённые записи'), findsOneWidget);
+      expect(find.textContaining(upgrade), findsNothing);
+      expect(find.textContaining('private-tag'), findsNothing);
+      expect(key('sync-merge-consent'), findsNothing);
+      await tap(tester, key('sync-merge-confirm'));
+      expect(owner.confirmations, [(preview, SyncMergeChoice.automatic)]);
+      await finish(tester, owner);
+    },
+  );
+
+  for (final (upgrading, frozen) in [
+    (true, false),
+    (true, true),
+    (false, true),
+  ]) {
+    testWidgets(
+      'one-step consent keeps pending status and last success (upgrade: $upgrading, frozen: $frozen)',
+      (tester) async {
+        final h = MergeHarness();
+        await h.setup();
+        addTearDown(h.controller.dispose);
+        final base = h.remote([]);
+        h.root.domain.state.syncState
+          ..baseRevision = 1
+          ..pendingUploadRetiring = frozen;
+        final preview = await h.controller.propose(
+          local: h.local(
+            [],
+            catalog: syncCatalog(tag: upgrading ? 'private-tag' : null),
+          ),
+          remote: base,
+          base: base,
+        );
+        final owner = CycleActionsFake(
+          SyncCycleView(
+            SyncCyclePhase.consent,
+            preview: preview,
+            pendingChanges: 3,
+            pendingBytes: frozen ? 2048 : null,
+            lastSuccessUtc: DateTime(2026, 11, 12, 10).millisecondsSinceEpoch,
+          ),
+        );
+        await show(tester, owner);
+        expect(find.text('Локальные правки без подтверждения'), findsOneWidget);
+        expect(find.text('3'), findsOneWidget);
+        expect(
+          find.text(
+            frozen ? '2.0 КиБ' : 'Будет известен после подготовки изменений',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('12.11.2026 10:00'), findsOneWidget);
+        expect(
+          find.textContaining(upgrade),
+          upgrading ? findsOneWidget : findsNothing,
+        );
+        expect(find.textContaining('private-tag'), findsNothing);
+        expect(key('sync-merge-consent'), findsNothing);
+        expect(
+          find.byType(DropdownButtonFormField<SyncMergeChoice>),
+          findsNothing,
+        );
+        await tap(tester, key('sync-merge-confirm'));
+        expect(owner.confirmations, [(preview, SyncMergeChoice.automatic)]);
+        await finish(tester, owner);
+      },
+    );
+  }
+
+  testWidgets(
+    'one-step catalog consent shows impact and lost base warning without values',
+    (tester) async {
+      final h = MergeHarness();
+      await h.setup();
+      addTearDown(h.controller.dispose);
+      h.root.domain.state.syncState.baseRevision = 1;
+      final preview = await h.controller.propose(
+        local: h.local(
+          [],
+          catalog: syncCatalog(group: 'private-group', tag: 'private-tag'),
+        ),
+        remote: h.remote([], revision: 2),
+      );
+      final owner = CycleActionsFake(
+        SyncCycleView(SyncCyclePhase.consent, preview: preview),
+      );
+      await show(tester, owner);
+      expect(find.textContaining(upgrade), findsOneWidget);
+      expect(find.textContaining('удалённые записи'), findsOneWidget);
+      expect(find.textContaining('Группы: добавить 1'), findsOneWidget);
+      expect(find.textContaining('Теги: добавить 1'), findsOneWidget);
+      expect(find.textContaining('private-'), findsNothing);
+      expect(key('sync-merge-consent'), findsNothing);
+      await tap(tester, key('sync-merge-confirm'));
+      expect(owner.confirmations, [(preview, SyncMergeChoice.automatic)]);
+      await finish(tester, owner);
+    },
+  );
+
+  testWidgets(
+    'whole-set choice recalculates upgrade warning and membership losses',
+    (tester) async {
+      final h = MergeHarness();
+      await h.setup();
+      addTearDown(h.controller.dispose);
+      final preview = await h.controller.propose(
+        local: h.local([
+          mergeProfile(10, name: 'local'),
+        ], catalog: syncCatalog(group: 'private-group', profile: mergeId(10))),
+        remote: h.remote([mergeProfile(10, name: 'cloud')]),
+      );
+      final owner = CycleActionsFake(
+        SyncCycleView(SyncCyclePhase.conflict, preview: preview),
+      );
+      await show(tester, owner);
+      await choose(tester, SyncMergeChoice.local);
+      expect(find.textContaining(upgrade), findsOneWidget);
+      expect(find.textContaining('Назначения: добавить 1'), findsOneWidget);
+      await tap(tester, key('sync-merge-consent'));
+      await choose(tester, SyncMergeChoice.server);
+      expect(find.textContaining(upgrade), findsNothing);
+      expect(
+        find.textContaining('Назначения: добавить 0, изменить 0, удалить 1'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('private-'), findsNothing);
+      expect(
+        tester.widget<DeckButton>(key('sync-merge-confirm')).onPressed,
+        isNull,
+      );
+      await finish(tester, owner);
+    },
+  );
+
   testWidgets(
     'empty cloud shows encrypted upload only and stale button cannot consent to a new snapshot',
     (tester) async {

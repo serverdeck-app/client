@@ -9,11 +9,16 @@ import 'package:serverdeck/storage/records.dart';
 import '../fixtures/fake_store_backend.dart';
 
 void main() {
-  test('fresh manifest retains format2 for additive schema and independent publicationVersion2', () {
-    final manifest = StoreManifest(newStoreId());
-    final json = jsonDecode(utf8.decode(manifest.encode())) as Map;
-    expect(json['publicationVersion'], 2);
-    expect(json['formatVersion'], 2);
+  test('fresh publication matches Android bytes and retains format 2', () {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const manifest = StoreManifest(id);
+    expect(
+      manifest.encode(),
+      utf8.encode(
+        '{"publicationVersion":3,"formatVersion":2,"storeId":"$id",'
+        '"relativeDirectory":"stores/$id"}',
+      ),
+    );
     expect(AppSettings().logicalFormat, 2);
     expect(
       workspaceSchemas.map((schema) => schema.name),
@@ -21,9 +26,15 @@ void main() {
     );
     expect(StoreManifest.decode(manifest.encode()).storeId, manifest.storeId);
   });
-  for (final version in [1, currentStorageFormat + 1, 2147483647]) {
+  for (final (field, version) in [
+    for (final value in [1, currentStorageFormat + 1, 2147483647])
+      ('formatVersion', value),
+    for (final value in [null, 0, '3', 3.0, 4, 2147483647])
+      ('publicationVersion', value),
+    ('truncated', null),
+  ]) {
     test(
-      'format$version is rejected before backend initialize/open or any write',
+      '$field $version is rejected before backend initialize/open or any write',
       () async {
         final root = Directory.systemTemp.createTempSync(
           'current-format-unit-',
@@ -34,8 +45,13 @@ void main() {
         current.parent.createSync(recursive: true);
         final fields =
             jsonDecode(utf8.decode(manifest.encode())) as Map<String, dynamic>;
-        fields['formatVersion'] = version;
-        final original = utf8.encode(jsonEncode(fields));
+        if (field != 'truncated') fields[field] = version;
+        final encoded = jsonEncode(fields);
+        final original = utf8.encode(
+          field == 'truncated'
+              ? encoded.substring(0, encoded.length - 1)
+              : encoded,
+        );
         current.writeAsBytesSync(original);
         final backend = FakeStoreBackend();
         var writes = 0;
@@ -113,58 +129,102 @@ void main() {
     expect(database.security.value!.authorizationEpoch, 5);
     await store.close();
   });
-  test('guard must commit before admission, retries preserve store and prevent rollback', () async {
-    final root = Directory.systemTemp.createTempSync('block-guard-');
-    addTearDown(() => root.deleteSync(recursive: true));
-    final manifest = StoreManifest(newStoreId());
-    final folder = Directory('${root.path}/data/${manifest.relativeDirectory}')
-      ..createSync(recursive: true);
-    File('${folder.path}/serverdeck.isar')
-        .writeAsStringSync('synthetic fixture');
-    final fields = jsonDecode(utf8.decode(manifest.encode())) as Map;
-    fields['publicationVersion'] = 1;
-    final legacy = utf8.encode(jsonEncode(fields));
-    final current = File('${root.path}/data/CURRENT.json')
-      ..writeAsBytesSync(legacy);
-    final backend = FakeStoreBackend();
-    final database = FakeDatabase();
-    database.settings.value = AppSettings();
-    database.security.value = SecurityState()..protectedReceiptHmacKey = [1];
-    backend.databases[manifest.storeId] = database;
-    var attempts = 0;
-    final store = WorkspaceStore.bundled(
-      dataRoot: root.path,
-      backend: backend,
-      flushAtomic: (path, bytes) async {
-        expect(path, 'data/CURRENT.json');
-        if (++attempts == 1) throw const StoreFailure('STORAGE_IO');
-        await current.writeAsBytes(bytes);
-      },
-    );
-    await expectLater(store.open(), throwsA(isA<StoreFailure>()));
-    expect(store.isOpen, isFalse);
-    expect(current.readAsBytesSync(), legacy);
-    await store.open();
-    final guarded = current.readAsBytesSync();
-    bool acceptedByOldClient(List<int> bytes) {
-      final raw = jsonDecode(utf8.decode(bytes)) as Map;
-      return raw['publicationVersion'] == 1 && raw['formatVersion'] == 2;
-    }
+  for (final version in [1, 2]) {
+    group('publication $version to 3', () {
+      late Directory root, folder;
+      late StoreManifest manifest;
+      late File current;
+      late List<int> legacy;
+      late FakeStoreBackend backend;
+      late FakeDatabase database;
+      setUp(() {
+        root = Directory.systemTemp.createTempSync('publication-guard-');
+        addTearDown(() => root.deleteSync(recursive: true));
+        manifest = StoreManifest(newStoreId());
+        folder = Directory('${root.path}/data/${manifest.relativeDirectory}')
+          ..createSync(recursive: true);
+        File('${folder.path}/serverdeck.isar')
+            .writeAsStringSync('synthetic fixture');
+        final fields = jsonDecode(utf8.decode(manifest.encode())) as Map;
+        fields['publicationVersion'] = version;
+        legacy = utf8.encode(jsonEncode(fields));
+        current = File('${root.path}/data/CURRENT.json')
+          ..writeAsBytesSync(legacy);
+        backend = FakeStoreBackend();
+        database = FakeDatabase();
+        database.settings.value = AppSettings()..lastSuccessfulOpenAt = 123;
+        database.security.value = SecurityState()
+          ..protectedReceiptHmacKey = [1];
+        backend.databases[manifest.storeId] = database;
+      });
 
-    expect(acceptedByOldClient(legacy), isTrue);
-    expect(acceptedByOldClient(guarded), isFalse);
-    expect(guarded, manifest.encode());
-    expect(StoreManifest.decode(guarded).storeId, manifest.storeId);
-    await store.close();
-    await store.open();
-    expect(attempts, 2);
-    await store.close();
-    fields['publicationVersion'] = 3;
-    expect(
-      () => StoreManifest.decode(utf8.encode(jsonEncode(fields))),
-      throwsA(isA<StoreFailure>()),
-    );
-  });
+      for (final invalid in ['settings', 'security']) {
+        test('invalid $invalid prevents metadata replacement', () async {
+          if (invalid == 'settings') {
+            database.settings.value!.logicalFormat = 1;
+          } else {
+            database.security.value!.protectedReceiptHmacKey = [];
+          }
+          final store = WorkspaceStore.bundled(
+            dataRoot: root.path,
+            backend: backend,
+            flushAtomic: (_, _) async => fail('unexpected publication'),
+          );
+          await expectLater(store.open(), throwsA(isA<StoreFailure>()));
+          expect(database.closes, 1);
+          expect(store.isOpen, isFalse);
+          expect(current.readAsBytesSync(), legacy);
+        });
+      }
+
+      for (final replaced in [false, true]) {
+        test(
+          'failed flush (replaced=$replaced) keeps writers out and retries from disk',
+          () async {
+            var attempts = 0;
+            late WorkspaceStore store;
+            store = WorkspaceStore.bundled(
+              dataRoot: root.path,
+              backend: backend,
+              flushAtomic: (path, bytes) async {
+                expect(path, 'data/CURRENT.json');
+                expect(bytes, manifest.encode());
+                expect(database.settings.value!.lastSuccessfulOpenAt, 123);
+                await expectLater(
+                  store.write((_) => 1),
+                  throwsA(isA<StoreFailure>()),
+                );
+                attempts++;
+                if (attempts > 1 || replaced) await current.writeAsBytes(bytes);
+                if (attempts == 1) throw const StoreFailure('STORAGE_IO');
+              },
+            );
+            addTearDown(store.close);
+            await expectLater(store.open(), throwsA(isA<StoreFailure>()));
+            expect(store.isOpen, isFalse);
+            expect(database.closes, 1);
+            expect(database.settings.value!.lastSuccessfulOpenAt, 123);
+            expect(
+              current.readAsBytesSync(),
+              replaced ? manifest.encode() : legacy,
+            );
+            await store.open();
+            expect(backend.openedPaths, [folder.path, folder.path]);
+            final guarded = current.readAsBytesSync();
+            expect(guarded, manifest.encode());
+            final raw = jsonDecode(utf8.decode(guarded)) as Map;
+            expect(raw['publicationVersion'], 3);
+            expect(raw['formatVersion'], 2);
+            expect(raw['storeId'], manifest.storeId);
+            expect(await store.write((_) => 1), 1);
+            await store.close();
+            await store.open();
+            expect(attempts, replaced ? 1 : 2);
+          },
+        );
+      }
+    });
+  }
   test('noninteger and unknown formats remain rejected', () {
     for (final value in [null, '2', 2.0, 0, -1, currentStorageFormat + 1]) {
       expect(isCompatibleStorageFormat(value), isFalse);

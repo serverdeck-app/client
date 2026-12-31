@@ -5,9 +5,78 @@ import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/sync/sync_merge.dart';
 import 'package:serverdeck/sync/sync_transport.dart';
 
+import '../fixtures/sync_catalog.dart';
 import '../fixtures/sync_merge.dart';
 
 void main() {
+  test('a tag alone is an initial download only without lost base, pending or local content', () async {
+    final h = MergeHarness();
+    await h.setup();
+    addTearDown(h.controller.dispose);
+    final remote = h.remote(
+      [],
+      revision: 2,
+      catalog: syncCatalog(tag: 'cloud'),
+    );
+    final download = await h.controller.propose(
+      local: h.local([]),
+      remote: remote,
+    );
+    expect(download.requiresConsent, isFalse);
+    expect(download.automaticChanges!.added.tags, 1);
+    expect(download.automaticOnService!.added.tags, 0);
+    final pending = h.root.domain.state.syncState;
+    pending.pendingUploadRetiring = true;
+    expect(
+      (await h.controller.propose(
+        local: h.local([]),
+        remote: remote,
+      )).requiresConsent,
+      isTrue,
+    );
+    pending.pendingUploadRetiring = false;
+    pending.baseRevision = 1;
+    final lost = await h.controller.propose(local: h.local([]), remote: remote);
+    expect(lost.baseUnavailable, isTrue);
+    expect(lost.requiresConsent, isTrue);
+    final conflict = await h.controller.propose(
+      local: h.local([], catalog: syncCatalog(group: 'local')),
+      remote: remote,
+    );
+    expect(conflict.conflicts.single.reason, SyncMergeConflictKind.catalog);
+    expect(conflict.local.groups, 1);
+    expect(conflict.server.tags, 1);
+  });
+
+  test(
+    'upgrading a v1 base requires consent even when no object changes',
+    () async {
+      final h = MergeHarness();
+      await h.setup();
+      addTearDown(h.controller.dispose);
+      final base = h.remote([]);
+      final local = h.local([], catalog: syncCatalog(tag: 'first'));
+      final renamed = h.local([], catalog: syncCatalog(tag: 'changed'));
+      expect(local.sameExportAs(renamed), isFalse);
+      final preview = await h.controller.propose(
+        local: local,
+        remote: base,
+        base: base,
+      );
+      expect(preview.requiresConsent, isTrue);
+      expect(preview.upgradesCatalog(SyncMergeChoice.automatic), isTrue);
+      h.controller.cancel();
+      await expectLater(
+        h.controller.confirm(
+          preview,
+          SyncMergeChoice.automatic,
+          (_) async => fail('cancelled'),
+        ),
+        throwsA(isA<OperationFailure>()),
+      );
+    },
+  );
+
   for (final scenario in [
     'receive',
     'empty root',

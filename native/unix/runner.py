@@ -12,6 +12,27 @@ def patch(path, before, after):
 
 
 if sys.argv[1] == "macos":
+    # Compile the shared file worker into the Runner target for both arches.
+    # The test binary uses the same bridge, without Cocoa or Flutter.
+    project = "macos/Runner.xcodeproj/project.pbxproj"
+    source = "019F11E50000000000000001 /* files_bridge.mm */"
+    build = "019F11E50000000000000002 /* files_bridge.mm in Sources */"
+    patch(project, "/* Begin PBXFileReference section */",
+          "/* Begin PBXFileReference section */\n\t\t" + source +
+          ' = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; '
+          'path = "../native/unix/files_bridge.mm"; sourceTree = SOURCE_ROOT; };')
+    patch(project, "/* Begin PBXBuildFile section */",
+          "/* Begin PBXBuildFile section */\n\t\t" + build +
+          " = {isa = PBXBuildFile; fileRef = " + source + "; };")
+    for existing, item in (("MainFlutterWindow.swift", source),
+                           ("MainFlutterWindow.swift in Sources", build)):
+        marker = f"/* {existing} */,"
+        patch(project, marker, marker + "\n\t\t\t\t" + item + ",")
+    with open("macos/Runner/Configs/AppInfo.xcconfig", "a") as out:
+        out.write("""
+CLANG_CXX_LANGUAGE_STANDARD = c++17
+SWIFT_OBJC_BRIDGING_HEADER = $(SRCROOT)/../native/unix/files_bridge.h
+""")
     window = "macos/Runner/MainFlutterWindow.swift"
     patch(window, "class MainFlutterWindow: NSWindow {",
           "class MainFlutterWindow: NSWindow, NSWindowDelegate {\n" +
@@ -42,4 +63,6 @@ else:
         out.write("""
 pkg_check_modules(INDICATOR REQUIRED IMPORTED_TARGET ayatana-appindicator3-0.1)
 target_link_libraries($EMPTY PRIVATE PkgConfig::INDICATOR)
+target_compile_features($EMPTY PRIVATE cxx_std_17)
+target_sources($EMPTY PRIVATE "../../native/unix/files_channel.cc")
 """.replace("$EMPTY", "$" + "{BINARY_NAME}"))

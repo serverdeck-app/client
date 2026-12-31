@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../domain/models.dart';
+import '../storage/domain_repository.dart';
 import '../storage/records.dart';
 import 'sync_crypto.dart';
 import 'sync_cycle_ports.dart';
@@ -210,6 +211,9 @@ final class SyncPendingPublisher {
       final pending = repository.domain.read((r) {
         final state = r.syncState, id = state.pendingRootId;
         if (id == null) return null;
+        // A later valid edit stays queued. A damaged local source must block
+        // publication, without replacing the approved immutable intent.
+        r.readCatalog();
         if (state.pendingUploadRetiring)
           throw const OperationFailure(FailureCode.conflict);
         final root = r.syncRoot(id), commit = state.pendingCommitId;
@@ -243,6 +247,9 @@ final class SyncPendingPublisher {
           expected.deviceId != actual.deviceId)
         throw syncInvalidWire;
       final root = crypto.decryptRoot(
+        catalogVaultId: repository.domain.read(
+          (r) => r.syncState.catalogVaultId,
+        ),
         envelope: Uint8List.fromList(pending.root.manifestCiphertext),
         root: pending.manifest.root,
         objects: pending.manifest.objects,
@@ -305,6 +312,7 @@ final class SyncPendingPublisher {
           rootId: pending.root.rootId,
           commitId: pending.commitId,
           revision: pending.manifest.revision,
+          rootVersion: root.version,
           successUtc: utcNow(),
           isCurrent: () =>
               _current(context, cancel, isCurrent, pending, proof: true),

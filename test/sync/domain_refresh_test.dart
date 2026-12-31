@@ -10,6 +10,8 @@ import 'package:serverdeck/storage/records.dart';
 
 import '../fixtures/domain_repository.dart';
 import '../fixtures/feature_harness.dart';
+import '../fixtures/sync_apply.dart';
+import '../fixtures/sync_catalog.dart';
 import '../profiles/profile_list_actions_test.dart' show ListOperations, epoch;
 
 import 'package:serverdeck/domain/actor.dart';
@@ -41,6 +43,29 @@ class _DelayedOperations extends Fake implements AppOperations {
 }
 
 void main() {
+  test('subscribers read a complete catalog and matching v2 base once after commit', () async {
+    final apply = ApplyHarness();
+    await apply.setup();
+    addTearDown(apply.dispose);
+    final domain = apply.feature.repository;
+    final observed = <(String?, int, String?)>[];
+    final sub = domain.domainChanges.listen((_) {
+      final state = domain.state;
+      observed.add((
+        state.catalog?.payload,
+        state.syncState.baseRevision,
+        state.syncState.catalogVaultId,
+      ));
+    });
+    addTearDown(sub.cancel);
+    final catalog = syncCatalog(group: 'empty');
+    final remote = await apply.remote([], catalog: catalog);
+    await turns();
+    expect(observed, isEmpty);
+    await apply.run(remote);
+    await turns();
+    expect(observed, [(catalog.payload, 1, apply.fence.identity.vaultId)]);
+  });
   test('commit arriving during an old refresh triggers another read before settling', () async {
     final repository = MemoryDomainRepository(),
         operations = _DelayedOperations();

@@ -1,6 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart'
+    show WidgetsBinding, WidgetsBindingObserver, AppLifecycleState;
+
+import '../files/files_owner.dart';
 
 import '../domain/mutation_receipts.dart';
 import '../storage/domain_repository.dart';
@@ -88,6 +92,7 @@ final class AndroidApplicationWorkspace
   final AndroidPlatform platform;
   late final AndroidWorkspace workspace;
   FeatureRuntime? features;
+  AndroidFilesLifecycle? _filesLifecycle;
   bool Function() isRunning = () => false;
   Future<void>? _opening;
   bool _stopped = false;
@@ -113,6 +118,10 @@ final class AndroidApplicationWorkspace
         key = await platform.unprotect(cipher, 'receipt-hmac.v1');
         if (_stopped) return;
         features = FeatureRuntime.android(
+          pickerClock: () async {
+            await platform.refreshMonotonicClock();
+            return Duration(microseconds: platform.monotonicMicros());
+          },
           secrets: platform,
           keyPicker: platform,
           ownerEpoch: platform.epoch,
@@ -128,6 +137,7 @@ final class AndroidApplicationWorkspace
           lifecycle: platform,
           refreshClock: platform.refreshMonotonicClock,
         );
+        _filesLifecycle = AndroidFilesLifecycle(features!.files);
         installed = true;
       } finally {
         cipher.fillRange(0, cipher.length, 0);
@@ -141,6 +151,7 @@ final class AndroidApplicationWorkspace
   @override
   Future<void> stopAdmission() async {
     _stopped = true;
+    _filesLifecycle?.dispose();
     workspace.stopAdmission();
     await features?.stopAdmission();
   }
@@ -162,10 +173,28 @@ final class AndroidApplicationWorkspace
   }
 
   @override
-  Future<void> dispose() async => await features?.dispose();
+  Future<void> dispose() async {
+    _filesLifecycle?.dispose();
+    await features?.dispose();
+  }
+
   @override
   Future<void> close() async {
-    await features?.dispose();
+    await dispose();
     await workspace.close();
   }
+}
+
+/// File selection needs to distinguish an overlay from actual backgrounding.
+final class AndroidFilesLifecycle with WidgetsBindingObserver {
+  AndroidFilesLifecycle(this.files) {
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    files.lifecycle(binding.lifecycleState);
+  }
+  final FilesOwner files;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      files.lifecycle(state);
+  void dispose() => WidgetsBinding.instance.removeObserver(this);
 }

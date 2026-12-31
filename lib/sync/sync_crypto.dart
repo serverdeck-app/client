@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:pointycastle/export.dart';
 
 import '../domain/models.dart';
+import '../profiles/catalog.dart';
 import 'sync_json.dart';
 import 'sync_models.dart';
 
@@ -188,6 +189,8 @@ final class SyncCrypto {
     required String snapshotId,
     required int revision,
     required List<SyncRootEntry> entries,
+    // Omit for a v1 root. An explicitly empty catalog preserves a v2 vault.
+    ServerCatalog? catalog,
   }) {
     _live();
     if (entries.length > 11000) throw _invalid;
@@ -198,7 +201,8 @@ final class SyncCrypto {
     );
     final aad = syncRootAad(identity, snapshotId, revision, objects);
     final data = <String, Object?>{
-      'version': 1,
+      'version': catalog == null ? 1 : 2,
+      if (catalog != null) 'catalog': catalog.toJson(),
       'accountId': identity.accountId,
       'vaultId': identity.vaultId,
       'snapshotId': snapshotId,
@@ -239,6 +243,7 @@ final class SyncCrypto {
     required List<SyncBlobRef> objects,
     required String snapshotId,
     required int revision,
+    String? catalogVaultId,
   }) {
     _live();
     _verifyEnvelope(envelope, root, syncMaxRootBytes);
@@ -246,7 +251,7 @@ final class SyncCrypto {
     final aad = syncRootAad(identity, snapshotId, revision, objects);
     final plaintext = _decrypt(envelope, deriveRootKey(snapshotId), aad);
     try {
-      return PortableSyncRoot.parse(
+      final result = PortableSyncRoot.parse(
         strictSyncJson(
           plaintext,
           maxBytes: syncMaxRootBytes - 28,
@@ -258,6 +263,11 @@ final class SyncCrypto {
         publicObjects: objects,
         publicRoot: root,
       );
+      if (catalogVaultId != null &&
+          (catalogVaultId != result.vaultId || result.version != 2)) {
+        throw _invalid;
+      }
+      return result;
     } finally {
       plaintext.fillRange(0, plaintext.length, 0);
     }

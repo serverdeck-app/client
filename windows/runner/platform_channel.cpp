@@ -1,4 +1,6 @@
 #include "platform_channel.h"
+#include "catalog_import_win.h"
+#include "files_channel.h"
 #include "../../native/include/security.h"
 #include "../../native/include/instance.h"
 #include <shellapi.h>
@@ -129,6 +131,9 @@ PlatformChannel::PlatformChannel(HWND window, flutter::BinaryMessenger* messenge
   channel_ = std::make_unique<flutter::MethodChannel<V>>(
     messenger, "serverdeck/platform.v1", &flutter::StandardMethodCodec::GetInstance());
   try {
+    files_ = std::make_unique<FilesChannel>(window_, messenger, sd::Utf8(args_.ownerEpoch), [this] {
+      return !exitRequested_ && !osEnding_ && !activationClosed_ && !trayRestart_.pending();
+    });
     channel_->SetMethodCallHandler([this](const auto& call, auto result) {
       Handle(call, std::move(result));
     });
@@ -151,6 +156,8 @@ PlatformChannel::PlatformChannel(HWND window, flutter::BinaryMessenger* messenge
   }
 }
 PlatformChannel::~PlatformChannel() {
+  files_.reset();
+  catalogImport_.reset();
   if (sessionNotifications_) WTSUnRegisterSessionNotification(window_);
   if (updates_) { updates_->service->StopAdmission(); updates_->service->Cancel(); updates_->service->Drain(); }
   try { StopTrayMonitor(); } catch (...) {}
@@ -365,6 +372,45 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
       }
       constexpr uint64_t maxSafe = 9007199254740991ULL;
       result->Success(V(static_cast<int64_t>(available.QuadPart > maxSafe ? maxSafe : available.QuadPart)));
+    } else if (name == "catalog.pick" || name == "catalog.file" ||
+               name == "catalog.putty" || name == "catalog.cancel" ||
+               name == "credential.importKey.pick" || name == "credential.importKey.file" ||
+               name == "credential.importKey.cancel") {
+      const auto purpose = name.rfind("credential.importKey.", 0) == 0 ?
+        sd::catalog::FilePurpose::privateKey : sd::catalog::FilePurpose::source;
+      const auto request = Text(map, "request");
+      if (map.size() != 2 || request.empty() || request.size() > 32 ||
+          request.find_first_not_of("0123456789") != std::string::npos)
+        throw std::invalid_argument("INVALID_ARGUMENT");
+      const bool matches = catalogImport_ && catalogImport_->Matches(request, purpose);
+      if (name == "catalog.cancel" || name == "credential.importKey.cancel") {
+        if (matches) CancelCatalogImport();
+        result->Success();
+        return;
+      }
+      if (exitRequested_ || osEnding_ || activationClosed_ || trayRestart_.pending()) {
+        if (matches && !catalogImport_->Running() && !catalogImport_->Picking()) catalogImport_.reset();
+        result->Error("CANCELLED", "Операция отменена"); return;
+      }
+      if (name == "catalog.file" || name == "credential.importKey.file") {
+        if (!matches || catalogImport_->Picking() || catalogImport_->Running())
+          throw std::invalid_argument("INVALID_ARGUMENT");
+      } else {
+        if (catalogImport_) throw std::invalid_argument("INVALID_ARGUMENT");
+        catalogImport_ = std::make_unique<CatalogImportJob>(request, purpose);
+      }
+      try {
+        if (name == "catalog.pick" || name == "credential.importKey.pick") {
+          const bool picked = catalogImport_->Pick(window_);
+          if (!picked) catalogImport_.reset();
+          result->Success(V(picked));
+        } else {
+          catalogImport_->Start(window_, name == "catalog.putty", result);
+        }
+      } catch (...) {
+        catalogImport_.reset();
+        throw;
+      }
     } else if (name == "credential.pickKey") {
       IFileOpenDialog* dialog = nullptr;
       if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
@@ -527,6 +573,7 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
           return updates_->service->AcceptRestart(version, preparedId, &automaticConsent);
         });
       if (accepted && !wasRequested) {
+        files_->Stop();
         exitRequested_ = true; activationStatus_ = 2; updatesStopped_ = true;
       }
       result->Success(V(accepted));
@@ -601,6 +648,17 @@ void PlatformChannel::Handle(const flutter::MethodCall<V>& call,
 }
 bool PlatformChannel::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRESULT* result) {
   *result = 0;
+  if (message == kFilesReady) {
+    if (files_) files_->Drain();
+    return true;
+  }
+  if (message == kCatalogImportReady) {
+    if (catalogImport_ && catalogImport_->Ready()) {
+      auto job = std::move(catalogImport_);
+      job->Reply();
+    }
+    return true;
+  }
   if (message == WM_WTSSESSION_CHANGE) {
     ObserveAutomaticSession();
     return true;
@@ -620,6 +678,7 @@ bool PlatformChannel::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRES
     return true;
   }
   if (message == WM_TIMER && trayMonitor_ && wparam == trayMonitor_) {
+    if (files_) files_->Drain();
     CheckTray();
     if (!sessionNotifications_ && CanObserveAutomaticSession()) {
       const auto now = GetTickCount64();
@@ -659,16 +718,21 @@ bool PlatformChannel::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRES
       }
       if (command == 1) { Restore(RestoreReason::opening); Emit("trayOpen"); }
       if (command == 2) {
+        files_->Stop();
+        CancelCatalogImport();
         restart_.Cancel(); trayRestart_.Cancel(); exitRequested_ = true; activationStatus_ = 2; Emit("trayExit");
       }
     }
     return true;
   }
   if (message == WM_QUERYENDSESSION) {
+    files_->Stop();
+    CancelCatalogImport();
     restart_.Cancel(); trayRestart_.Cancel(); osEnding_ = exitRequested_ = true; activationStatus_ = 2;
     Emit("osSessionEnding"); *result = TRUE; return true;
   }
   if (message == WM_ENDSESSION) {
+    if (wparam) files_->Stop();
     // Windows remains authority for forced session termination.
     if (wparam) { restart_.Cancel(); trayRestart_.Cancel(); osEnding_ = exitRequested_ = true; activationStatus_ = 2; Emit("osSessionEnding"); }
     return true;
@@ -692,8 +756,21 @@ bool PlatformChannel::OnMessage(UINT message, WPARAM wparam, LPARAM lparam, LRES
   }
   return false;
 }
+void PlatformChannel::CancelCatalogImport() {
+  if (!catalogImport_) return;
+  catalogImport_->Stop();
+  // Show() owns a nested message loop. It releases the picker on return.
+  // A running reader still owns its channel reply. Let kCatalogImportReady
+  // deliver it after exit instead of blocking the window thread on join().
+  if (!catalogImport_->Picking() && (!catalogImport_->Running() || catalogImport_->Ready())) {
+    auto job = std::move(catalogImport_);
+    job->Reply();
+  }
+}
 void PlatformChannel::CloseActivation() {
   if (activationClosed_) return;
+  if (files_) files_->Stop();
+  CancelCatalogImport();
   trayRestart_.CloseActivation();
   activationStatus_ = 2;
   stopping_ = true;

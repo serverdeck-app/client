@@ -133,6 +133,7 @@ final class SyncPreparedTransition {
     this._owner,
     this._preparation,
     this._remote,
+    this._remoteRootVersion,
     this._pending,
     this._commitId,
     this._free,
@@ -144,6 +145,7 @@ final class SyncPreparedTransition {
   final SyncRepository _owner;
   final SyncPreparation _preparation;
   final SyncRootRecord? _remote, _pending;
+  final int? _remoteRootVersion;
   final String? _commitId;
   final int _free, _domainBytes, _acknowledgeGeneration, _successUtc;
   final bool _consumePending;
@@ -244,6 +246,7 @@ final class SyncRepository {
         current.syncGeneration != preparation.syncGeneration ||
         current.baseRevision != expected.baseRevision ||
         current.baseRootId != expected.baseRootId ||
+        current.catalogVaultId != expected.catalogVaultId ||
         current.pendingRootId != expected.pendingRootId ||
         current.pendingCommitId != expected.pendingCommitId ||
         current.pendingUploadId != expected.pendingUploadId ||
@@ -338,13 +341,15 @@ final class SyncRepository {
   Future<SyncPreparedTransition> prepareTransition(
     SyncPreparation preparation, {
     required String? remoteRootId,
+    required int? remoteRootVersion,
     SyncPendingIntent? pending,
     required bool consumePending,
     required int acknowledgeGeneration,
     required int successUtc,
     int domainWriteBytes = 0,
   }) async {
-    if (domainWriteBytes < 0 ||
+    if ((remoteRootId == null) != (remoteRootVersion == null) ||
+        domainWriteBytes < 0 ||
         domainWriteBytes > 8 * 1024 * 1024 * 1024 ||
         successUtc < 0 ||
         successUtc > syncMaxInteger ||
@@ -381,6 +386,7 @@ final class SyncRepository {
       this,
       preparation,
       remote,
+      remoteRootVersion,
       next,
       pending?.commitId,
       free,
@@ -410,8 +416,12 @@ final class SyncRepository {
             transition._acknowledgeGeneration != state.ackGeneration)
       throw _conflict;
     if (remote == null) {
-      if (state.baseRevision != 0 || state.baseRootId != null) throw _conflict;
+      if (state.baseRevision != 0 ||
+          state.baseRootId != null ||
+          state.catalogVaultId != null)
+        throw _conflict;
     } else {
+      _checkRootVersion(state, transition._remoteRootVersion!);
       final current = records.syncRoot(remote.rootId);
       if (remote.rootId != state.baseRootId &&
               remote.rootId != state.candidateRootId ||
@@ -483,6 +493,8 @@ final class SyncRepository {
       if (root.rootId != remote?.rootId) records.deleteSyncRoot(root.rootId);
     }
     if (remote != null) {
+      if (transition._remoteRootVersion == 2)
+        state.catalogVaultId = remote.vaultId;
       final stored = records.syncRoot(remote.rootId)!..role = 'base';
       records.putSyncRoot(stored);
     }
@@ -507,6 +519,8 @@ final class SyncRepository {
 
   SyncFence capture() => domain.read((records) {
     final state = records.syncState;
+    if (state.catalogVaultId != null && state.catalogVaultId != state.vaultId)
+      throw _storage;
     if (!state.enabled ||
         state.accountId == null ||
         state.deviceId == null ||
@@ -529,6 +543,16 @@ final class SyncRepository {
     final state = records.syncState;
     state.syncGeneration = _next(state.syncGeneration);
     records.putSyncState(state);
+  }
+
+  // The caller supplies the version of the authenticated and fully checked
+  // root, never the outer SD-SYNC/1 version or a pending publication's version.
+  static void _checkRootVersion(SyncStateRecord state, int rootVersion) {
+    if (rootVersion != 1 && rootVersion != 2 ||
+        state.catalogVaultId != null &&
+            (state.catalogVaultId != state.vaultId || rootVersion != 2)) {
+      throw _invalid;
+    }
   }
 
   static int _next(int value) {
@@ -618,6 +642,7 @@ final class SyncRepository {
         ..accountId = identity.accountId
         ..deviceId = identity.deviceId
         ..vaultId = identity.vaultId
+        ..catalogVaultId = null
         ..identityGeneration = _next(state.identityGeneration)
         ..enabled = true
         ..ackGeneration = 0
@@ -846,6 +871,9 @@ final class SyncRepository {
             1)
       throw _storage;
     final state = records.syncState;
+    if (state.catalogVaultId != null &&
+        (!state.enabled || state.catalogVaultId != state.vaultId))
+      throw _storage;
     final referenced = {
       state.baseRootId,
       state.pendingRootId,
@@ -1006,20 +1034,7 @@ final class SyncRepository {
           ..conflictLocalId = null
           ..conflictRemoteId = null;
       }
-      for (final ref in refs) {
-        final key = fence.identity.objectKey(ref.sha256);
-        if (records.syncObjectReservedLength(key) == null) {
-          records.putSyncObject(
-            SyncObjectRecord()
-              ..objectKey = key
-              ..serviceOrigin = fence.identity.serviceOrigin
-              ..accountId = fence.identity.accountId
-              ..vaultId = fence.identity.vaultId
-              ..sha256 = ref.sha256
-              ..reservedLength = ref.bytes,
-          );
-        }
-      }
+      _reserveRows(records, fence.identity, refs);
       records.putSyncRoot(root);
       if (pending) {
         state
@@ -1032,6 +1047,77 @@ final class SyncRepository {
         state.candidateRootId = rootId;
       }
       records.putSyncState(state);
+    });
+  }
+
+  static void _reserveRows(
+    DomainTransaction records,
+    SyncIdentity identity,
+    List<SyncBlobRef> refs,
+  ) {
+    for (final ref in refs) {
+      final key = identity.objectKey(ref.sha256);
+      if (records.syncObjectReservedLength(key) != null) continue;
+      records.putSyncObject(
+        SyncObjectRecord()
+          ..objectKey = key
+          ..serviceOrigin = identity.serviceOrigin
+          ..accountId = identity.accountId
+          ..vaultId = identity.vaultId
+          ..sha256 = ref.sha256
+          ..reservedLength = ref.bytes,
+      );
+    }
+  }
+
+  /// Recreate missing reservations only for the exact root authenticated
+  /// against the current head. Recheck its active role after the space probe.
+  Future<void> restoreRootReservations(
+    SyncFence fence,
+    SyncRootRecord root, {
+    required int rootVersion,
+    required bool Function() isCurrent,
+  }) async {
+    final free = await _free();
+    return _write((records) {
+      _continuation(isCurrent);
+      _guard(records, fence);
+      final state = records.syncState;
+      _checkRootVersion(state, rootVersion);
+      final current = records.syncRoot(root.rootId);
+      final active = switch (root.role) {
+        'base' =>
+          root.rootId == state.baseRootId &&
+              root.remoteRevision == state.baseRevision,
+        'candidate' =>
+          root.rootId == state.candidateRootId &&
+              root.remoteRevision >= state.baseRevision,
+        _ => false,
+      };
+      if (!active ||
+          current == null ||
+          !fence.identity.owns(current) ||
+          !_sameRoot(current, root)) {
+        throw _conflict;
+      }
+      final roots = _roots(records);
+      final missing = <SyncBlobRef>[];
+      for (var i = 0; i < root.objectHashes.length; i++) {
+        final hash = root.objectHashes[i];
+        final key = fence.identity.objectKey(hash);
+        if (records.syncObjectReservedLength(key) == null) {
+          missing.add(SyncBlobRef(hash, root.objectLengths[i]));
+        }
+      }
+      _budget(
+        records,
+        roots,
+        free,
+        writeBytes: missing.length * 96,
+        newReferences: missing,
+        referenceIdentity: fence.identity,
+      );
+      _reserveRows(records, fence.identity, missing);
     });
   }
 
@@ -1206,6 +1292,7 @@ final class SyncRepository {
     required String rootId,
     required String commitId,
     required int revision,
+    required int rootVersion,
     required int successUtc,
     bool Function()? isCurrent,
   }) => _write((records) {
@@ -1232,6 +1319,8 @@ final class SyncRepository {
         throw _conflict;
     }
     final previousBase = state.baseRootId;
+    _checkRootVersion(state, rootVersion);
+    if (rootVersion == 2) state.catalogVaultId = root.vaultId;
     root.role = 'base';
     state
       ..baseRootId = rootId
@@ -1261,6 +1350,7 @@ final class SyncRepository {
     DomainTransaction records,
     SyncFence fence, {
     required String rootId,
+    required int rootVersion,
     required int expectedDataRevision,
     required int expectedSyncGeneration,
     required int acknowledgeGeneration,
@@ -1291,6 +1381,8 @@ final class SyncRepository {
         throw _conflict;
     }
     final obsolete = {state.baseRootId, state.pendingRootId};
+    _checkRootVersion(state, rootVersion);
+    if (rootVersion == 2) state.catalogVaultId = root.vaultId;
     root.role = 'base';
     state
       ..baseRootId = rootId
@@ -1355,6 +1447,7 @@ final class SyncRepository {
       ..accountId = null
       ..deviceId = null
       ..vaultId = null
+      ..catalogVaultId = null
       ..baseRootId = null
       ..baseRevision = 0
       ..pendingRootId = null

@@ -47,7 +47,7 @@ extension _MobileOverview on _OverviewBody {
           title: 'Обзор',
           trailing: DeckButton(
             kind: DeckButtonKind.primary,
-            onPressed: c.pending ? null : () => panel._edit(),
+            onPressed: c.canCreate ? () => panel._edit() : null,
             child: const Text('Добавить сервер'),
           ),
         ),
@@ -287,14 +287,7 @@ class _MobileServersDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = panel.widget.controller;
-    final query = panel._query.toLowerCase();
-    final rows = c.items
-        .where(
-          (p) => '${p.displayName} ${p.host} ${p.username}'
-              .toLowerCase()
-              .contains(query),
-        )
-        .toList();
+    final rows = c.visibleProfiles;
     void close() {
       FocusManager.instance.primaryFocus?.unfocus();
       Scaffold.of(context).closeDrawer();
@@ -335,11 +328,12 @@ class _MobileServersDrawer extends StatelessWidget {
                     DeckSearch(
                       controller: panel._search,
                       label: 'Имя, хост или пользователь',
-                      onChanged: panel._changeQuery,
+                      onChanged: c.setQuery,
                     ),
+                    panel._catalogTools(c, rows.length),
                     const SizedBox(height: 12),
                     DeckButton(
-                      onPressed: c.pending
+                      onPressed: !c.canCreate
                           ? null
                           : () {
                               close();
@@ -362,9 +356,13 @@ class _MobileServersDrawer extends StatelessWidget {
                         label: 'Загружаем серверы',
                         pending: true,
                       )
-                    else if (c.error == null && c.items.isEmpty)
+                    else if (c.error == null &&
+                        c.catalogError == null &&
+                        c.items.isEmpty)
                       const Text('Серверов пока нет')
-                    else if (c.items.isNotEmpty && rows.isEmpty)
+                    else if (c.catalogError == null &&
+                        c.items.isNotEmpty &&
+                        rows.isEmpty)
                       const Text('Серверы не найдены'),
                   ],
                 ),

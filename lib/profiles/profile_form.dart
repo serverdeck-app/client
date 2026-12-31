@@ -6,6 +6,9 @@ import '../runtime/mobile_editor_actions.dart';
 import '../domain/error_presentation.dart';
 import '../runtime/platform_ports.dart';
 import '../ui/deck_components.dart';
+import 'catalog.dart';
+import 'catalog_commands.dart';
+import 'catalog_placement.dart';
 import 'profile_controller.dart';
 
 class ProfileForm extends StatefulWidget {
@@ -27,6 +30,51 @@ class ProfileForm extends StatefulWidget {
 }
 
 class _ProfileFormState extends State<ProfileForm> {
+  CatalogSnapshot? _snapshot;
+  CatalogRequest? _request;
+  String? _groupId, _originalGroup;
+  Set<String> _tagIds = const {};
+  bool _manualPort = false, _manualUser = false;
+  CatalogDefaults? get _defaults =>
+      _snapshot?.catalog.resolve(groupId: _groupId);
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.profile == null) {
+      _snapshot = widget.controller.catalogSnapshot;
+      _originalGroup = _groupId = widget.controller.filterGroupId;
+      _suggest();
+    }
+  }
+
+  void _suggest() {
+    final defaults = _defaults;
+    if (defaults == null) return;
+    if (!_manualPort) _port.text = defaults.port.toString();
+    if (!_manualUser) _user.text = defaults.username ?? '';
+  }
+
+  void _resetSuggestions() {
+    setState(() {
+      _manualPort = _manualUser = false;
+      _suggest();
+      _changed('');
+    });
+  }
+
+  void _recheckCatalog() {
+    final current = widget.controller.catalogSnapshot;
+    if (current == null || _snapshot?.sameAccountData(current) != true) return;
+    setState(() {
+      _snapshot = current;
+      if (!current.catalog.groups.containsKey(_groupId)) _groupId = null;
+      _tagIds = _tagIds.intersection(current.catalog.tags.keys.toSet());
+      _suggest();
+      _changed('');
+    });
+  }
+
   late final _name = TextEditingController(
     text: widget.profile?.displayName ?? '',
   );
@@ -54,10 +102,16 @@ class _ProfileFormState extends State<ProfileForm> {
       _mobile ? (_focus[field] ??= FocusNode()) : null;
   bool get _dirty {
     final p = widget.profile;
+    final initial =
+        _snapshot?.catalog.groups.containsKey(_originalGroup) == true
+        ? _snapshot!.catalog.resolve(groupId: _originalGroup)
+        : null;
     return _name.text != (p?.displayName ?? '') ||
         _host.text != (p?.host ?? '') ||
-        _port.text != '${p?.port ?? 22}' ||
-        _user.text != (p?.username ?? '') ||
+        _groupId != _originalGroup ||
+        _tagIds.isNotEmpty ||
+        _port.text != '${p?.port ?? initial?.port ?? 22}' ||
+        _user.text != (p?.username ?? initial?.username ?? '') ||
         _replace ||
         p == null &&
             (_kind != AuthKind.password ||
@@ -205,6 +259,12 @@ class _ProfileFormState extends State<ProfileForm> {
         }
       }
       final p = widget.profile;
+      if (p == null &&
+          widget.controller.catalogOperations != null &&
+          _snapshot == null) {
+        throw const OperationFailure(FailureCode.storageUnavailable);
+      }
+      _request = _snapshot?.request();
       final failure = p == null
           ? await widget.controller.create(
               ProfileDraft(
@@ -215,6 +275,9 @@ class _ProfileFormState extends State<ProfileForm> {
                 authentication: auth!,
               ),
               _mutationId,
+              request: _request,
+              groupId: _groupId,
+              tagIds: _tagIds,
             )
           : await widget.controller.update(
               p,
@@ -285,13 +348,34 @@ class _ProfileFormState extends State<ProfileForm> {
           enabled: !_pending,
           onChanged: _changed,
         ),
+        if (_snapshot case final snapshot? when !snapshot.catalog.isEmpty)
+          CatalogPlacement(
+            key: ValueKey(snapshot.catalogRevision),
+            catalog: snapshot.catalog,
+            groupId: _groupId,
+            tagIds: _tagIds,
+            enabled: !_pending,
+            onGroup: (id) => setState(() {
+              _groupId = id;
+              _suggest();
+              _changed('');
+            }),
+            onTags: (tags) => setState(() {
+              _tagIds = tags;
+              _changed('');
+            }),
+          ),
         DeckTextField(
           label: 'Порт',
           controller: _port,
           focusNode: _node(OperationField.port),
           error: _message(OperationField.port),
           enabled: !_pending,
-          onChanged: _changed,
+          onChanged: (v) {
+            if (!_manualPort && _snapshot != null)
+              setState(() => _manualPort = true);
+            _changed(v);
+          },
           keyboardType: TextInputType.number,
         ),
         DeckTextField(
@@ -300,8 +384,41 @@ class _ProfileFormState extends State<ProfileForm> {
           focusNode: _node(OperationField.username),
           error: _message(OperationField.username),
           enabled: !_pending,
-          onChanged: _changed,
+          onChanged: (v) {
+            if (!_manualUser && _snapshot != null)
+              setState(() => _manualUser = true);
+            _changed(v);
+          },
         ),
+        if (_snapshot case final snapshot?
+            when snapshot.catalog.groups.isNotEmpty) ...[
+          CatalogSources(
+            catalog: snapshot.catalog,
+            defaults: _defaults!,
+            manualPort: _manualPort,
+            manualUser: _manualUser,
+          ),
+          if (_manualUser || _manualPort)
+            DeckButton(
+              kind: DeckButtonKind.text,
+              onPressed: _pending ? null : _resetSuggestions,
+              child: const Text('Вернуть предложенные значения'),
+            ),
+        ],
+        if (widget.controller.catalogSnapshot case final current?
+            when _error?.code == FailureCode.conflict && _snapshot != null)
+          DeckNotice(
+            message: _snapshot!.sameAccountData(current)
+                ? 'Обновите каталог и проверьте реквизиты ещё раз.'
+                : 'Сменился аккаунт. Закройте форму и начните заново.',
+            actions: [
+              if (_snapshot!.sameAccountData(current))
+                DeckButton(
+                  onPressed: _pending ? null : _recheckCatalog,
+                  child: const Text('Обновить каталог'),
+                ),
+            ],
+          ),
         if (widget.profile != null)
           CheckboxListTile(
             title: const Text('Заменить учётные данные'),
@@ -464,6 +581,7 @@ class _ProfileFormState extends State<ProfileForm> {
 
   @override
   void dispose() {
+    _request?.cancel();
     for (final node in _focus.values) {
       node.dispose();
     }

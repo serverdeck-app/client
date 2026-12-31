@@ -72,6 +72,7 @@ void main() {
       sync = SyncRepository(domain, availableStorageBytes: () async => free);
       await sync.acknowledge(
         fence,
+        rootVersion: 1,
         rootId: uuid(10),
         commitId: uuid(12),
         revision: 1,
@@ -96,6 +97,7 @@ void main() {
       await expectLater(
         sync.acknowledge(
           fence,
+          rootVersion: 1,
           rootId: uuid(10),
           commitId: uuid(12),
           revision: 1,
@@ -333,6 +335,7 @@ void main() {
       sync.acceptCandidateInTransaction(
         records,
         fence,
+        rootVersion: 2,
         rootId: uuid(10),
         expectedDataRevision: 1,
         expectedSyncGeneration: 0,
@@ -345,12 +348,14 @@ void main() {
     domain.failCommit = true;
     await expectLater(domain.write(apply), throwsStateError);
     domain.read((records) {
+      expect(records.syncState.catalogVaultId, isNull);
       expect(records.syncState.baseRevision, 0);
       expect(records.syncState.candidateRootId, uuid(10));
       expect(records.profile(uuid(70)), isNull);
     });
     await domain.write(apply);
     domain.read((records) {
+      expect(records.syncState.catalogVaultId, fence.identity.vaultId);
       expect(records.syncState.baseRevision, 1);
       expect(records.syncState.candidateRootId, isNull);
       expect(records.profile(uuid(70)), isNotNull);
@@ -364,6 +369,7 @@ void main() {
       await sync.putObject(fence, hash, payload);
       await sync.acknowledge(
         fence,
+        rootVersion: 1,
         rootId: uuid(10),
         commitId: uuid(12),
         revision: 1,
@@ -373,6 +379,7 @@ void main() {
       await stage(30, revision: 2);
       await sync.acknowledge(
         fence,
+        rootVersion: 2,
         rootId: uuid(30),
         commitId: uuid(32),
         revision: 2,
@@ -383,6 +390,7 @@ void main() {
           (records) => sync.acceptCandidateInTransaction(
             records,
             fence,
+            rootVersion: 1,
             rootId: uuid(20),
             expectedDataRevision: 1,
             expectedSyncGeneration: 0,
@@ -443,6 +451,7 @@ void main() {
       await sync.putObject(fence, hash, payload);
       await sync.acknowledge(
         fence,
+        rootVersion: 1,
         rootId: uuid(offset),
         commitId: uuid(offset + 2),
         revision: 1,
@@ -482,6 +491,7 @@ void main() {
       await expectLater(
         sync.acknowledge(
           fence,
+          rootVersion: 1,
           rootId: uuid(10),
           commitId: uuid(90),
           revision: 1,

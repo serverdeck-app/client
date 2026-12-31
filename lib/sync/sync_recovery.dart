@@ -130,7 +130,7 @@ final class SyncVaultOwner {
   }
 
   String _safe(Object error) => switch (error) {
-    SyncUnsupportedContentVersion() => 'UNSUPPORTED_CONTENT_VERSION',
+    SyncUnsupportedContentVersion() => 'CONTENT_UPDATE_REQUIRED',
     SyncRemoteFailure() => error.code,
     OperationFailure() => error.code.wire,
     SyncTransportCancelled() => 'SYNC_CANCELLED',
@@ -165,6 +165,7 @@ final class SyncVaultOwner {
     SyncVaultContext context,
     List<SyncRootRecord> roots,
   ) {
+    final state = repository.domain.read((r) => r.syncState);
     for (final root in roots) {
       if (!context.fence.identity.owns(root) ||
           root.manifestLength != root.manifestCiphertext.length ||
@@ -173,6 +174,9 @@ final class SyncVaultOwner {
       final ciphertext = Uint8List.fromList(root.manifestCiphertext);
       try {
         crypto.decryptRoot(
+          catalogVaultId: root.remoteRevision >= state.baseRevision
+              ? state.catalogVaultId
+              : null,
           envelope: ciphertext,
           root: SyncBlobRef(syncSha256(ciphertext), ciphertext.length),
           objects: List.generate(
@@ -202,6 +206,9 @@ final class SyncVaultOwner {
     try {
       _guard(generation, context);
       crypto.decryptRoot(
+        catalogVaultId: repository.domain.read(
+          (r) => r.syncState.catalogVaultId,
+        ),
         envelope: encrypted,
         root: manifest.root,
         objects: manifest.objects,

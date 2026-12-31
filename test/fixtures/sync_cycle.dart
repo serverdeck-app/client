@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:serverdeck/domain/models.dart';
+import 'package:serverdeck/profiles/catalog.dart';
 import 'package:serverdeck/sync/sync_crypto.dart';
 import 'package:serverdeck/sync/sync_cycle.dart';
 import 'package:serverdeck/sync/sync_merge.dart';
@@ -55,11 +56,14 @@ class CycleHarness extends PublicationHarness {
   Future<SyncManifest> cloud(
     List<PortableSyncContent> values, {
     int? revision,
+    ServerCatalog? catalog,
+    SyncCrypto? writer,
   }) async {
+    final crypto = writer ?? apply.crypto;
     final entries = <SyncRootEntry>[];
     for (final content in values) {
       try {
-        final body = apply.crypto.encryptContent(content);
+        final body = crypto.encryptContent(content);
         final hash = syncSha256(body);
         server.blobs[hash] = Uint8List.fromList(body);
         entries.add(
@@ -76,10 +80,11 @@ class CycleHarness extends PublicationHarness {
       }
     }
     entries.sort((a, b) => '${a.kind}/${a.id}'.compareTo('${b.kind}/${b.id}'));
-    final root = apply.crypto.encryptRoot(
+    final root = crypto.encryptRoot(
       snapshotId: apply.feature.newId(),
       revision: revision ?? server.head.revision + 1,
       entries: entries,
+      catalog: catalog,
     );
     final manifest = SyncManifest.parse({
       'version': 1,
@@ -102,10 +107,22 @@ class CycleHarness extends PublicationHarness {
     return manifest;
   }
 
+  PortableSyncRoot readCloud({SyncCrypto? reader}) {
+    final manifest = server.head.manifest!;
+    return (reader ?? apply.crypto).decryptRoot(
+      envelope: Uint8List.fromList(server.blobs[manifest.root.sha256]!),
+      root: manifest.root,
+      objects: manifest.objects,
+      snapshotId: manifest.snapshotId,
+      revision: manifest.revision,
+    );
+  }
+
   void freshCloud() {
     final domain = apply.feature.repository.state;
     domain.syncRoots.clear();
     domain.syncState
+      ..catalogVaultId = null
       ..baseRootId = null
       ..baseRevision = 0
       ..pendingRootId = null

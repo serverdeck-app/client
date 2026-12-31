@@ -17,6 +17,7 @@ import 'package:serverdeck/sync/sync_wire.dart';
 
 import '../fixtures/feature_harness.dart';
 import '../fixtures/sync_lifecycle.dart';
+import '../fixtures/sync_catalog.dart';
 import 'transport_test.dart' as wire;
 
 void main() {
@@ -26,6 +27,173 @@ void main() {
     await h.setup();
   });
   tearDown(() => h.dispose());
+  for (final damage in ['payload', 'wrong id', 'extra row']) {
+    for (final revoke in [false, true]) {
+      test(
+        'unreadable catalog ($damage) forbids clear but keeps data on ${revoke ? 'self-revocation' : 'logout'}',
+        () async {
+          final domain = h.local.feature.repository;
+          final id = await h.local.feature.create();
+          final catalog = syncCatalog(group: 'private', profile: id);
+          await h.local.run(
+            await h.local.remote([h.local.stored(id)], catalog: catalog),
+          );
+          final before = domain.state;
+          final reservations = h.local.batches.reservations;
+          switch (damage) {
+            case 'payload':
+              before.catalog!.payload = '{';
+            case 'wrong id':
+              before.catalog!.id = 2;
+            case 'extra row':
+              before.extraCatalog = CatalogRecord()
+                ..id = 2
+                ..catalogRevision = 10
+                ..payload = syncCatalog(tag: 'private-tag').payload;
+          }
+          final preview = await h.lifecycle.preview();
+          expect(preview.catalogAvailable, isFalse);
+          expect(preview.groupCount, isNull);
+          expect(preview.tagCount, isNull);
+          expect(preview.memberCount, isNull);
+          await expectLater(
+            h.lifecycle.disconnect(
+              preview,
+              choice: SyncLocalDataChoice.clear,
+              revokeSelf: revoke,
+            ),
+            throwsA(featureFailure(FailureCode.storageUnavailable)),
+          );
+          expect(h.local.batches.reservations, reservations);
+          expect(domain.state.syncState.enabled, isTrue);
+          expect(domain.state.syncSecrets.protectedAccess, isNotNull);
+          expect(h.http.requests, isEmpty);
+          final result = await h.lifecycle.disconnect(
+            await h.lifecycle.preview(),
+            revokeSelf: revoke,
+          );
+          expect(result.remoteConfirmed, isTrue);
+          expect(
+            h.count(
+              revoke
+                  ? '/v1/devices/${h.local.fence.identity.deviceId}/revoke'
+                  : '/v1/logout',
+            ),
+            1,
+          );
+          final after = domain.state;
+          expect(after.syncState.enabled, isFalse);
+          expect(after.syncState.accountId, isNull);
+          expect(after.syncState.catalogVaultId, isNull);
+          expect(after.syncSecrets.protectedAccess, isNull);
+          expect(after.syncSecrets.protectedRefresh, isNull);
+          expect(after.syncSecrets.protectedVaultRootKey, isNull);
+          expect(after.profiles.keys, [id]);
+          expect(after.catalog!.id, before.catalog!.id);
+          expect(
+            after.catalog!.catalogRevision,
+            before.catalog!.catalogRevision,
+          );
+          expect(after.catalog!.payload, before.catalog!.payload);
+          expect(after.extraCatalog?.id, before.extraCatalog?.id);
+          expect(
+            after.extraCatalog?.catalogRevision,
+            before.extraCatalog?.catalogRevision,
+          );
+          expect(after.extraCatalog?.payload, before.extraCatalog?.payload);
+          expect(after.settings.dataRevision, before.settings.dataRevision);
+        },
+      );
+    }
+  }
+
+  test(
+    'cloud deletion can be confirmed without decoding a damaged local catalog',
+    () async {
+      final domain = h.local.feature.repository;
+      domain.state.catalog = CatalogRecord()
+        ..catalogRevision = 1
+        ..payload = '{';
+      final preview = await h.lifecycle.preview();
+      expect(preview.catalogAvailable, isFalse);
+      final origin = SyncServiceOrigin(preview.identity.serviceOrigin);
+      final proof = AccountDeletionProof.parse(
+        '${preview.identity.accountId}.${wire.token(8)}',
+      );
+      h.handler = (request) async =>
+          SyncHttpResponse(204, const {}, const Stream.empty());
+      await h.lifecycle.eraseAccount(
+        origin,
+        proof,
+        preview: preview,
+        cancel: SyncCancellation(),
+      );
+      expect(h.count('/v1/account/delete'), 1);
+      expect(domain.state.syncState.enabled, isFalse);
+      expect(domain.state.catalog!.payload, '{');
+    },
+  );
+
+  for (final choice in SyncLocalDataChoice.values) {
+    test(
+      'logout with only an empty group, then bind another vault: ${choice.name}',
+      () async {
+        final domain = h.local.feature.repository;
+        final catalog = syncCatalog(group: 'private');
+        await h.local.run(await h.local.remote([], catalog: catalog));
+        final before = domain.state;
+        expect(before.syncState.catalogVaultId, h.local.fence.identity.vaultId);
+        final preview = await h.lifecycle.preview();
+        expect(preview.groupCount, 1);
+        expect(preview.tagCount, 0);
+        expect(preview.memberCount, 0);
+        await h.lifecycle.disconnect(preview, choice: choice);
+        final clear = choice == SyncLocalDataChoice.clear;
+        expect(domain.state.syncState.catalogVaultId, isNull);
+        expect(
+          domain.state.catalog!.payload,
+          clear ? syncCatalog().payload : catalog.payload,
+        );
+        expect(domain.state.catalog!.catalogRevision, clear ? 2 : 1);
+        expect(
+          domain.state.settings.dataRevision,
+          before.settings.dataRevision + (clear ? 1 : 0),
+        );
+        expect(
+          domain.state.settings.profilesListRevision,
+          before.settings.profilesListRevision,
+        );
+        await h.login(
+          account: featureId(8200),
+          vault: featureId(8201),
+          device: featureId(8202),
+        );
+        expect(domain.state.syncState.catalogVaultId, isNull);
+        expect(domain.state.syncState.pendingRootId, isNull);
+        expect(domain.state.syncState.baseRevision, 0);
+        expect(
+          domain.state.catalog!.payload,
+          clear ? syncCatalog().payload : catalog.payload,
+        );
+      },
+    );
+  }
+
+  test('clear authorization is bound to the exact catalog revision', () async {
+    final domain = h.local.feature.repository;
+    await editCatalog(domain, syncCatalog(tag: 'before'));
+    final preview = await h.lifecycle.preview();
+    domain.state.catalog!
+      ..payload = syncCatalog(tag: 'after').payload
+      ..catalogRevision = 2;
+    await expectLater(
+      h.lifecycle.disconnect(preview, choice: SyncLocalDataChoice.clear),
+      throwsA(featureFailure(FailureCode.conflict)),
+    );
+    expect(domain.state.syncState.enabled, isTrue);
+    expect(domain.state.catalog!.payload, syncCatalog(tag: 'after').payload);
+  });
+
   test('check arriving before clear reservation keeps SSH open', () async {
     final id = await h.local.feature.create(),
         session = await h.local.connected(id);

@@ -179,6 +179,9 @@ final class SyncUploadRetirement {
             expected.vaultId != actual.vaultId)
           throw syncInvalidWire;
         final root = crypto.decryptRoot(
+          catalogVaultId: repository.domain.read(
+            (r) => r.syncState.catalogVaultId,
+          ),
           envelope: Uint8List.fromList(intent.root.manifestCiphertext),
           root: intent.manifest.root,
           objects: intent.manifest.objects,
@@ -207,6 +210,7 @@ final class SyncUploadRetirement {
           rootId: intent.root.rootId,
           commitId: intent.commit,
           revision: intent.manifest.revision,
+          rootVersion: root.version,
           successUtc: utcNow(),
           isCurrent: () => current(true),
         );

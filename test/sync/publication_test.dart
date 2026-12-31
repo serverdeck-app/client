@@ -6,6 +6,7 @@ import 'package:serverdeck/sync/sync_publication.dart';
 import 'package:serverdeck/sync/sync_transport.dart';
 
 import '../fixtures/feature_harness.dart';
+import '../fixtures/sync_catalog.dart';
 import '../fixtures/sync_publication.dart';
 
 void main() {
@@ -15,6 +16,70 @@ void main() {
     await h.setup();
   });
   tearDown(() => h.dispose());
+
+  test('invalid local catalog blocks pending publication without losing the intent', () async {
+    final repository = h.apply.feature.repository;
+    final pendingId = h.pending.rootId;
+    await editCatalog(repository, syncCatalog(group: 'broken'));
+    repository.state.catalog!.payload = '{"groups":[';
+    await expectLater(
+      h.publish(),
+      throwsA(featureFailure(FailureCode.storageUnavailable)),
+    );
+    expect(h.server.commits, isEmpty);
+    expect(h.pending.rootId, pendingId);
+  });
+
+  test('lost v2 response replays immutable intent and only acknowledges its original tag', () async {
+    final publisher = PublicationHarness(
+      initialCatalog: syncCatalog(tag: 'before'),
+    );
+    await publisher.setup();
+    addTearDown(publisher.dispose);
+    final repository = publisher.apply.feature.repository;
+    final original = publisher.pending;
+    expect(repository.state.syncState.catalogVaultId, isNull);
+    publisher.server.loseResponses = 1;
+    await expectLater(
+      publisher.publish(),
+      throwsA(featureFailure(FailureCode.networkError)),
+    );
+    await editCatalog(repository, syncCatalog(tag: 'after'));
+    expect(publisher.pending.manifestCiphertext, original.manifestCiphertext);
+    expect(repository.state.syncState.catalogVaultId, isNull);
+    await publisher.publish(owner: publisher.makePublisher());
+    final state = repository.state.syncState;
+    expect(state.catalogVaultId, publisher.apply.fence.identity.vaultId);
+    expect(state.baseRootId, original.rootId);
+    expect(state.syncGeneration, original.sourceGeneration + 1);
+    expect(state.ackGeneration, original.sourceGeneration);
+    expect(publisher.server.publications, 1);
+    expect(
+      publisher.server.head.manifest!.toJson().toString(),
+      isNot(contains('before')),
+    );
+    expect(
+      repository.state.catalog!.payload,
+      syncCatalog(tag: 'after').payload,
+    );
+  });
+
+  test(
+    'a v1 pending intent cannot be sent with an inconsistent v2 marker',
+    () async {
+      final state = h.apply.feature.repository.state.syncState;
+      state.catalogVaultId = state.vaultId;
+      await expectLater(h.publish(), throwsA(isA<OperationFailure>()));
+      expect(h.server.commits, isEmpty);
+      expect(state.pendingRootId, isNotNull);
+      state.catalogVaultId = featureId(99999);
+      await expectLater(
+        h.publish(),
+        throwsA(anyOf(isA<OperationFailure>(), isA<SyncTransportCancelled>())),
+      );
+      expect(h.server.commits, isEmpty);
+    },
+  );
 
   test(
     'durable lease precedes HTTP, publishes once and wipes owned PUT bodies',

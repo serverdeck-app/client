@@ -10,6 +10,7 @@ import 'updates/update_owner.dart';
 import 'mcp/unix_pipe.dart';
 import 'crypto/native_crypto.dart';
 import 'domain/mutation_receipts.dart';
+import 'files/local_file_port.dart';
 import 'runtime/capability.dart';
 import 'runtime/feature_runtime.dart';
 import 'runtime/platform_ports.dart';
@@ -149,6 +150,7 @@ class _UnixStore implements RuntimeStore, RuntimeCapability {
         key = await secrets.openReceipt(cipher);
         if (_stopped) return;
         features = FeatureRuntime.unixDesktop(
+          filePort: PlatformLocalFiles(platform.epoch),
           secrets: secrets,
           keyPicker: platform,
           ownerEpoch: platform.epoch,

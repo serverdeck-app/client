@@ -10,6 +10,8 @@ import 'file_channel.dart';
 import 'package:flutter/foundation.dart';
 
 import '../domain/actor.dart';
+import '../files/write_access.dart';
+import '../files/models.dart' show FileIssue;
 import '../domain/app_operations.dart';
 import '../domain/models.dart';
 import '../runtime/capability.dart';
@@ -89,7 +91,7 @@ VoidCallback _timer(Duration d, VoidCallback f) => Timer(d, f).cancel;
 
 /// The pipe owns only the waiting request. An accepted operation belongs to
 /// this runtime until both its durable transition and SSH retirement.
-final class OperationOwner implements RuntimeCapability {
+final class OperationOwner implements RuntimeCapability, FileWriteAccess {
   OperationOwner({
     required this.store,
     required this.port,
@@ -144,6 +146,28 @@ final class OperationOwner implements RuntimeCapability {
   late final OperationOutputPool outputs;
   final revision = ValueNotifier<int>(0);
   final _jobs = <String, _Job>{};
+  final _fileUsers = <String>{};
+
+  @override
+  Future<ReleaseFileWrite> reserveFileWrite(
+    String profileId,
+    void Function() check,
+  ) => _serial(() async {
+    check();
+    if (_closed) throw const FileIssue('SHUTTING_DOWN');
+    if (_jobs.values.any(
+          (j) => j.fileLock != null && j.row.profileId == profileId,
+        ) ||
+        !_fileUsers.add(profileId))
+      throw const FileIssue('BUSY');
+    var released = false;
+    return () => _serial(() async {
+      if (released) return;
+      released = true;
+      _fileUsers.remove(profileId);
+      _pump();
+    });
+  });
   @visibleForTesting
   int retainedOutputBytes(String id) => _jobs[id]?.buffer.allocatedBytes ?? 0;
   int get activeCount => _jobs.values.where((j) => !j.finalizing).length;
@@ -483,6 +507,8 @@ final class OperationOwner implements RuntimeCapability {
           for (final job in _jobs.values.toList()) {
             if (_closed) break;
             if (job.stopping || job.finalizing || job.channel != null) continue;
+            if (job.fileLock != null && _fileUsers.contains(job.row.profileId))
+              continue;
             if (job.fileLock != null &&
                 _jobs.values.any(
                   (other) =>

@@ -66,6 +66,36 @@ Upload requires both catalogs and the last-written `catalog-pair.json` with matc
 hashes. Publishing remains an explicit operator action. Compromised old roots need
 an independently trusted installer; re-signing a catalog cannot restore that trust.
 
+## Server catalog and import
+
+Use the server menu to organize profiles into nested groups, assign tags and
+filter by project, tags and search text together. A group suggests an SSH user
+and port when adding servers. Moving a profile or changing these suggestions
+leaves saved connection settings intact. Groups and tags do not restrict MCP
+permissions.
+
+On desktop, choose «Импорт серверов» and select an OpenSSH configuration file
+or a UTF-8 CSV with the header `displayName,host,port,username`. Windows also
+supports saved PuTTY SSH sessions for the current user. Select a regular local
+file. On Ubuntu copy it to a local filesystem first if your mount is unsupported
+(including FUSE). OpenSSH accepts literal aliases, `Host *`, `HostName`, `User`
+and `Port`. Additional routes and unsupported settings are flagged. Includes and
+conditional Match sections require a separate file with explicit server values.
+Source files are limited to 1 MiB, 8 KiB per line and 500 candidates.
+
+Review the addresses and choose up to 32 new profiles at a time. Supply a
+password or private key explicitly for each batch. Duplicate host, port and
+user combinations are skipped. The app protects a separate credential for
+each profile. Existing authorized agents can access these servers. Sign in
+manually on this computer to enable automatic connections for an imported
+profile. Host-key trust stays local to each device.
+
+The optional encrypted sync includes groups, tags and assignments on Windows,
+macOS, Ubuntu and Android. Update all devices before approving the first upload
+of a catalog. Older clients cannot read the new encrypted snapshot. Opening a
+workspace with this version also enables a local write guard that prevents older
+versions from opening it. Keep the updated client installed to use that workspace.
+
 ## macOS and Ubuntu
 
 Download the matching archive from [the stable release](https://github.com/serverdeck-app/client/releases/latest). Each desktop release includes Windows, macOS and Ubuntu. Keep the unpacked application together in its own user-writable directory. The desktop clients share SSH, terminal, monitoring, journals, software management, MCP, encrypted sync and update settings. Close the window to keep sessions running. Choose «Выход» in the tray to quit.

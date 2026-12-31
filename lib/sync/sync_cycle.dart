@@ -530,10 +530,7 @@ final class SyncCycleOwner implements RuntimeCapability, SyncCycleActions {
     );
     _guard(epoch, context, crypto);
     final prepared = _PreparedCycle(context, crypto, snapshots, preview);
-    final retiring = repository.domain.read(
-      (r) => r.syncState.pendingUploadRetiring,
-    );
-    if (preview.requiresConsent || preview.conflicts.isNotEmpty || retiring) {
+    if (preview.requiresConsent) {
       _prepared = prepared;
       _emit(
         preview.conflicts.isEmpty
@@ -598,7 +595,10 @@ final class SyncCycleOwner implements RuntimeCapability, SyncCycleActions {
         remote: fresh.remote,
       );
       checkInitial();
-      if (preview.conflicts.isNotEmpty) throw stale;
+      if (preview.conflicts.isNotEmpty ||
+          preview.upgradesCatalog(choice) !=
+              prepared.preview.upgradesCatalog(choice))
+        throw stale;
       prepared = _PreparedCycle(context, crypto, fresh, preview);
     }
     var rebuild = false;

@@ -23,6 +23,34 @@ Future<OperationResult<ConnectionView>> automatic(fixture.Harness h) async =>
     )).operation;
 
 void main() {
+  test('incorrect passphrase leaves imported profile blocked until a fresh manual authentication', () async {
+    final h = fixture.Harness();
+    addTearDown(h.dispose);
+    block(h);
+    final id = fixture.id(1);
+    final session = await h.ready();
+    await session.options.verifyHost(fixture.observation());
+    final phrase = session.options.requestPassphrase();
+    await fixture.turns();
+    final pending = h.owner.connection(id).pendingInput!;
+    final result = await h.owner.providePassphrase(
+      h.actors.ui,
+      id,
+      attemptId: pending.attemptId,
+      nonce: pending.nonce,
+      passphrase: 'synthetic-invalid',
+    );
+    expect(result.ok, isTrue);
+    expect(await phrase, 'synthetic-invalid');
+    session.auth.completeError(
+      const OperationFailure(FailureCode.passphraseInvalid),
+    );
+    await fixture.turns();
+    expect(h.owner.connection(id).failureCode, FailureCode.passphraseInvalid);
+    expect(blocked(h), isTrue);
+    await h.connected();
+    expect(blocked(h), isFalse);
+  });
   test('UI reuse of a connected MCP session and host-key-only acceptance grant no approval', () async {
     final h = fixture.Harness();
     addTearDown(h.dispose);

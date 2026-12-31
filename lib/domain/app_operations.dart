@@ -3,6 +3,7 @@ import 'dart:async';
 import 'actor.dart';
 import 'models.dart';
 import '../runtime/update_activity.dart';
+import '../profiles/catalog_commands.dart';
 
 /// Typed API shared by controllers/router. No generic dispatch, raw DB or actor JSON.
 /// Business implementations arrive in T006/T010/T013; this is the common contract.
@@ -34,6 +35,24 @@ abstract interface class ProfileOperations {
     required int expectedRevision,
     required bool confirmed,
   });
+}
+
+/// Available only to the native UI. No generic tool dispatch or raw DB handle.
+abstract interface class CatalogOperations {
+  Future<CatalogSnapshot> readCatalog(UiActor actor);
+  Future<OperationResult<MutationValue>> createWithAssignment(
+    UiActor actor,
+    ProfileDraft draft, {
+    required String mutationId,
+    required CatalogRequest request,
+    String? groupId,
+    Set<String> tagIds = const {},
+  });
+  Future<OperationResult<MutationValue>> changeCatalog(
+    UiActor actor,
+    CatalogRequest request,
+    CatalogChange change,
+  );
 }
 
 abstract interface class ConnectionOperations {
@@ -214,9 +233,10 @@ final class DomainCommandGate {
   /// the final command must reacquire the gate and fence its actual transaction.
   Future<T> prepare<T>(
     CommandActor actor,
-    FutureOr<T> Function(CommandContext context) action,
-  ) async {
-    final outcome = await _enqueue(actor, action);
+    FutureOr<T> Function(CommandContext context) action, {
+    bool blocksUpdate = true,
+  }) async {
+    final outcome = await _enqueue(actor, action, blocksUpdate: blocksUpdate);
     if (outcome.error != null) throw outcome.error!;
     return outcome.value as T;
   }

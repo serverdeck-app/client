@@ -8,6 +8,9 @@ import 'sync_owner.dart';
 import 'sync_transport.dart';
 import 'sync_wire.dart';
 
+const _unavailableCatalog =
+    '\nКаталог серверов недоступен. Он останется на устройстве без изменений.';
+
 class PrivacySettings extends StatefulWidget {
   const PrivacySettings({super.key, required this.owner});
   final SyncOwner owner;
@@ -84,6 +87,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
           content: Text(
             deleting
                 ? 'Сервис ${origin.value}\nАккаунт ${proof!.accountId}\n\nОблачные данные будут удалены, доступ всех устройств отозван. Локальные SSH-профили, карточки и VK ID сохранятся. Остаточные резервные копии хранятся до 30 суток.'
+                      '${preview?.catalogAvailable == false ? _unavailableCatalog : ''}'
                       '${discard ? '\nДля сохранения текущего набора будет удалена предыдущая отсоединённая копия данных синхронизации.' : ''}'
                 : 'Откроется сервис ${origin.value}. После подтверждения через VK ID вернитесь с одноразовым кодом.',
           ),
@@ -205,6 +209,7 @@ class _PrivacySettingsState extends State<PrivacySettings> {
           title: const Text('Отвязать только это устройство?'),
           content: Text(
             'Профили и карточки останутся на устройстве. Это действие не подтверждает удаление облачного аккаунта.'
+            '${preview.catalogAvailable ? '' : _unavailableCatalog}'
             '${discard ? ' Предыдущая отсоединённая копия будет удалена.' : ''}',
           ),
           actions: [

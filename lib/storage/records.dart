@@ -209,12 +209,20 @@ class SoftwareEventRecord {
 }
 
 @collection
+class CatalogRecord {
+  Id id = 1;
+  int catalogRevision = 1;
+  String payload = '';
+}
+
+@collection
 class SyncStateRecord {
   Id id = 1;
   String? serviceOrigin;
   String? accountId;
   String? deviceId;
   String? vaultId;
+  String? catalogVaultId;
   int identityGeneration = 1;
   int syncGeneration = 0;
   int ackGeneration = 0;
@@ -361,6 +369,7 @@ class ObservationRecord {
 }
 
 const workspaceSchemas = [
+  CatalogRecordSchema,
   CheckRecordSchema,
   ObservationRecordSchema,
   OperationRecordSchema,

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:pointycastle/digests/sha256.dart';
 
 import '../domain/models.dart';
+import '../profiles/catalog.dart';
 import '../profiles/credential_input.dart' show normalizeHost;
 import '../profiles/credential_input.dart'
     show ValidatedProfileFields, validateProfileValues;
@@ -93,6 +94,7 @@ final class SyncIdentity {
       state.serviceOrigin == serviceOrigin &&
       state.accountId == accountId &&
       state.deviceId == deviceId &&
+      (state.catalogVaultId == null || state.catalogVaultId == vaultId) &&
       state.vaultId == vaultId;
   bool owns(SyncRootRecord root) =>
       root.serviceOrigin == serviceOrigin &&
@@ -456,17 +458,21 @@ final class SyncRootEntry {
 
 final class PortableSyncRoot {
   PortableSyncRoot._(
+    this.version,
     this.accountId,
     this.vaultId,
     this.snapshotId,
     this.revision,
     this.entries,
+    this.catalog,
   );
   final String accountId, vaultId, snapshotId;
-  final int revision;
+  final int version, revision;
+  final ServerCatalog catalog;
   final List<SyncRootEntry> entries;
   Map<String, Object?> toJson() => {
-    'version': 1,
+    'version': version,
+    if (version == 2) 'catalog': catalog.toJson(),
     'accountId': accountId,
     'vaultId': vaultId,
     'snapshotId': snapshotId,
@@ -481,15 +487,19 @@ final class PortableSyncRoot {
     required List<SyncBlobRef> publicObjects,
     required SyncBlobRef publicRoot,
   }) {
+    if (value is! Map<String, Object?>) throw _contentInvalid;
+    final version = _integer(value['version']);
+    if (version != 1 && version != 2)
+      throw const SyncUnsupportedContentVersion();
     final data = _exact(value, {
       'version',
+      if (version == 2) 'catalog',
       'accountId',
       'vaultId',
       'snapshotId',
       'revision',
       'objects',
     });
-    _version(data['version']);
     if (_uuid(data['accountId']) != identity.accountId ||
         _uuid(data['vaultId']) != identity.vaultId ||
         _uuid(data['snapshotId']) != snapshotId ||
@@ -540,12 +550,31 @@ final class PortableSyncRoot {
           projection[index].bytes != publicObjects[index].bytes)
         throw _contentInvalid;
     }
+    final ServerCatalog catalog;
+    try {
+      catalog = version == 1
+          ? ServerCatalog.empty()
+          : ServerCatalog.parse(
+              data['catalog'],
+              profileIds: {
+                for (final entry in entries)
+                  if (entry.kind == 'profile') entry.id,
+              },
+            );
+    } on OperationFailure catch (error) {
+      // Local duplicate-name conflicts in an authenticated document are
+      // malformed data, not a transient CAS race to retry.
+      if (error.code == FailureCode.resourceExhausted) rethrow;
+      throw _contentInvalid;
+    }
     return PortableSyncRoot._(
+      version,
       identity.accountId,
       identity.vaultId,
       snapshotId,
       revision,
       List.unmodifiable(entries),
+      catalog,
     );
   }
 }
@@ -579,7 +608,8 @@ final class SyncContentIndex {
   }
 
   void finish(PortableSyncRoot root) {
-    if (_cardsPerProfile.keys.any((id) => !_profiles.contains(id))) {
+    if (_cardsPerProfile.keys.any((id) => !_profiles.contains(id)) ||
+        root.catalog.members.keys.any((id) => !_profiles.contains(id))) {
       throw const OperationFailure(
         FailureCode.invalidArgument,
         field: OperationField.profileId,

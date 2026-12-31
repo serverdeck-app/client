@@ -4,7 +4,13 @@ import 'models.dart';
 
 /// The sole public facade; each owner retains its canonical admission boundary.
 final class OwnedAppOperations implements AppOperations {
-  const OwnedAppOperations(this.profiles, this.connections, this.trust);
+  const OwnedAppOperations(
+    this.profiles,
+    this.connections,
+    this.trust, {
+    required this.catalog,
+  });
+  final CatalogOperations catalog;
   final ProfileOperations profiles;
   final ConnectionOperations connections;
   final TrustOperations trust;

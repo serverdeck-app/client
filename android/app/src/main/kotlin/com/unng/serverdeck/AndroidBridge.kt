@@ -35,10 +35,14 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
     private val epoch = UUID.randomUUID().toString()
     private val live = AtomicBoolean(true)
     private val stopped = AtomicBoolean(false)
-    private val picker = NativePicker(activity, main)
+    private val gate = PickerGate()
+    private val picker = NativePicker(activity, main, gate)
+    private val files = NativeFiles(activity, main, messenger, epoch, gate) {
+        initialized && live.get() && !stopped.get()
+    }
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(34),
         { r -> Thread(r, "ServerDeck-platform").apply { isDaemon = true } })
-    private var initialized = false
+    @Volatile private var initialized = false
     private var root: File? = null
     private var metadata: AtomicMetadata? = null
     private var keys: LocalKeys? = null
@@ -56,6 +60,12 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
         pending?.error("BROWSER_UNAVAILABLE")
     }
     var resumed = false
+        set(value) {
+            field = value
+            files.lifecycle(value, activity.hasWindowFocus())
+        }
+    fun windowFocusChanged(focused: Boolean) = files.lifecycle(resumed, focused)
+    fun hidden() = files.hidden()
     init { channel.setMethodCallHandler { call, result ->
         val reply = NativeReply(result, live::get)
         try {
@@ -146,10 +156,10 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
                     picker.start(reply)
                 }
                 "credential.cancelPick" -> { exact(args, setOf("version", "ownerEpoch")); picker.cancel(); reply.success(null) }
-                "platform.stopAdmission" -> { exact(args, setOf("version", "ownerEpoch")); stopped.set(true); cancelLogin(); picker.cancel(); reply.success(null) }
+                "platform.stopAdmission" -> { exact(args, setOf("version", "ownerEpoch")); stopped.set(true); cancelLogin(); files.stop(); picker.cancel(); reply.success(null) }
                 "platform.drain" -> { exact(args, setOf("version", "ownerEpoch")); queue(reply, true) { null } }
                 "platform.dispose" -> {
-                    exact(args, setOf("version", "ownerEpoch")); stopped.set(true); cancelLogin(); picker.dispose()
+                    exact(args, setOf("version", "ownerEpoch")); stopped.set(true); cancelLogin(); files.stop(); picker.dispose()
                     queue(reply, true) { releaseLease(); worker.shutdown(); null }
                 }
                 else -> throw NativeFailure("INVALID_ARGUMENT")
@@ -220,13 +230,13 @@ internal class AndroidBridge(private val activity: Activity, messenger: BinaryMe
         return true
     }
     fun activityResult(code: Int, result: Int, data: Intent?): Boolean {
-        if (code != loginCode || login == null) return picker.result(code, result, data)
+        if (code != loginCode || login == null) return files.result(code, result, data) || picker.result(code, result, data)
         if (result != AuthTabIntent.RESULT_OK || !receiveLogin(data?.dataString, true)) cancelLogin()
         return true
     }
     fun cleanup() {
         if (!live.compareAndSet(true, false)) return
-        stopped.set(true); cancelLogin(); picker.dispose(); channel.setMethodCallHandler(null)
+        stopped.set(true); cancelLogin(); files.dispose(); picker.dispose(); channel.setMethodCallHandler(null)
         try { worker.execute { try { releaseLease() } catch (_: Exception) {} } } catch (_: java.util.concurrent.RejectedExecutionException) {}
         worker.shutdown()
     }

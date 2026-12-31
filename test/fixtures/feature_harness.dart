@@ -19,6 +19,7 @@ import 'package:serverdeck/domain/receipt_book.dart';
 import 'package:serverdeck/mcp/grant_owner.dart';
 import 'package:serverdeck/profiles/credential_input.dart';
 import 'package:serverdeck/profiles/key_parse_worker.dart';
+import 'package:serverdeck/profiles/catalog_owner.dart';
 import 'package:serverdeck/profiles/profile_owner.dart';
 import 'package:serverdeck/runtime/owned_work.dart';
 import 'package:serverdeck/trust/trust_owner.dart';
@@ -258,7 +259,12 @@ final class FeatureHarness {
       newId: newId,
       utcNow: clock.now,
     );
-    operations = OwnedAppOperations(profiles, connections, trust);
+    operations = OwnedAppOperations(
+      profiles,
+      connections,
+      trust,
+      catalog: CatalogOwner(profiles),
+    );
   }
   final repository = MemoryDomainRepository(), clock = FeatureClock();
   final ActorAuthority actors;

@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart' hide ConnectionState;
 
 import '../domain/models.dart';
+import '../files/files_owner.dart';
+import '../files/files_view.dart';
+import '../files/sftp_port.dart';
 import '../console/console_owner.dart';
 import '../operations/operation_owner.dart';
 import '../operations/operation_view.dart';
@@ -20,6 +23,9 @@ import '../ui/deck_components.dart';
 import '../monitoring/monitoring_owner.dart';
 import '../monitoring/monitoring_view.dart';
 import 'profile_controller.dart';
+import 'catalog.dart';
+import 'catalog_commands.dart';
+import '../runtime/update_activity.dart';
 import '../monitoring/monitoring_models.dart';
 import '../monitoring/monitoring_history.dart';
 import '../monitoring/network_traffic.dart';
@@ -31,6 +37,7 @@ import '../runtime/platform_ports.dart';
 
 part 'overview.dart';
 part 'mobile_overview.dart';
+part 'catalog_view.dart';
 
 class ProfileViewPanel extends StatefulWidget {
   const ProfileViewPanel({
@@ -43,7 +50,9 @@ class ProfileViewPanel extends StatefulWidget {
     this.commands,
     this.onRevokeOperationGrant,
     this.software,
+    this.files,
     this.onApplicationSettings,
+    this.onImport,
     this.applicationStatus,
     this.runtimeNotice,
     this.capabilities = PlatformCapabilities.windows,
@@ -56,7 +65,9 @@ class ProfileViewPanel extends StatefulWidget {
   final OperationOwner? commands;
   final RevokeOperationGrant? onRevokeOperationGrant;
   final SoftwareOwner? software;
+  final FilesOwner? files;
   final Future<void> Function()? onApplicationSettings;
+  final Future<void> Function()? onImport;
   final Widget? applicationStatus, runtimeNotice;
   final Future<Uint8List?> Function() pickKey;
   @override
@@ -65,6 +76,7 @@ class ProfileViewPanel extends StatefulWidget {
 
 enum _ServerSection {
   software('ПО', Icons.apps_outlined),
+  files('Файлы', Icons.folder_outlined),
   journals('Журналы', Icons.description_outlined),
   monitoring('Мониторинг', Icons.monitor_outlined),
   console('Консоль', Icons.terminal),
@@ -78,20 +90,28 @@ enum _ServerSection {
 
 enum _ProfileAction { edit, delete }
 
+const _manualLogin = 'Для автоматического подключения войдите вручную';
+
 class _ProfileViewPanelState extends State<ProfileViewPanel>
     with WidgetsBindingObserver {
   final _search = TextEditingController();
   _OverviewState _overview = _OverviewState();
   _EventTarget? _event;
-  String _query = '';
+  int _catalogEpoch = 0;
   bool _workspaceOpen = false, _onboarding = false, _promptOpen = false;
   String? _workspaceProfileId;
   _VerificationLease? _verification;
-  final _ownedRoutes = <Route<dynamic>, NavigatorState>{};
+  final _ownedRoutes =
+      <Route<dynamic>, ({NavigatorState navigator, bool catalog})>{};
   _ServerSection _section = _ServerSection.software;
+  String? _returnCard;
+  bool _askingToLeaveFiles = false;
+  bool get _hasFiles =>
+      widget.capabilities.supportsFiles && widget.files != null;
   (String, int, String)? _journalIntent;
   List<_ServerSection> get _visibleSections => [
     _ServerSection.software,
+    if (_hasFiles) _ServerSection.files,
     if (widget.capabilities.supportsJournals) _ServerSection.journals,
     if (widget.capabilities.supportsMonitoring) _ServerSection.monitoring,
     if (widget.capabilities.supportsConsole) _ServerSection.console,
@@ -122,12 +142,15 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _search.text = widget.controller.query;
+    _catalogEpoch = widget.controller.catalogEpoch;
     widget.controller.addListener(_changed);
     unawaited(widget.controller.refresh());
   }
 
   ProfileView? _editingProfile;
   Future<void> _edit([ProfileView? profile]) async {
+    if (profile == null && !widget.controller.canCreate) return;
     if (_mobile) _editingProfile = profile;
     final controller = widget.controller;
     final navigation = _navigationGeneration;
@@ -171,22 +194,26 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
         controller != widget.controller ||
         navigation != _navigationGeneration)
       return;
-    _search.clear();
-    _query = '';
     await _selectServer(saved.profileId, verify: saved.requiresConnection);
   }
 
   @override
   void didUpdateWidget(covariant ProfileViewPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.files != widget.files ||
+        oldWidget.controller != widget.controller) {
+      oldWidget.files?.leave();
+      _returnCard = null;
+      if (_section == _ServerSection.files) _section = _ServerSection.software;
+    }
     if (oldWidget.controller != widget.controller ||
         oldWidget.journals != widget.journals) {
       _overview = _OverviewState();
       _event = null;
     }
     if (oldWidget.controller != widget.controller) {
-      _search.clear();
-      _query = '';
+      _search.text = widget.controller.query;
+      _catalogEpoch = widget.controller.catalogEpoch;
       _navigationGeneration++;
       oldWidget.controller.removeListener(_changed);
       widget.controller.addListener(_changed);
@@ -201,6 +228,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
   Future<T?> _showOwnedDialog<T>({
     required WidgetBuilder builder,
     bool barrierDismissible = true,
+    bool catalog = false,
   }) async {
     final navigator = Navigator.of(context, rootNavigator: true);
     final route = DialogRoute<T>(
@@ -208,7 +236,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
       builder: builder,
       barrierDismissible: barrierDismissible,
     );
-    _ownedRoutes[route] = navigator;
+    _ownedRoutes[route] = (navigator: navigator, catalog: catalog);
     try {
       return await navigator.push<T>(route);
     } finally {
@@ -216,9 +244,16 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
     }
   }
 
-  void _removeOwnedDialogs() {
-    final routes = Map<Route<dynamic>, NavigatorState>.of(_ownedRoutes);
-    _ownedRoutes.clear();
+  void _removeOwnedDialogs({bool catalogOnly = false}) {
+    final routes = {
+      for (final entry in _ownedRoutes.entries)
+        if (!catalogOnly || entry.value.catalog)
+          entry.key: entry.value.navigator,
+    };
+    if (routes.isEmpty) return;
+    for (final route in routes.keys) {
+      _ownedRoutes.remove(route);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       for (final entry in routes.entries) {
         if (entry.value.mounted && entry.key.isActive)
@@ -229,6 +264,11 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
   }
 
   void _retireWorkspace() {
+    if (_section == _ServerSection.files) {
+      widget.files?.leave();
+      _section = _ServerSection.software;
+    }
+    _returnCard = null;
     _event = null;
     _journalIntent = null;
     _navigationGeneration++;
@@ -246,6 +286,12 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
 
   void _changed() {
     if (!mounted) return;
+    final controller = widget.controller;
+    if (_search.text != controller.query) _search.text = controller.query;
+    if (_catalogEpoch != controller.catalogEpoch) {
+      _catalogEpoch = controller.catalogEpoch;
+      _removeOwnedDialogs(catalogOnly: true);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final c = widget.controller;
@@ -381,6 +427,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
     _ServerSection? section,
     _EventTarget? event,
   }) async {
+    if (_section == _ServerSection.files && !await _allowFileExit()) return;
     _retireWorkspace();
     if (section != null) _section = section;
     _event = event;
@@ -399,15 +446,148 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
   }
 
   Future<void> _clearSelection() async {
+    if (_section == _ServerSection.files && !await _allowFileExit()) return;
     _retireWorkspace();
     _workspaceOpen = false;
     _workspaceProfileId = null;
     await widget.controller.select(null);
   }
 
-  Future<void> _applicationSettings() async {
-    _retireWorkspace();
-    await widget.onApplicationSettings?.call();
+  Future<void> _applicationSettings() =>
+      _openApplicationPage(widget.onApplicationSettings, retireWorkspace: true);
+
+  Future<void> _openApplicationPage(
+    Future<void> Function()? open, {
+    bool retireWorkspace = false,
+  }) async {
+    if (open == null) return;
+    if (_section == _ServerSection.files) {
+      if (!await _allowFileExit() || !mounted) return;
+      // Unlike select(), opening a separate page need not notify the panel.
+      setState(_retireWorkspace);
+    } else if (retireWorkspace) {
+      _retireWorkspace();
+    }
+    await open();
+  }
+
+  Future<bool> _allowFileExit({bool preview = false}) async {
+    final files = widget.files;
+    if (_askingToLeaveFiles) return false;
+    if (files == null || !files.needsLeaveDecision) return true;
+    final generation = _navigationGeneration;
+    _askingToLeaveFiles = true;
+    final release = widget.controller.updateActivity?.begin(
+      UpdateBlocker.dialog,
+    );
+    try {
+      final confirm = await _confirm(
+        preview ? 'Вернуться к списку файлов?' : 'Выйти из файлов?',
+        const Text(
+          'Операция будет отменена. Уже отправленное изменение может выполниться. В выбранном месте может остаться неполная или временная копия.',
+        ),
+        'Отменить и выйти',
+        cancelLabel: 'Остаться',
+      );
+      return confirm &&
+          mounted &&
+          _navigationGeneration == generation &&
+          files == widget.files;
+    } finally {
+      _askingToLeaveFiles = false;
+      release?.call();
+    }
+  }
+
+  Future<void> _changeSection(
+    _ServerSection next, {
+    ConfigLink? config,
+    bool returning = false,
+  }) async {
+    if (next == _section) return;
+    final profile = widget.controller.details?.profile;
+    if (profile == null) return;
+    if (_section == _ServerSection.files) {
+      if (!await _allowFileExit() || !mounted) return;
+      widget.files?.leave();
+    }
+    if (!mounted || profile.profileId != widget.controller.selected) return;
+    setState(() {
+      _event = null;
+      _journalIntent = null;
+      if (!returning) _returnCard = config?.card.softwareId;
+      _section = next;
+    });
+    if (next == _ServerSection.files)
+      await widget.files!.enter(profile, config: config);
+  }
+
+  ConfigNavigation? _configNavigation(ProfileDetails shown) {
+    if (!_hasFiles) return null;
+    final owner = widget.files!, profile = shown.profile;
+    final generation = _navigationGeneration;
+    return (
+      current: () {
+        if (!mounted ||
+            generation != _navigationGeneration ||
+            _section != _ServerSection.software ||
+            owner != widget.files ||
+            profile.profileId != widget.controller.selected)
+          return null;
+        final latest = widget.controller.details;
+        if (latest == null ||
+            latest.profile.profileId != profile.profileId ||
+            latest.profile.revision != profile.revision ||
+            latest.connection.sessionId != shown.connection.sessionId) {
+          return null;
+        }
+        // The controller can still show the previous connection while its
+        // projection refreshes. Check the live source before and after get().
+        try {
+          if (!owner.visible || !owner.sources.admitted()) return null;
+          final sessionId = owner.sources.session(profile.profileId);
+          if (sessionId != shown.connection.sessionId ||
+              !owner.sources.matches(profile)) {
+            return null;
+          }
+          // Android can revoke the pending action without replacing SSH.
+          return (
+            profileRevision: profile.revision,
+            sessionId: sessionId,
+            filesGeneration: owner.generation,
+          );
+        } catch (_) {
+          // A failed repository read cannot authorize a different target.
+          return null;
+        }
+      },
+      open: (config) {
+        if (config.card.profileId == profile.profileId) {
+          unawaited(_changeSection(_ServerSection.files, config: config));
+        }
+      },
+    );
+  }
+
+  void _filesBack() {
+    final owner = widget.files!;
+    if (owner.preview != null && owner.directory != null) {
+      unawaited(_closeFilePreview(owner));
+    } else if (_returnCard != null) {
+      unawaited(_changeSection(_ServerSection.software, returning: true));
+    } else {
+      unawaited(_clearSelection());
+    }
+  }
+
+  Future<void> _closeFilePreview(FilesOwner owner) async {
+    final preview = owner.preview;
+    if (await _allowFileExit(preview: true) &&
+        mounted &&
+        owner == widget.files &&
+        identical(preview, owner.preview)) {
+      owner.closePreview();
+    }
   }
 
   Widget _watchPrompt(String? homeId, Widget Function(bool) builder) {
@@ -699,6 +879,9 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
       title: _mobile ? 'Параметры SSH' : p.displayName,
       description: _mobile ? null : '${p.username}@${p.host}:${p.port}',
       children: [
+        if (widget.controller.catalogSnapshot case final snapshot?
+            when snapshot.profileRevisions[p.profileId] == p.revision)
+          ..._catalogDetails(snapshot, p.profileId),
         if (widget.monitoring != null)
           ListenableBuilder(
             listenable: widget.monitoring!,
@@ -956,6 +1139,17 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
     VoidCallback? beforeSelect,
   }) {
     final status = _rowStatus(p);
+    final manualLogin =
+        !_mobile &&
+        c.selected != p.profileId &&
+        c.catalogSnapshot?.blockedProfiles.contains(p.profileId) == true;
+    final labels = [
+      if (_mobile)
+        status.tone == DeckTone.available ? 'Онлайн' : status.label
+      else if (status.text)
+        status.label,
+      if (manualLogin) _manualLogin,
+    ];
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: Tooltip(
@@ -966,22 +1160,29 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
           error: status.tone == DeckTone.error,
           title: p.displayName,
           description: '${p.username}@${p.host}:${p.port}',
-          statusLabel: _mobile
-              ? status.tone == DeckTone.available
-                    ? 'Онлайн'
-                    : status.label
-              : status.text
-              ? status.label
-              : null,
-          leading: const Icon(Icons.dns_outlined, size: 18),
+          statusLabel: labels.isEmpty ? null : labels.join('\n'),
+          leading: c.selecting
+              ? Checkbox(
+                  value: c.bulkIds.contains(p.profileId),
+                  onChanged: c.pending
+                      ? null
+                      : (_) => c.toggleSelection(p.profileId),
+                )
+              : const Icon(Icons.dns_outlined, size: 18),
           trailing: DeckStatus(
             label: status.label,
             icon: status.icon,
             iconOnly: true,
             tone: status.tone,
           ),
-          selected: c.selected == p.profileId,
+          selected: c.selecting
+              ? c.bulkIds.contains(p.profileId)
+              : c.selected == p.profileId,
           onTap: () {
+            if (c.selecting) {
+              c.toggleSelection(p.profileId);
+              return;
+            }
             beforeSelect?.call();
             unawaited(_selectServer(p.profileId));
           },
@@ -992,14 +1193,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
 
   bool get _mobile => widget.capabilities == PlatformCapabilities.android;
 
-  void _changeQuery(String value) => setState(() => _query = value);
-
   Widget _sidebar(ProfileController c) {
-    final visible = c.items.where(
-      (p) => '${p.displayName} ${p.host} ${p.username}'.toLowerCase().contains(
-        _query.toLowerCase(),
-      ),
-    );
+    final visible = c.visibleProfiles;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1014,29 +1209,46 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
         Row(
           children: [
             const Expanded(child: Text('Серверы')),
+            if (widget.onImport != null)
+              IconButton(
+                tooltip: 'Импорт серверов',
+                icon: const Icon(Icons.file_upload_outlined),
+                onPressed: c.canCreate
+                    ? () => _openApplicationPage(widget.onImport)
+                    : null,
+              ),
             IconButton(
               tooltip: 'Добавить сервер',
               icon: const Icon(Icons.add),
-              onPressed: c.pending ? null : () => _edit(),
+              onPressed: c.canCreate ? () => _edit() : null,
             ),
           ],
         ),
-        DeckSearch(controller: _search, onChanged: _changeQuery),
+        DeckSearch(controller: _search, onChanged: c.setQuery),
         const SizedBox(height: 12),
         Expanded(
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (c.loading)
-                  const DeckStatus(label: 'Загружаем серверы', pending: true),
-                if (!c.loading && c.items.isEmpty)
-                  const Text('Серверов пока нет'),
-                if (!c.loading && c.items.isNotEmpty && visible.isEmpty)
-                  const Text('Серверы не найдены'),
-                for (final p in visible) _server(p, c),
-              ],
-            ),
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: _catalogTools(c, visible.length)),
+              if (c.loading)
+                const SliverToBoxAdapter(
+                  child: DeckStatus(label: 'Загружаем серверы', pending: true),
+                )
+              else if (c.error == null &&
+                  c.catalogError == null &&
+                  visible.isEmpty)
+                SliverToBoxAdapter(
+                  child: Text(
+                    c.items.isEmpty
+                        ? 'Серверов пока нет'
+                        : 'Серверы не найдены',
+                  ),
+                ),
+              SliverList.builder(
+                itemCount: visible.length,
+                itemBuilder: (_, i) => _server(visible[i], c),
+              ),
+            ],
           ),
         ),
         DeckButton(
@@ -1168,7 +1380,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
             actions: [
               if (!_mobile && !c.loading && c.error == null && c.items.isEmpty)
                 DeckButton(
-                  onPressed: c.pending ? null : () => _edit(),
+                  onPressed: c.canCreate ? () => _edit() : null,
                   child: const Text('Добавить сервер'),
                 ),
             ],
@@ -1203,6 +1415,15 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
                       ],
                     ),
                   ),
+                if (!_mobile &&
+                    c.catalogSnapshot?.blockedProfiles.contains(
+                          d.profile.profileId,
+                        ) ==
+                        true)
+                  const DeckNotice(
+                    message: _manualLogin,
+                    tone: DeckTone.neutral,
+                  ),
                 _connectionActions(d),
               ],
             ),
@@ -1219,11 +1440,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
             labels: [for (final entry in visibleSections) entry.label],
             icons: [for (final entry in visibleSections) entry.icon],
             selected: visibleSections.indexOf(section),
-            onSelected: (v) => setState(() {
-              _event = null;
-              _journalIntent = null;
-              _section = visibleSections[v];
-            }),
+            onSelected: (v) => unawaited(_changeSection(visibleSections[v])),
           ),
           const SizedBox(height: 16),
         ],
@@ -1249,6 +1466,8 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
         widget.software != null) {
       return SoftwareView(
         key: ValueKey('software-${d.profile.profileId}'),
+        onConfig: _configNavigation(d),
+        initialSoftwareId: _returnCard,
         owner: widget.software!,
         actor: c.actor,
         profile: d.profile,
@@ -1279,9 +1498,19 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
       children: [
         header,
         if (hasProfile) ...[
-          if (section == _ServerSection.software && widget.software != null)
+          if (section == _ServerSection.files && widget.files != null)
+            FilesView(
+              owner: widget.files!,
+              profile: d.profile,
+              onBack: _filesBack,
+              fromSoftware: _returnCard != null,
+            )
+          else if (section == _ServerSection.software &&
+              widget.software != null)
             SoftwareView(
               key: ValueKey('software-${d.profile.profileId}'),
+              onConfig: _configNavigation(d),
+              initialSoftwareId: _returnCard,
               owner: widget.software!,
               actor: widget.controller.actor,
               profile: d.profile,
@@ -1372,6 +1601,7 @@ class _ProfileViewPanelState extends State<ProfileViewPanel>
         title: hasProfile ? d.profile.displayName : 'Серверы',
         menu: hasProfile ? _profileMenu(c, d) : null,
         page: section,
+        back: section == _ServerSection.files ? _filesBack : null,
       );
     return SingleChildScrollView(
       key: c.selected == null

@@ -2,10 +2,102 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/sync/sync_apply.dart';
 import 'package:serverdeck/sync/sync_merge.dart';
+import 'package:serverdeck/sync/sync_models.dart';
 
+import '../fixtures/sync_catalog.dart';
 import '../fixtures/sync_merge.dart';
 
 void main() {
+  test(
+    'at revision overflow only the complete cloud side remains valid',
+    () async {
+      final h = MergeHarness();
+      await h.setup();
+      addTearDown(h.controller.dispose);
+      final base = h.remote([], revision: syncMaxInteger);
+      final preview = await h.controller.propose(
+        local: h.local([], catalog: syncCatalog(group: 'new')),
+        remote: base,
+        base: base,
+      );
+      expect(preview.conflicts.single.reason, SyncMergeConflictKind.limits);
+      expect(preview.localAvailable, isFalse);
+      await h.controller.confirm(preview, SyncMergeChoice.server, (
+        authorization,
+      ) async {
+        expect(authorization.target.needsPublication, isFalse);
+        expect(authorization.target.needsLocalApply, isTrue);
+      });
+    },
+  );
+
+  test('catalog is a single three-way item and deleting a referenced profile conflicts', () async {
+    final h = MergeHarness();
+    await h.setup();
+    addTearDown(h.controller.dispose);
+    final base = h.remote(
+      [mergeProfile(10)],
+      catalog: syncCatalog(tag: 'base'),
+      current: false,
+    );
+    final local = h.local([], catalog: syncCatalog(tag: 'base'));
+    final remote = h.remote(
+      [mergeProfile(10)],
+      revision: 2,
+      catalog: syncCatalog(tag: 'base', profile: mergeId(10)),
+    );
+    final plan = SyncMergePlan.build(local: local, remote: remote, base: base);
+    expect(plan.conflicts.single.reason, SyncMergeConflictKind.missingProfile);
+    expect(
+      () => plan.resolve(SyncMergeChoice.automatic),
+      throwsA(isA<OperationFailure>()),
+    );
+    expect(plan.resolve(SyncMergeChoice.local).records, isEmpty);
+    expect(plan.resolve(SyncMergeChoice.server).records.single.id, mergeId(10));
+    final conflict = await h.controller.propose(
+      local: h.local([mergeProfile(10)], catalog: syncCatalog(tag: 'one')),
+      remote: h.remote(
+        [mergeProfile(10)],
+        revision: 2,
+        catalog: syncCatalog(tag: 'two'),
+      ),
+      base: base,
+    );
+    expect(conflict.conflicts.single.reason, SyncMergeConflictKind.catalog);
+    expect(conflict.localToService.changed.tags, 1);
+    expect(conflict.serverChanges.changed.tags, 1);
+    expect(conflict.merged, isNull);
+  });
+
+  test(
+    'inserting a lower UUID shifts tag indices without changing member targets',
+    () async {
+      final h = MergeHarness();
+      await h.setup();
+      addTearDown(h.controller.dispose);
+      final base = h.remote([
+        mergeProfile(10),
+      ], catalog: syncCatalog(tag: 'A', profile: mergeId(10)));
+      final preview = await h.controller.propose(
+        local: h.local(
+          [mergeProfile(10)],
+          catalog: syncCatalog(
+            tag: 'A',
+            profile: mergeId(10),
+            insertBefore: true,
+          ),
+        ),
+        remote: base,
+        base: base,
+      );
+      expect(preview.requiresConsent, isFalse);
+      expect(preview.merged!.members, 1);
+      expect(preview.automaticOnService!.added.tags, 1);
+      expect(preview.automaticOnService!.changed.members, 0);
+      expect(preview.upgradesCatalog(SyncMergeChoice.automatic), isFalse);
+    },
+  );
+
   test('equal content with different ciphertext hashes merges; timestamps never choose a winner', () async {
     final h = MergeHarness();
     await h.setup();
@@ -178,7 +270,10 @@ void main() {
   test('source duplicate IDs, orphan cards and incomplete remote source fail before plan', () async {
     final h = MergeHarness();
     await h.setup();
-    final builder = SyncMergeSnapshotBuilder.local(h.root.snapshot);
+    final builder = SyncMergeSnapshotBuilder.local(
+      h.root.snapshot,
+      catalog: syncCatalog(),
+    );
     final profile = mergeProfile(10);
     builder.add(profile, proof: SyncCredentialProof.password);
     expect(
@@ -186,7 +281,10 @@ void main() {
       throwsA(isA<OperationFailure>()),
     );
     profile.dispose();
-    final orphan = SyncMergeSnapshotBuilder.local(h.root.snapshot),
+    final orphan = SyncMergeSnapshotBuilder.local(
+          h.root.snapshot,
+          catalog: syncCatalog(),
+        ),
         card = mergeCard(20, 99);
     orphan.add(card);
     card.dispose();

@@ -1,6 +1,7 @@
 /* Unix desktop. Secrets stay in the OS vault, never in argv or files. */
 #include "kem_api.h"
 #include "pq_random.h"
+#include "catalog_import_unix.h"
 #include <errno.h>
 #include <sys/statvfs.h>
 SD_CRYPTO_API int64_t sd_free_bytes(const char *path) {

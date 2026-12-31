@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 
 import '../updates/update_owner.dart';
+import 'catalog_import_read.dart';
+import 'owned_work.dart';
 import 'platform_ports.dart';
 import 'update_activity.dart';
 import '../sync/sync_wire.dart';
@@ -145,6 +147,8 @@ class NativePlatform
         PlatformCapabilityPort,
         PlatformSecretPort,
         PlatformKeyPickerPort,
+        PlatformImportKeyPort,
+        PlatformCatalogImportPort,
         PlatformBrowserPort,
         PlatformStoragePort {
   @override
@@ -339,6 +343,191 @@ class NativePlatform
 
   Future<T> _userDialog<T>(Future<T> Function() action) =>
       desktopUserDialog(updateActivity, action);
+
+  int _catalogRequest = 0;
+
+  @override
+  bool get supportsPutty => true;
+
+  @override
+  Future<Uint8List?> pickImportKey(WorkCancellation cancellation) =>
+      guardImportKey(
+        cancellation,
+        (token) => _pickImportFile(token, key: true),
+      );
+
+  @override
+  Future<CatalogImportInput?> readCatalogImport(
+    CatalogImportSource source,
+    WorkCancellation cancellation,
+  ) async {
+    if (source != CatalogImportSource.putty) {
+      final bytes = await _pickImportFile(cancellation, key: false);
+      return bytes == null ? null : CatalogImportFile(bytes);
+    }
+    return _importRequest(cancellation, (params, stop) async {
+      final rows = await _invoke<List<Object?>>('catalog.putty', params);
+      if (cancellation.isCancelled) return null;
+      if (rows == null) throw const ImportFailure(ImportFailureKind.read);
+      if (rows.length > CatalogImportInput.maxRows) {
+        throw const ImportFailure(ImportFailureKind.rows);
+      }
+      return CatalogPuttyInput(List.unmodifiable(rows.map(_puttySession)));
+    }, putty: true);
+  }
+
+  Future<Uint8List?> _pickImportFile(
+    WorkCancellation cancellation, {
+    required bool key,
+  }) => _importRequest(
+    cancellation,
+    (params, stop) => readSelectedImportFile<Map<String, String>>(
+      cancellation,
+      choose: () async {
+        final picked = await _invoke<bool>(
+          key ? 'credential.importKey.pick' : 'catalog.pick',
+          params,
+        );
+        if (picked == null) throw const ImportFailure(ImportFailureKind.read);
+        return picked ? params : null;
+      },
+      read: (selected, token) async {
+        final remove = token.listen(stop);
+        final release = updateActivity?.begin(UpdateBlocker.data);
+        Uint8List? bytes;
+        try {
+          if (token.isCancelled) return null;
+          bytes = await _invoke<Uint8List>(
+            key ? 'credential.importKey.file' : 'catalog.file',
+            selected,
+          );
+          if (token.isCancelled) return null;
+          if (bytes == null) throw const ImportFailure(ImportFailureKind.read);
+          if (bytes.length > CatalogImportInput.maxBytes) {
+            throw const ImportFailure(ImportFailureKind.bytes);
+          }
+          return Uint8List.fromList(bytes);
+        } on PlatformException catch (error) {
+          if (error.code == 'CANCELLED') return null;
+          throw _catalogFailure(error);
+        } finally {
+          if (key && bytes != null) {
+            try {
+              bytes.fillRange(0, bytes.length, 0);
+            } on UnsupportedError {
+              // Some engine replies are read-only views. The returned copy
+              // belongs to the caller, including disposal on a late response.
+            }
+          }
+          remove();
+          release?.call();
+        }
+      },
+    ),
+    key: key,
+  );
+
+  Future<T?> _importRequest<T>(
+    WorkCancellation cancellation,
+    Future<T?> Function(Map<String, String> params, VoidCallback stop) action, {
+    bool key = false,
+    bool putty = false,
+  }) async {
+    if (cancellation.isCancelled) return null;
+    final params = {'request': (++_catalogRequest).toString()};
+    var stopSent = false;
+    Future<void> cancelNative() async {
+      final release = updateActivity?.begin(UpdateBlocker.data);
+      try {
+        await _invoke<void>(
+          key ? 'credential.importKey.cancel' : 'catalog.cancel',
+          params,
+        );
+      } catch (_) {
+        // The outstanding native call itself is also tracked until it exits.
+      } finally {
+        release?.call();
+      }
+    }
+
+    void stop() {
+      if (stopSent) return;
+      stopSent = true;
+      final stopped = cancelNative();
+      cancellation.trackCleanup?.call(stopped);
+    }
+
+    try {
+      return await _userDialog(() async {
+        if (cancellation.isCancelled) return null;
+        final detach = cancellation.listen(stop);
+        try {
+          return await action(params, stop);
+        } catch (_) {
+          // Also release a selected path when a channel read never started.
+          if (!putty) stop();
+          rethrow;
+        } finally {
+          detach();
+        }
+      });
+    } on PlatformException catch (error) {
+      if (cancellation.isCancelled || error.code == 'CANCELLED') return null;
+      throw _catalogFailure(error);
+    } on ImportFailure {
+      rethrow;
+    } catch (_) {
+      if (cancellation.isCancelled) return null;
+      throw const ImportFailure(ImportFailureKind.read);
+    }
+  }
+
+  static ImportFailure _catalogFailure(PlatformException error) {
+    final line = error.details;
+    final reason = switch (error.code) {
+      'IMPORT_LINE' => ImportFailureKind.lineBytes,
+      'IMPORT_BYTES' => ImportFailureKind.bytes,
+      'IMPORT_ROWS' => ImportFailureKind.rows,
+      'IMPORT_TIMEOUT' => ImportFailureKind.timeout,
+      _ => ImportFailureKind.read,
+    };
+    return ImportFailure(
+      reason,
+      line is int && line > 0 && line <= CatalogImportInput.maxBytes
+          ? line
+          : null,
+    );
+  }
+
+  static PuttySession _puttySession(Object? value) {
+    const keys = {
+      'displayName',
+      'protocol',
+      'host',
+      'port',
+      'username',
+      'proxyMethod',
+      'addressFamily',
+      'logHostEmpty',
+      'preConnectEmpty',
+    };
+    if (value is! Map<Object?, Object?> ||
+        value.length != keys.length ||
+        !keys.every(value.containsKey)) {
+      throw const ImportFailure(ImportFailureKind.read);
+    }
+    return PuttySession(
+      displayName: value['displayName'] as String?,
+      protocol: value['protocol'] as String?,
+      host: value['host'] as String?,
+      port: value['port'] as int?,
+      username: value['username'] as String?,
+      proxyMethod: value['proxyMethod'] as int?,
+      addressFamily: value['addressFamily'] as int?,
+      logHostEmpty: value['logHostEmpty'] as bool,
+      preConnectEmpty: value['preConnectEmpty'] as bool,
+    );
+  }
 }
 
 Future<T> desktopUserDialog<T>(

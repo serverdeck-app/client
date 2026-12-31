@@ -44,6 +44,16 @@ if(SERVERDECK_SETUP_RESOURCE)
   target_link_libraries(ServerDeckSetup PRIVATE serverdeck_native gdi32)
 endif()
 if(SERVERDECK_BUILD_TESTS)
+  add_executable(files_channel_test tests/files_channel_test.cpp)
+  target_link_libraries(files_channel_test PRIVATE serverdeck_native)
+  target_compile_options(files_channel_test PRIVATE /W4 /WX /EHsc)
+  add_test(NAME files_channel COMMAND files_channel_test)
+  set_tests_properties(files_channel PROPERTIES LABELS "unit" TIMEOUT 30)
+  add_executable(catalog_import_test tests/catalog_import_test.cpp)
+  target_link_libraries(catalog_import_test PRIVATE serverdeck_native)
+  target_compile_options(catalog_import_test PRIVATE /W4 /WX /EHsc)
+  add_test(NAME catalog_import COMMAND catalog_import_test)
+  set_tests_properties(catalog_import PROPERTIES LABELS "unit" TIMEOUT 15)
   add_executable(mcp_idle_bridge_test tests/mcp_idle_bridge_test.cpp)
   target_link_libraries(mcp_idle_bridge_test PRIVATE serverdeck_native)
   target_compile_options(mcp_idle_bridge_test PRIVATE /W4 /WX /EHsc)
@@ -160,6 +170,7 @@ if(SERVERDECK_BUILD_TESTS)
   # The synthetic messenger needs only the codec, not Flutter engine imports.
   # /MT keeps this verification helper runnable on a clean no-VC VM.
   add_executable(platform_channel_test tests/platform_channel_test.cpp
+    ../windows/runner/files_channel.cpp
     ../windows/runner/platform_channel.cpp ../windows/runner/update_runtime.cpp "${SERVERDECK_WRAPPER_ROOT}/standard_codec.cc"
     "${SERVERDECK_WRAPPER_ROOT}/core_implementations.cc")
   target_include_directories(platform_channel_test PRIVATE

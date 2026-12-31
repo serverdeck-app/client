@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import '../domain/models.dart';
+import '../profiles/catalog.dart';
 import '../storage/domain_repository.dart';
 import 'sync_apply.dart';
 import 'sync_json.dart';
@@ -22,6 +24,7 @@ enum SyncMergeConflictKind {
   concurrentCreate,
   editEdit,
   deleteEdit,
+  catalog,
   missingProfile,
   duplicateCredential,
   duplicateReference,
@@ -35,13 +38,66 @@ final class SyncMergeConflict {
 }
 
 final class SyncMergeCounts {
-  const SyncMergeCounts(this.profiles, this.cards, this.legacyMetadataOnlyKeys);
+  const SyncMergeCounts(
+    this.profiles,
+    this.cards,
+    this.legacyMetadataOnlyKeys, {
+    this.groups = 0,
+    this.tags = 0,
+    this.members = 0,
+  });
   final int profiles, cards, legacyMetadataOnlyKeys;
+  final int groups, tags, members;
+  bool get hasCatalog => groups != 0 || tags != 0 || members != 0;
+  bool get isEmpty => profiles == 0 && cards == 0 && !hasCatalog;
 }
 
 final class SyncMergeChanges {
   const SyncMergeChanges(this.added, this.changed, this.removed);
+  static const _zero = SyncMergeCounts(0, 0, 0);
+  static const none = SyncMergeChanges(_zero, _zero, _zero);
   final SyncMergeCounts added, changed, removed;
+}
+
+// Keep only private fingerprints, UUIDs and the canonical UTF-8 byte count.
+// Compare membership using UUIDs so insertions cannot turn a shifted wire
+// index into a false reassignment in the consent dialog.
+final class _CatalogIndex {
+  _CatalogIndex(ServerCatalog catalog) {
+    final canonical = utf8.encode(catalog.payload);
+    try {
+      digest = syncSha256(canonical);
+      bytes = canonical.length;
+    } finally {
+      canonical.fillRange(0, canonical.length, 0);
+    }
+    for (final g in catalog.groups.values) {
+      groups[g.id] = _fingerprint(g.toJson());
+    }
+    for (final t in catalog.tags.values) {
+      tags[t.id] = _fingerprint(t.toJson());
+    }
+    for (final m in catalog.members.values) {
+      members[m.profileId] = _fingerprint([
+        m.groupId,
+        m.tagIds.toList()..sort(),
+      ]);
+    }
+  }
+  late final String digest;
+  late final int bytes;
+  final groups = <String, String>{},
+      tags = <String, String>{},
+      members = <String, String>{};
+  bool get isEmpty => groups.isEmpty && tags.isEmpty && members.isEmpty;
+  static String _fingerprint(Object? value) {
+    final bytes = canonicalSyncJson(value);
+    try {
+      return syncSha256(bytes);
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+  }
 }
 
 final class _MergeRecord {
@@ -69,11 +125,15 @@ final class SyncMergeSnapshot {
     this.context,
     this.localFence,
     this.manifest,
+    this.rootVersion,
+    this._catalog,
     Map<String, _MergeRecord> records,
   ) : _records = Map.unmodifiable(records);
   final SyncVaultContext context;
   final SyncTransferSnapshot? localFence;
   final SyncManifest? manifest;
+  final int rootVersion;
+  final _CatalogIndex _catalog;
   final Map<String, _MergeRecord> _records;
 
   /// Rebind only an identical outgoing snapshot, never just matching counts.
@@ -82,6 +142,7 @@ final class SyncMergeSnapshot {
       other.isLocal &&
       identical(context, other.context) &&
       localFence!.syncGeneration == other.localFence!.syncGeneration &&
+      _catalog.digest == other._catalog.digest &&
       _sameSet(_records, other._records) &&
       _records.entries.every(
         (e) => e.value.proof == other._records[e.key]!.proof,
@@ -89,22 +150,26 @@ final class SyncMergeSnapshot {
 
   bool get isLocal => localFence != null;
   int get revision => manifest?.revision ?? 0;
-  SyncMergeCounts get counts => _counts(_records.values);
+  SyncMergeCounts get counts => _counts(_records.values, _catalog);
 }
 
 /// Caller supplies authenticated/validated remote content and T012 proof for
 /// profiles. Only IDs, private semantic hashes, relationships and refs survive.
 final class SyncMergeSnapshotBuilder {
-  SyncMergeSnapshotBuilder.local(SyncTransferSnapshot source)
-    : context = source.context,
-      localFence = source,
-      manifest = null,
-      _root = null;
+  SyncMergeSnapshotBuilder.local(
+    SyncTransferSnapshot source, {
+    required ServerCatalog catalog,
+  }) : context = source.context,
+       _catalog = _CatalogIndex(catalog),
+       localFence = source,
+       manifest = null,
+       _root = null;
   SyncMergeSnapshotBuilder.remote(
     this.context,
     PortableSyncRoot root,
     SyncManifest value,
   ) : localFence = null,
+      _catalog = _CatalogIndex(root.catalog),
       manifest = value,
       _root = root {
     if (value.vaultId != context.fence.identity.vaultId) throw _invalidMerge;
@@ -122,12 +187,14 @@ final class SyncMergeSnapshotBuilder {
   }
   SyncMergeSnapshotBuilder.emptyRemote(this.context)
     : localFence = null,
+      _catalog = _CatalogIndex(ServerCatalog.empty()),
       manifest = null,
       _root = null;
   final SyncVaultContext context;
   final SyncTransferSnapshot? localFence;
   final SyncManifest? manifest;
   final PortableSyncRoot? _root;
+  final _CatalogIndex _catalog;
   final _records = <String, _MergeRecord>{};
   final _expected = <String, SyncRootEntry>{};
   final _index = SyncContentIndex();
@@ -184,7 +251,7 @@ final class SyncMergeSnapshotBuilder {
 
   SyncMergeSnapshot finish() {
     if (_finished) throw _invalidMerge;
-    final conflicts = _graphConflicts(_records);
+    final conflicts = _graphConflicts(_records, _catalog);
     if (conflicts.isNotEmpty)
       throw conflicts.any((c) => c.reason == SyncMergeConflictKind.limits)
           ? _mergeLimit
@@ -192,11 +259,23 @@ final class SyncMergeSnapshotBuilder {
     final root = _root;
     if (root != null) _index.finish(root);
     _finished = true;
-    return SyncMergeSnapshot._(context, localFence, manifest, _records);
+    return SyncMergeSnapshot._(
+      context,
+      localFence,
+      manifest,
+      root?.version ?? 0,
+      _catalog,
+      _records,
+    );
   }
 }
 
-SyncMergeCounts _counts(Iterable<_MergeRecord> records) {
+SyncMergeCounts _counts(
+  Iterable<_MergeRecord> records,
+  _CatalogIndex catalog, {
+  _CatalogIndex? relativeTo,
+  bool changed = false,
+}) {
   var profiles = 0, cards = 0, legacy = 0;
   for (final record in records) {
     if (record.kind == 'profile')
@@ -206,7 +285,24 @@ SyncMergeCounts _counts(Iterable<_MergeRecord> records) {
     if (record.proof == SyncCredentialProof.encryptedLegacyMetadataOnly)
       legacy++;
   }
-  return SyncMergeCounts(profiles, cards, legacy);
+  int count(Map<String, String> values, Map<String, String>? baseline) =>
+      baseline == null
+      ? values.length
+      : values.entries
+            .where(
+              (e) => changed
+                  ? baseline.containsKey(e.key) && baseline[e.key] != e.value
+                  : !baseline.containsKey(e.key),
+            )
+            .length;
+  return SyncMergeCounts(
+    profiles,
+    cards,
+    legacy,
+    groups: count(catalog.groups, relativeTo?.groups),
+    tags: count(catalog.tags, relativeTo?.tags),
+    members: count(catalog.members, relativeTo?.members),
+  );
 }
 
 bool _same(_MergeRecord? a, _MergeRecord? b) =>
@@ -215,8 +311,11 @@ bool _sameSet(Map<String, _MergeRecord> a, Map<String, _MergeRecord> b) =>
     a.length == b.length &&
     a.entries.every((entry) => _same(entry.value, b[entry.key]));
 
-List<SyncMergeConflict> _graphConflicts(Map<String, _MergeRecord> records) {
-  final counts = _counts(records.values);
+List<SyncMergeConflict> _graphConflicts(
+  Map<String, _MergeRecord> records,
+  _CatalogIndex catalog,
+) {
+  final counts = _counts(records.values, catalog);
   if (counts.profiles > 1000 || counts.cards > 10000 || records.length > 11000)
     return [const SyncMergeConflict(SyncMergeConflictKind.limits)];
   final profiles = <String>{},
@@ -261,23 +360,38 @@ List<SyncMergeConflict> _graphConflicts(Map<String, _MergeRecord> records) {
         ),
       );
   }
+  if (catalog.members.keys.any((id) => !profiles.contains(id))) {
+    result.add(
+      const SyncMergeConflict(
+        SyncMergeConflictKind.missingProfile,
+        kind: 'catalog',
+      ),
+    );
+  }
   if (cards.values.any((count) => count > 1000) || bytes > syncMaxHeadBytes)
     result.add(const SyncMergeConflict(SyncMergeConflictKind.limits));
   return result;
 }
 
-void _rootLimit(
-  SyncVaultContext context,
+({bool publish, int version}) _checkTarget(
+  SyncMergeSnapshot remote,
   Map<String, _MergeRecord> records,
-  int revision,
+  _CatalogIndex catalog,
 ) {
+  final publish =
+      remote.manifest == null ||
+      catalog.digest != remote._catalog.digest ||
+      !_sameSet(records, remote._records);
+  final version = remote.rootVersion == 2 || !catalog.isEmpty ? 2 : 1;
+  final revision = remote.revision + (publish ? 1 : 0);
   if (revision < 1 || revision > syncMaxInteger) throw _mergeLimit;
+  final context = remote.context;
   final ordered = records.values.toList()
     ..sort((a, b) => a.key.compareTo(b.key));
   // Size calculation only: future snapshot UUID/hash fields have fixed ASCII
   // lengths. These placeholders are never encrypted, stored or sent as a root.
   final bytes = canonicalSyncJson({
-    'version': 1,
+    'version': version,
     'accountId': context.fence.identity.accountId,
     'vaultId': context.fence.identity.vaultId,
     'snapshotId': '00000000-0000-4000-8000-000000000000',
@@ -294,31 +408,47 @@ void _rootLimit(
         .toList(),
   });
   try {
-    if (bytes.length + 28 > syncMaxRootBytes ||
-        ordered.fold(bytes.length + 28, (sum, record) => sum + record.bytes) >
+    final rootBytes =
+        bytes.length +
+        28 +
+        (version == 1 ? 0 : ',"catalog":'.length + catalog.bytes);
+    if (rootBytes > syncMaxRootBytes ||
+        ordered.fold(rootBytes, (sum, record) => sum + record.bytes) >
             syncMaxHeadBytes)
       throw _mergeLimit;
+    return (publish: publish, version: version);
   } finally {
     bytes.fillRange(0, bytes.length, 0);
   }
 }
 
 SyncMergeChanges _changes(
-  Map<String, _MergeRecord> from,
+  SyncMergeSnapshot source,
   Map<String, _MergeRecord> to,
-) => SyncMergeChanges(
-  _counts(
-    to.entries.where((e) => !from.containsKey(e.key)).map((e) => e.value),
-  ),
-  _counts(
-    to.entries
-        .where((e) => from.containsKey(e.key) && !_same(e.value, from[e.key]))
-        .map((e) => e.value),
-  ),
-  _counts(
-    from.entries.where((e) => !to.containsKey(e.key)).map((e) => e.value),
-  ),
-);
+  _CatalogIndex catalog,
+) {
+  final from = source._records;
+  return SyncMergeChanges(
+    _counts(
+      to.entries.where((e) => !from.containsKey(e.key)).map((e) => e.value),
+      catalog,
+      relativeTo: source._catalog,
+    ),
+    _counts(
+      to.entries
+          .where((e) => from.containsKey(e.key) && !_same(e.value, from[e.key]))
+          .map((e) => e.value),
+      catalog,
+      relativeTo: source._catalog,
+      changed: true,
+    ),
+    _counts(
+      from.entries.where((e) => !to.containsKey(e.key)).map((e) => e.value),
+      source._catalog,
+      relativeTo: catalog,
+    ),
+  );
+}
 
 final class SyncMergeSelection {
   const SyncMergeSelection._(this._record, this.source);
@@ -346,9 +476,31 @@ final class SyncMergeTarget {
     List<SyncMergeSelection> records,
     this.needsPublication,
     this.needsLocalApply,
+    this.catalogSource,
+    this._catalogDigest,
+    this._localDigest,
+    this.rootVersion,
   ) : records = List.unmodifiable(records);
   final List<SyncMergeSelection> records;
   final bool needsPublication, needsLocalApply;
+  final SyncMergeSource catalogSource;
+  final String _catalogDigest, _localDigest;
+  final int rootVersion;
+
+  bool matchesCatalog(ServerCatalog catalog, {required ServerCatalog local}) =>
+      _matches(local, _localDigest) &&
+      (identical(catalog, local)
+          ? _localDigest == _catalogDigest
+          : _matches(catalog, _catalogDigest));
+
+  static bool _matches(ServerCatalog catalog, String digest) {
+    final bytes = utf8.encode(catalog.payload);
+    try {
+      return syncSha256(bytes) == digest;
+    } finally {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+  }
 }
 
 final class SyncMergePlan {
@@ -358,23 +510,33 @@ final class SyncMergePlan {
     this.base,
     this._automatic,
     this._sides,
+    this._catalogSource,
     List<SyncMergeConflict> conflicts,
   ) : conflicts = List.unmodifiable(conflicts);
   final SyncMergeSnapshot local, remote;
   final SyncMergeSnapshot? base;
   final Map<String, _MergeRecord> _automatic;
   final Map<String, SyncMergeSource> _sides;
+  final SyncMergeSource _catalogSource;
+  _CatalogIndex get _automaticCatalog => _catalogSource == SyncMergeSource.local
+      ? local._catalog
+      : remote._catalog;
   final List<SyncMergeConflict> conflicts;
-  bool get requiresConsent => base == null || conflicts.isNotEmpty;
+  bool get requiresConsent =>
+      base == null ||
+      conflicts.isNotEmpty ||
+      remote.rootVersion != 2 && !_automaticCatalog.isEmpty;
 
   // A local deletion with a retained base belongs to three-way merge.
   // Never infer an empty vault from a filtered UI list or a missing snapshot.
   bool get _pureInitialDownload =>
       base == null &&
       local._records.isEmpty &&
+      local._catalog.isEmpty &&
       remote.revision > 0 &&
-      remote._records.isNotEmpty &&
+      (remote._records.isNotEmpty || !remote._catalog.isEmpty) &&
       conflicts.isEmpty &&
+      _automaticCatalog.digest == remote._catalog.digest &&
       _sameSet(_automatic, remote._records);
 
   factory SyncMergePlan.build({
@@ -396,6 +558,7 @@ final class SyncMergePlan {
         throw _invalidMerge;
     }
     if (base != null && base.revision > remote.revision) throw _staleMerge;
+    if (base?.rootVersion == 2 && remote.rootVersion != 2) throw _invalidMerge;
     final keys = <String>{
       ...local._records.keys,
       ...remote._records.keys,
@@ -454,18 +617,23 @@ final class SyncMergePlan {
         sides[key] = side!;
       }
     }
+    final left = local._catalog,
+        right = remote._catalog,
+        prior = base?._catalog;
+    var catalogSource = SyncMergeSource.server;
+    if (left.digest != right.digest && left.digest != prior?.digest) {
+      if (right.digest == prior?.digest || prior == null && right.isEmpty) {
+        catalogSource = SyncMergeSource.local;
+      } else if (prior != null || !left.isEmpty) {
+        conflicts.add(const SyncMergeConflict(SyncMergeConflictKind.catalog));
+      }
+    }
+    final catalog = catalogSource == SyncMergeSource.local ? left : right;
     if (conflicts.isEmpty) {
-      conflicts.addAll(_graphConflicts(merged));
+      conflicts.addAll(_graphConflicts(merged, catalog));
       if (conflicts.isEmpty) {
         try {
-          _rootLimit(
-            local.context,
-            merged,
-            remote.revision +
-                (remote.manifest == null || !_sameSet(merged, remote._records)
-                    ? 1
-                    : 0),
-          );
+          _checkTarget(remote, merged, catalog);
         } on OperationFailure {
           conflicts.add(const SyncMergeConflict(SyncMergeConflictKind.limits));
         }
@@ -477,9 +645,21 @@ final class SyncMergePlan {
       base,
       Map.unmodifiable(merged),
       Map.unmodifiable(sides),
+      catalogSource,
       conflicts,
     );
   }
+
+  bool get _localAvailable {
+    if (conflicts.isEmpty) return true;
+    try {
+      _checkTarget(remote, local._records, local._catalog);
+      return true;
+    } on OperationFailure {
+      return false;
+    }
+  }
+
   SyncMergeTarget resolve(SyncMergeChoice choice) {
     if (choice == SyncMergeChoice.automatic && conflicts.isNotEmpty)
       throw _staleMerge;
@@ -488,9 +668,15 @@ final class SyncMergePlan {
       SyncMergeChoice.server => remote._records,
       SyncMergeChoice.automatic => _automatic,
     };
-    final publish =
-        remote.manifest == null || !_sameSet(records, remote._records);
-    _rootLimit(local.context, records, remote.revision + (publish ? 1 : 0));
+    final catalogSource = switch (choice) {
+      SyncMergeChoice.local => SyncMergeSource.local,
+      SyncMergeChoice.server => SyncMergeSource.server,
+      SyncMergeChoice.automatic => _catalogSource,
+    };
+    final catalog = catalogSource == SyncMergeSource.local
+        ? local._catalog
+        : remote._catalog;
+    final target = _checkTarget(remote, records, catalog);
     final sorted = records.values.toList()
       ..sort((a, b) => a.key.compareTo(b.key));
     return SyncMergeTarget._(
@@ -506,8 +692,13 @@ final class SyncMergePlan {
             ),
           )
           .toList(),
-      publish,
-      !_sameSet(records, local._records),
+      target.publish,
+      catalog.digest != local._catalog.digest ||
+          !_sameSet(records, local._records),
+      catalogSource,
+      catalog.digest,
+      local._catalog.digest,
+      target.version,
     );
   }
 }
@@ -518,20 +709,33 @@ final class SyncMergePreview {
     SyncMergePlan plan, {
     required this.baseUnavailable,
     required bool initialDownload,
+    required bool retiring,
   }) : local = plan.local.counts,
        server = plan.remote.counts,
-       merged = plan.conflicts.isEmpty ? _counts(plan._automatic.values) : null,
-       automaticChanges = plan.conflicts.isEmpty
-           ? _changes(plan.local._records, plan._automatic)
+       merged = plan.conflicts.isEmpty
+           ? _counts(plan._automatic.values, plan._automaticCatalog)
            : null,
-       serverChanges = _changes(plan.local._records, plan.remote._records),
-       localToService = _changes(plan.remote._records, plan.local._records),
+       automaticChanges = plan.conflicts.isEmpty
+           ? _changes(plan.local, plan._automatic, plan._automaticCatalog)
+           : null,
+       serverChanges = _changes(
+         plan.local,
+         plan.remote._records,
+         plan.remote._catalog,
+       ),
+       localToService = _changes(
+         plan.remote,
+         plan.local._records,
+         plan.local._catalog,
+       ),
        automaticOnService = plan.conflicts.isEmpty
-           ? _changes(plan.remote._records, plan._automatic)
+           ? _changes(plan.remote, plan._automatic, plan._automaticCatalog)
            : null,
        conflicts = plan.conflicts,
+       localAvailable = plan._localAvailable,
+       _remoteV2 = plan.remote.rootVersion == 2,
        remoteRevision = plan.remote.revision,
-       requiresConsent = plan.requiresConsent && !initialDownload;
+       requiresConsent = retiring || plan.requiresConsent && !initialDownload;
   final SyncMergeCounts local, server;
   final SyncMergeCounts? merged;
   final SyncMergeChanges? automaticChanges;
@@ -540,7 +744,15 @@ final class SyncMergePreview {
   final SyncMergeChanges? automaticOnService;
   final List<SyncMergeConflict> conflicts;
   final int remoteRevision;
-  final bool requiresConsent, baseUnavailable;
+  final bool requiresConsent, baseUnavailable, localAvailable;
+  final bool _remoteV2;
+  bool upgradesCatalog(SyncMergeChoice choice) =>
+      !_remoteV2 &&
+      switch (choice) {
+        SyncMergeChoice.automatic => merged?.hasCatalog ?? false,
+        SyncMergeChoice.local => local.hasCatalog,
+        SyncMergeChoice.server => false,
+      };
 }
 
 enum SyncMergePhase { idle, checking, preview, executing, stale, error }
@@ -684,9 +896,16 @@ final class SyncMergeController {
       _guard(generation, source);
       if (!_headMatches(remote, head)) throw _staleMerge;
       final state = repository.read((r) => r.syncState);
+      if (state.catalogVaultId != null &&
+          (state.catalogVaultId != source.context.fence.identity.vaultId ||
+              remote.rootVersion != 2 ||
+              base != null && base.rootVersion != 2)) {
+        throw _invalidMerge;
+      }
       final preview = SyncMergePreview._(
         plan,
         baseUnavailable: base == null && state.baseRevision > 0,
+        retiring: state.pendingUploadRetiring,
         initialDownload:
             plan._pureInitialDownload &&
             state.baseRevision == 0 &&

@@ -8,26 +8,33 @@ internal class PickTicket(val code: Int) {
 }
 /** Bounded process-wide codes: late activity results never acquire another owner. */
 internal class PickerCodes(private var next: Int = 0x5300, private val last: Int = 0x7fff) {
+    @Synchronized fun boundary() = next
+    @Synchronized fun restore(boundary: Int) {
+        next = maxOf(next, boundary.coerceAtMost(last + 1))
+    }
     @Synchronized fun allocate(): Int {
         if (next > last) throw NativeFailure("RESOURCE_EXHAUSTED")
         return next++
     }
 }
-private val processPickerCodes = PickerCodes()
+internal val processPickerCodes = PickerCodes()
 /** One selector/read per owner; cancelled stalled providers cannot spawn more readers. */
 internal class PickerGate(private val codes: PickerCodes = processPickerCodes) {
     private var active: PickTicket? = null
     private var reading: PickTicket? = null
+    private var received = false
     private var closed = false
     @Synchronized fun reserve(): PickTicket {
         if (closed) throw NativeFailure("SHUTTING_DOWN")
         if (active != null || reading != null) throw NativeFailure("RESOURCE_EXHAUSTED")
-        return PickTicket(codes.allocate()).also { active = it }
+        return PickTicket(codes.allocate()).also { active = it; received = false }
     }
-    @Synchronized fun acceptsResult(code: Int): Boolean = !closed && active?.let { it.code == code && !it.cancelled.get() } == true
+    @Synchronized fun acceptsResult(code: Int): Boolean = !closed && !received &&
+        active?.let { it.code == code && !it.cancelled.get() } == true
     @Synchronized fun beginRead(ticket: PickTicket) {
         if (closed || active !== ticket || ticket.cancelled.get()) throw NativeFailure("CANCELLED")
-        if (reading != null) throw NativeFailure("RESOURCE_EXHAUSTED")
+        if (reading != null || received) throw NativeFailure("RESOURCE_EXHAUSTED")
+        received = true
         reading = ticket
     }
     @Synchronized fun readFinished(ticket: PickTicket) { if (reading === ticket) reading = null }

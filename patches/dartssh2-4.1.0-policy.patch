@@ -265,7 +265,47 @@ diff --git a/lib/src/sftp/sftp_client.dart b/lib/src/sftp/sftp_client.dart
      if (reply is SftpHandlePacket) return SftpFile(this, reply.handle);
      if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
      throw SftpStatusError.fromStatus(reply);
-@@ -215,6 +232,23 @@
+@@ -136,12 +153,16 @@
+   /// of items.
+   Stream<List<SftpName>> readdir(String path) async* {
+     final dir = await _opendir(path);
+-    while (true) {
+-      final names = await _readdir(dir);
+-      if (names == null) break;
+-      yield names;
+-    }
+-    await _close(dir);
++    try {
++      while (true) {
++        final names = await _readdir(dir);
++        if (names == null) break;
++        yield names;
++      }
++    } finally {
++      // Await CLOSE also on cancellation or rejection of a batch.
++      await _close(dir);
++    }
+   }
+ 
+   /// List the items of a directory. This is a convenience method wrapping
+@@ -184,6 +205,16 @@
+     if (reply is SftpNamePacket) return reply.names.first.filename;
+     if (reply is! SftpStatusPacket) throw SftpError('Unexpected reply');
+     throw SftpStatusError.fromStatus(reply);
++  }
++
++  /// Return the single REALPATH result with its original filename bytes.
++  Future<SftpName> absoluteName(String path) async {
++    final reply = await _sendRealPath(path);
++    if (reply is SftpStatusPacket) throw SftpStatusError.fromStatus(reply);
++    if (reply is! SftpNamePacket || reply.names.length != 1) {
++      throw SftpError('Invalid REALPATH response');
++    }
++    return reply.names.single;
+   }
+ 
+   /// Renames a file or directory from [oldPath] to [newPath].
+@@ -215,6 +246,23 @@
      SftpStatusError.check(reply);
    }
  
@@ -289,7 +329,7 @@ diff --git a/lib/src/sftp/sftp_client.dart b/lib/src/sftp/sftp_client.dart
    /// Reads the target of a symbolic link.
    Future<String> readlink(String path) async {
      final reply = await _sendReadLink(path);
-@@ -320,7 +354,9 @@
+@@ -320,7 +368,9 @@
      final writer = SSHMessageWriter();
      writer.writeUint32(data.length);
      writer.writeBytes(data);
@@ -300,7 +340,7 @@ diff --git a/lib/src/sftp/sftp_client.dart b/lib/src/sftp/sftp_client.dart
    }
  
    Future<SftpResponsePacket> _sendRequest(SftpRequestPacket request) async {
-@@ -332,7 +368,15 @@
+@@ -332,7 +382,15 @@
        _replyWaiters.fail(request.requestId, error, stackTrace);
        _closeError(error, stackTrace);
      }
@@ -317,7 +357,7 @@ diff --git a/lib/src/sftp/sftp_client.dart b/lib/src/sftp/sftp_client.dart
    }
  
    Future<SftpResponsePacket> _sendOpen(
-@@ -468,6 +512,10 @@
+@@ -468,6 +526,10 @@
    }
  
    void _dispatchReply(SftpResponsePacket packet) {
@@ -328,7 +368,7 @@ diff --git a/lib/src/sftp/sftp_client.dart b/lib/src/sftp/sftp_client.dart
      _replyWaiters.complete(packet.requestId, packet);
    }
  
-@@ -487,6 +535,7 @@
+@@ -487,6 +549,7 @@
    }
  
    void _handleData(SSHChannelData data) {
@@ -336,7 +376,7 @@ diff --git a/lib/src/sftp/sftp_client.dart b/lib/src/sftp/sftp_client.dart
      if (_terminalState.isTerminated) return;
      try {
        _buffer.add(data.bytes);
-@@ -513,6 +562,11 @@
+@@ -513,30 +576,48 @@
        if (_buffer.length < lengthHeader + length) break;
        final packet = _buffer.consume(lengthHeader + length);
        final payload = Uint8List.sublistView(packet, lengthHeader);
@@ -347,6 +387,158 @@ diff --git a/lib/src/sftp/sftp_client.dart b/lib/src/sftp/sftp_client.dart
 +      }
        _handlePacket(payload);
      }
+   }
+ 
+   void _handlePacket(Uint8List payload) {
+-    final type = payload[0];
+-    switch (type) {
+-      case SftpVersionPacket.packetType:
+-        return _handleVersionPacket(payload);
+-      case SftpStatusPacket.packetType:
+-        return _handleStatusPacket(payload);
+-      case SftpHandlePacket.packetType:
+-        return _handleHandlePacket(payload);
+-      case SftpDataPacket.packetType:
+-        return _handleDataPacket(payload);
+-      case SftpNamePacket.packetType:
+-        return _handleNamePacket(payload);
+-      case SftpAttrsPacket.packetType:
+-        return _handleAttrsPacket(payload);
+-      case SftpExtendedReplyPacket.packetType:
+-        return _handleExtendedReplyPacket(payload);
+-      default:
+-        printDebug?.call('SftpClient._handlePacket: unknown packet: $type');
+-    }
++    final reader = SSHMessageReader(payload);
++    final type = reader.readUint8();
++    if (type == SftpVersionPacket.packetType) {
++      return _handleVersionPacket(payload);
++    }
++
++    // The frame length alone cannot establish that the reply is complete.
++    // Consume every field before a STATUS can acknowledge a pending mutation.
++    final id = reader.readUint32();
++    final SftpResponsePacket packet = switch (type) {
++      SftpStatusPacket.packetType => SftpStatusPacket(
++          requestId: id,
++          code: reader.readUint32(),
++          message: reader.readUtf8(),
++          language: reader.readUtf8(),
++        ),
++      SftpHandlePacket.packetType => SftpHandlePacket(id, reader.readString()),
++      SftpDataPacket.packetType => SftpDataPacket(id, reader.readString()),
++      SftpNamePacket.packetType => SftpNamePacket(id, _readNames(reader)),
++      SftpAttrsPacket.packetType =>
++        SftpAttrsPacket(id, SftpFileAttrs.readFrom(reader)),
++      SftpExtendedReplyPacket.packetType =>
++        SftpExtendedReplyPacket(id, reader.readToEnd()),
++      _ => throw SftpError('Unexpected SFTP packet type: $type'),
++    };
++    if (!reader.isDone) throw SftpError('Trailing SFTP reply data');
++    if (packet is SftpDataPacket) {
++      printTrace?.call('<- $_channel: len=${packet.data.length}');
++    } else {
++      printTrace?.call('<- $_channel: $packet');
++    }
++    _dispatchReply(packet);
+   }
+ 
+   void _handleVersionPacket(Uint8List payload) {
+@@ -556,39 +637,12 @@
+     _closeError(SftpError('Version mismatch: ${packet.version}'));
+   }
+ 
+-  void _handleStatusPacket(Uint8List payload) {
+-    final packet = SftpStatusPacket.decode(payload);
+-    printTrace?.call('<- $_channel: $packet');
+-    _dispatchReply(packet);
+-  }
+-
+-  void _handleHandlePacket(Uint8List payload) {
+-    final packet = SftpHandlePacket.decode(payload);
+-    printTrace?.call('<- $_channel: $packet');
+-    _dispatchReply(packet);
+-  }
+-
+-  void _handleNamePacket(Uint8List payload) {
+-    final packet = SftpNamePacket.decode(payload);
+-    printTrace?.call('<- $_channel: $packet');
+-    _dispatchReply(packet);
+-  }
+-
+-  void _handleDataPacket(Uint8List payload) {
+-    final packet = SftpDataPacket.decode(payload);
+-    printTrace?.call('<- $_channel: len=${packet.data.length}');
+-    _dispatchReply(packet);
+-  }
+-
+-  void _handleAttrsPacket(Uint8List payload) {
+-    final packet = SftpAttrsPacket.decode(payload);
+-    printTrace?.call('<- $_channel: $packet');
+-    _dispatchReply(packet);
+-  }
+-
+-  void _handleExtendedReplyPacket(Uint8List payload) {
+-    final packet = SftpExtendedReplyPacket.decode(payload);
+-    printTrace?.call('<- $_channel: $packet');
+-    _dispatchReply(packet);
++  List<SftpName> _readNames(SSHMessageReader reader) {
++    final count = reader.readUint32();
++    // Every entry carries two string lengths and at least the attribute flags.
++    if (count > (reader.data.length - 9) ~/ 12) {
++      throw SftpError('Invalid NAME count');
++    }
++    return List.generate(count, (_) => SftpName.readFrom(reader));
+   }
+ }
+diff --git a/lib/src/sftp/sftp_name.dart b/lib/src/sftp/sftp_name.dart
+--- a/lib/src/sftp/sftp_name.dart
++++ b/lib/src/sftp/sftp_name.dart
+@@ -1,8 +1,14 @@
++import 'dart:convert';
++import 'dart:typed_data';
++
+ import 'package:dartssh2/src/sftp/sftp_file_attrs.dart';
+ import 'package:dartssh2/src/ssh_message.dart';
+ 
+ class SftpName {
+   final String filename;
++
++  /// Original wire value, before malformed UTF-8 replacement or BOM removal.
++  final Uint8List filenameBytes;
+ 
+   final String longname;
+ 
+@@ -10,23 +16,26 @@
+ 
+   SftpName({
+     required this.filename,
++    Uint8List? filenameBytes,
+     required this.longname,
+     required this.attr,
+-  });
++  }) : filenameBytes = filenameBytes ?? utf8.encode(filename);
+ 
+   factory SftpName.readFrom(SSHMessageReader reader) {
+-    final filename = reader.readUtf8(allowMalformed: true);
++    // Keep only this field, not a view retaining the whole response packet.
++    final bytes = Uint8List.fromList(reader.readString());
+     final longname = reader.readUtf8(allowMalformed: true);
+     final attr = SftpFileAttrs.readFrom(reader);
+     return SftpName(
+-      filename: filename,
++      filename: utf8.decode(bytes, allowMalformed: true),
++      filenameBytes: bytes,
+       longname: longname,
+       attr: attr,
+     );
+   }
+ 
+   void writeTo(SSHMessageWriter writer) {
+-    writer.writeUtf8(filename);
++    writer.writeString(filenameBytes);
+     writer.writeUtf8(longname);
+     attr.writeTo(writer);
    }
 diff --git a/lib/src/ssh_channel.dart b/lib/src/ssh_channel.dart
 --- a/lib/src/ssh_channel.dart

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:serverdeck/profiles/catalog.dart';
 import 'package:serverdeck/sync/sync_apply.dart';
 import 'package:serverdeck/sync/sync_crypto.dart';
 import 'package:serverdeck/sync/sync_json.dart';
@@ -109,8 +110,14 @@ class MergeHarness {
             ? SyncCredentialProof.password
             : SyncCredentialProof.encryptedLegacyMetadataOnly
       : null;
-  SyncMergeSnapshot local(List<PortableSyncContent> values) {
-    final builder = SyncMergeSnapshotBuilder.local(root.snapshot);
+  SyncMergeSnapshot local(
+    List<PortableSyncContent> values, {
+    ServerCatalog? catalog,
+  }) {
+    final builder = SyncMergeSnapshotBuilder.local(
+      root.snapshot,
+      catalog: catalog ?? ServerCatalog.empty(),
+    );
     for (final value in values) {
       try {
         builder.add(value, proof: proof(value));
@@ -125,6 +132,7 @@ class MergeHarness {
     List<PortableSyncContent> values, {
     int revision = 1,
     bool current = true,
+    ServerCatalog? catalog,
   }) {
     final salt = ++serial;
     // Structural, synthetic opaque refs: this helper tests merge/index logic,
@@ -156,6 +164,7 @@ class MergeHarness {
         snapshotId: mergeId(100000 + salt),
         revision: revision,
         entries: refs,
+        catalog: catalog,
       );
     } finally {
       crypto.dispose();

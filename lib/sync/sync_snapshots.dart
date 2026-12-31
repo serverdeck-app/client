@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import '../domain/models.dart';
 import '../runtime/owned_work.dart';
+import '../storage/domain_repository.dart';
 import '../storage/records.dart';
 import 'sync_apply.dart';
 import 'sync_crypto.dart';
@@ -95,10 +96,24 @@ final class SyncSnapshotReader {
           head.revision <
               repository.domain.read((r) => r.syncState.baseRevision))
         throw syncInvalidWire;
-      final profiles = repository.domain.read((r) => r.profiles());
-      final cardCount = repository.domain.read((r) => r.softwareCardCount());
+      final (
+        profiles,
+        cardCount,
+        localBuilder,
+        catalogVaultId,
+      ) = repository.domain.read((r) {
+        final profiles = r.profiles();
+        final catalog = r
+            .readCatalog(profileIds: {for (final p in profiles) p.profileId})
+            .catalog;
+        return (
+          profiles,
+          r.softwareCardCount(),
+          SyncMergeSnapshotBuilder.local(source, catalog: catalog),
+          r.syncState.catalogVaultId,
+        );
+      });
       if (profiles.length > 1000 || cardCount > 10000) throw _badSnapshot;
-      final localBuilder = SyncMergeSnapshotBuilder.local(source);
       var seenCards = 0;
       for (final profile in profiles) {
         guard();
@@ -140,6 +155,7 @@ final class SyncSnapshotReader {
             !sameSyncManifest(syncManifestForRoot(stored), manifest))
           throw _badSnapshot;
         final root = crypto.decryptRoot(
+          catalogVaultId: catalogVaultId,
           envelope: Uint8List.fromList(stored.manifestCiphertext),
           root: manifest.root,
           objects: manifest.objects,
@@ -166,6 +182,21 @@ final class SyncSnapshotReader {
               guard();
               if (error.code != FailureCode.conflict) rethrow;
               if (!downloadMissing) throw _MissingBase();
+              // Only the authenticated current head can repair a lost row.
+              // Historical base-only reads must still report a missing base.
+              final key = expected.objectKey(entry.sha256);
+              final reserved = repository.domain.read(
+                (r) => r.syncObjectReservedLength(key),
+              );
+              if (reserved == null) {
+                await repository.restoreRootReservations(
+                  context.fence,
+                  stored,
+                  rootVersion: root.version,
+                  isCurrent: current,
+                );
+                guard();
+              }
               body = await access.readVaultBlob(
                 context,
                 manifest,
@@ -270,6 +301,7 @@ final class SyncSnapshotReader {
         try {
           guard();
           crypto.decryptRoot(
+            catalogVaultId: catalogVaultId,
             envelope: Uint8List.fromList(bytes),
             root: manifest.root,
             objects: manifest.objects,

@@ -14,6 +14,7 @@ import 'package:serverdeck/sync/sync_transport.dart';
 
 import '../fixtures/feature_harness.dart';
 import '../fixtures/sync_apply.dart';
+import '../fixtures/sync_catalog.dart';
 import 'content_validation_test.dart' as data;
 
 PortableSyncProfile profile(int n, {String? password}) {
@@ -35,6 +36,121 @@ void main() {
     await h.setup();
   });
   tearDown(() => h.dispose());
+  test(
+    'write budget includes both canonical catalogs before replacing the domain',
+    () async {
+      final old = syncCatalog(group: 'Проект');
+      final next = syncCatalog(group: 'Проект 2');
+      final domain = h.feature.repository;
+      await editCatalog(domain, old);
+      final remote = await h.remote([], catalog: next);
+      final minimum =
+          syncMinFreeBytes +
+          2 *
+              (8192 +
+                  utf8.encode(old.payload).length +
+                  utf8.encode(next.payload).length);
+      h.free = minimum - 1;
+      await expectLater(
+        h.run(remote, choice: SyncMergeChoice.server),
+        throwsA(featureFailure(FailureCode.resourceExhausted)),
+      );
+      expect(domain.state.catalog!.payload, old.payload);
+      expect(domain.state.syncState.baseRevision, 0);
+      h.free = minimum;
+      await h.run(remote, choice: SyncMergeChoice.server);
+      expect(domain.state.catalog!.payload, next.payload);
+      expect(domain.state.syncState.baseRevision, 1);
+    },
+  );
+
+  test('catalog-only receive keeps SSH, counters and trust and sets marker on commit', () async {
+    final id = await h.feature.create();
+    final session = await h.connected(id);
+    final before = h.feature.repository.state;
+    final original = before.profiles[id]!;
+    final catalog = syncCatalog(group: 'Project', tag: 'prod', profile: id);
+    final remote = await h.remote([h.stored(id)], catalog: catalog);
+    expect(h.feature.repository.state.syncState.catalogVaultId, isNull);
+    await h.run(remote);
+    final after = h.feature.repository.state;
+    expect(after.catalog!.payload, catalog.payload);
+    expect(after.catalog!.catalogRevision, 1);
+    expect(after.settings.dataRevision, before.settings.dataRevision + 1);
+    expect(
+      after.settings.profilesListRevision,
+      before.settings.profilesListRevision,
+    );
+    expect(after.syncState.syncGeneration, before.syncState.syncGeneration);
+    expect(after.syncState.catalogVaultId, h.fence.identity.vaultId);
+    expect(after.syncState.pendingRootId, isNull);
+    expect(after.profiles[id]!.profileRevision, original.profileRevision);
+    expect(after.profiles[id]!.connectionRevision, original.connectionRevision);
+    expect(
+      after.credentials[original.credentialId]!.protectedBytes,
+      before.credentials[original.credentialId]!.protectedBytes,
+    );
+    expect(
+      after.endpoints[original.endpointId]!.acceptedKeyBytes,
+      before.endpoints[original.endpointId]!.acceptedKeyBytes,
+    );
+    expect(session.closeCalls, 0);
+    expect(h.batches.lastIds, isEmpty);
+    final deleted = await h.remote(
+      [],
+      revision: 2,
+      catalog: syncCatalog(group: 'Project', tag: 'prod'),
+    );
+    await h.run(deleted, base: remote.snapshot);
+    final finalState = h.feature.repository.state;
+    expect(finalState.profiles, isEmpty);
+    expect(finalState.catalog!.catalogRevision, 2);
+    expect(
+      finalState.catalog!.payload,
+      syncCatalog(group: 'Project', tag: 'prod').payload,
+    );
+    expect(finalState.settings.dataRevision, after.settings.dataRevision + 1);
+    expect(
+      finalState.settings.profilesListRevision,
+      after.settings.profilesListRevision + 1,
+    );
+  });
+
+  test(
+    'catalog exhaustion and stale source cannot advance base or install marker',
+    () async {
+      final domain = h.feature.repository;
+      await editCatalog(domain, syncCatalog(tag: 'before'));
+      final remote = await h.remote([], catalog: syncCatalog(tag: 'after'));
+      domain.state.catalog!.catalogRevision = syncMaxInteger;
+      await expectLater(
+        h.run(remote, choice: SyncMergeChoice.server),
+        throwsA(isA<OperationFailure>()),
+      );
+      expect(domain.state.syncState.baseRevision, 0);
+      expect(domain.state.syncState.catalogVaultId, isNull);
+      expect(domain.state.catalog!.payload, syncCatalog(tag: 'before').payload);
+      domain.state.catalog!.catalogRevision = 1;
+      final preview = await h.merge.propose(
+        local: await h.local(),
+        remote: remote.snapshot,
+      );
+      domain.state.catalog!.payload = syncCatalog(tag: 'different').payload;
+      await expectLater(
+        h.merge.confirm(
+          preview,
+          SyncMergeChoice.local,
+          (grant) =>
+              h.apply.apply(grant, h.crypto, remoteRootId: remote.rootId),
+        ),
+        throwsA(featureFailure(FailureCode.conflict)),
+      );
+      expect(domain.state.syncState.pendingRootId, isNull);
+      expect(domain.state.syncState.baseRevision, 0);
+      expect(domain.state.syncState.catalogVaultId, isNull);
+    },
+  );
+
   test(
     'check arriving before sync replacement reservation keeps SSH open',
     () async {
@@ -658,6 +774,7 @@ void main() {
     expect(rename.ok, isTrue);
     await h.repository.acknowledge(
       h.fence,
+      rootVersion: 1,
       rootId: pending.rootId,
       commitId: state.pendingCommitId!,
       revision: 2,

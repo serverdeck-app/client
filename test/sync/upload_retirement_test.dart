@@ -10,6 +10,7 @@ import 'package:serverdeck/sync/sync_wire.dart';
 
 import '../fixtures/feature_harness.dart';
 import '../fixtures/sync_apply.dart';
+import '../fixtures/sync_catalog.dart';
 import '../fixtures/sync_publication.dart';
 
 void main() {
@@ -59,6 +60,37 @@ void main() {
   Future<SyncRetirementResult> retire(ApplyRemote value) => choose(
     value,
     (authority) => retirement.retire(authority, h.apply.crypto),
+  );
+
+  test(
+    'commit winning cancellation installs the v2 marker before recalculation',
+    () async {
+      await h.dispose();
+      h = PublicationHarness(initialCatalog: syncCatalog(group: 'project'));
+      await h.setup();
+      retirement = makeRetirement();
+      h.server.loseResponses = 1;
+      final source = h.pending.sourceGeneration;
+      await expectLater(
+        h.publish(),
+        throwsA(featureFailure(FailureCode.networkError)),
+      );
+      await editCatalog(h.apply.feature.repository, syncCatalog(tag: 'newer'));
+      final value = await h.apply.remote(
+        [],
+        revision: 3,
+        catalog: syncCatalog(),
+      );
+      h.server.head = h.apply.access.head;
+      final outcome = await retire(value);
+      expect(outcome.rebuild, isTrue);
+      final state = h.apply.feature.repository.state.syncState;
+      expect(state.pendingRootId, isNull);
+      expect(state.catalogVaultId, h.apply.fence.identity.vaultId);
+      expect(state.baseRevision, 2);
+      expect(state.ackGeneration, source);
+      expect(state.syncGeneration, source + 1);
+    },
   );
 
   test(
@@ -469,6 +501,7 @@ void main() {
       h.apply.repository.prepareTransition(
         scope,
         remoteRootId: value.rootId,
+        remoteRootVersion: value.snapshot.rootVersion,
         consumePending: true,
         acknowledgeGeneration: after.syncGeneration,
         successUtc: h.apply.feature.clock.now(),

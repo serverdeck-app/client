@@ -7,6 +7,8 @@ import 'package:serverdeck/domain/actor.dart';
 import 'package:serverdeck/domain/app_operations.dart';
 import 'package:serverdeck/runtime/platform_ports.dart';
 import 'package:serverdeck/runtime/owned_work.dart';
+import 'package:serverdeck/profiles/catalog.dart';
+import 'package:serverdeck/storage/domain_repository.dart';
 import 'package:serverdeck/storage/records.dart';
 import 'package:serverdeck/sync/sync_apply.dart';
 import 'package:serverdeck/sync/sync_atomic_apply.dart';
@@ -265,7 +267,8 @@ class ApplyHarness {
   Future<SyncMergeSnapshot> local() async {
     final source = transfer.capture(access.context),
         builder = SyncMergeSnapshotBuilder.local(
-          transfer.capture(access.context),
+          source,
+          catalog: feature.repository.read((r) => r.readCatalog().catalog),
         );
     for (final profile in feature.repository.state.profiles.values.toList()) {
       await transfer.withExportedProfile(source, profile.profileId, (
@@ -288,6 +291,7 @@ class ApplyHarness {
     int revision = 1,
     bool pending = false,
     bool complete = true,
+    ServerCatalog? catalog,
   }) async {
     final entries = <SyncRootEntry>[], bodies = <String, Uint8List>{};
     for (final content in values) {
@@ -307,6 +311,7 @@ class ApplyHarness {
       snapshotId: feature.newId(),
       revision: revision,
       entries: entries,
+      catalog: catalog,
     );
     final rootId = feature.newId(), commit = pending ? feature.newId() : null;
     await repository.stageRoot(

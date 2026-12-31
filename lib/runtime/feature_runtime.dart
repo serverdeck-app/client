@@ -3,6 +3,10 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import '../connections/connection_owner.dart';
+import '../files/files_owner.dart';
+import '../files/sftp_port.dart';
+import '../files/local_file_port.dart';
+import '../software/software_models.dart';
 import '../connections/owned_dial.dart';
 import '../journals/journal_owner.dart';
 import '../connections/host_signature.dart';
@@ -27,6 +31,7 @@ import '../operations/operation_store.dart';
 import '../operations/operation_owner.dart';
 import '../operations/admin_tools.dart';
 import '../profiles/credential_input.dart';
+import '../profiles/catalog_owner.dart';
 import '../profiles/key_parse_worker.dart';
 import '../profiles/profile_owner.dart';
 import '../storage/domain_repository.dart';
@@ -79,6 +84,7 @@ final class FeatureRuntime implements RuntimeCapability {
   }
 
   FeatureRuntime.android({
+    Future<Duration> Function()? pickerClock,
     required this.secrets,
     required this.keyPicker,
     required String ownerEpoch,
@@ -99,10 +105,11 @@ final class FeatureRuntime implements RuntimeCapability {
        _connectionClock = connectionClock,
        _connectionSchedule = connectionSchedule,
        capabilities = PlatformCapabilities.android {
-    _buildShared();
+    _buildShared(pickerClock: pickerClock);
   }
 
   FeatureRuntime.unixDesktop({
+    LocalFilePort? filePort,
     required this.secrets,
     required this.keyPicker,
     required String ownerEpoch,
@@ -123,11 +130,15 @@ final class FeatureRuntime implements RuntimeCapability {
        _connectionClock = null,
        _connectionSchedule = null,
        capabilities = PlatformCapabilities.unixDesktop {
-    _buildShared(cryptoPath: cryptoPath);
+    _buildShared(cryptoPath: cryptoPath, filePort: filePort);
     _buildDesktop(context, pipePort, updatePort);
   }
 
-  void _buildShared({String? cryptoPath}) {
+  void _buildShared({
+    String? cryptoPath,
+    LocalFilePort? filePort,
+    Future<Duration> Function()? pickerClock,
+  }) {
     actors = ActorAuthority(_ownerEpoch);
     parser = CancellableKeyParser();
     verifier = HostSignatureVerifier();
@@ -204,7 +215,21 @@ final class FeatureRuntime implements RuntimeCapability {
       utcNow: utcNow,
       updateActivity: updateActivity,
     );
-    operations = OwnedAppOperations(profiles, connections, trust);
+    final picker = keyPicker;
+    catalog = CatalogOwner(
+      profiles,
+      importPort:
+          capabilities != PlatformCapabilities.android &&
+              picker is PlatformCatalogImportPort
+          ? picker as PlatformCatalogImportPort
+          : null,
+    );
+    operations = OwnedAppOperations(
+      profiles,
+      connections,
+      trust,
+      catalog: catalog,
+    );
     monitoring = MonitoringOwner(
       mobileTrust: capabilities == PlatformCapabilities.android,
       monotonicNow: _connectionClock,
@@ -216,9 +241,49 @@ final class FeatureRuntime implements RuntimeCapability {
       isSyncAutoBlocked: connections.isSyncAutoBlocked,
       utcNow: utcNow,
     );
+    final mobile = capabilities == PlatformCapabilities.android;
+    files = FilesOwner(
+      pickerClock: pickerClock,
+      android: mobile,
+      sources: FileSources(
+        actor: actors.ui,
+        port: connections,
+        admitted: () => !_stopped && state.isAuthorizedNow(actors.ui),
+        session: (id) => connections.connection(id).sessionId,
+        matches: (profile) => repository.read((r) {
+          final p = r.profile(profile.profileId);
+          return p != null &&
+              p.profileRevision == profile.revision &&
+              p.connectionRevision == profile.connectionRevision &&
+              p.endpointId == profile.endpointId &&
+              p.originalHost == profile.host &&
+              p.username == profile.username &&
+              p.port == profile.port;
+        }),
+        getCard: (id) async =>
+            (await software.get(actors.ui, id)).value?.software
+                as SoftwareCardView?,
+        card: (id) => repository.read((r) {
+          final c = r.softwareCard(id);
+          if (c == null) return null;
+          return SoftwareCardView(
+            c,
+            currentTarget: r.profile(c.profileId)?.endpointId == c.endpointId,
+          );
+        }),
+        changes: [repository.domainChanges, connections.changes],
+      ),
+      local: filePort ?? PlatformLocalFiles(_ownerEpoch, android: mobile),
+      updateActivity: updateActivity,
+      newId: newId,
+      now: _connectionClock,
+      schedule: _connectionSchedule,
+    );
     _capabilities = [
       monitoring,
+      files,
       software,
+      catalog,
       profiles,
       trust,
       connections,
@@ -284,6 +349,7 @@ final class FeatureRuntime implements RuntimeCapability {
       schedule: _connectionSchedule ?? ((d, f) => Timer(d, f).cancel),
       recordFault: grants.recordFault,
     );
+    files.writes = commands;
     _buildInteractive();
     updates = UpdateOwner(port: updatePort, currentVersion: context.release);
     codex = CodexPlugin(_dataRoot, activity: updateActivity);
@@ -398,12 +464,14 @@ final class FeatureRuntime implements RuntimeCapability {
   late final CanonicalOperationState state;
   late final DomainCommandGate gate;
   late final SoftwareOwner software;
+  late final FilesOwner files;
   late final CancellableKeyParser parser;
   late final HostSignatureVerifier verifier;
   late final PrivateSigner privateSigner;
   late final PqCryptoPool pqCrypto;
   late final ConnectionOwner connections;
   late final ProfileOwner profiles;
+  late final CatalogOwner catalog;
   late final TrustOwner trust;
   late final OperationStore operationStore;
   late final OperationOwner commands;

@@ -1,9 +1,12 @@
 import 'dart:typed_data';
 
+import 'owned_work.dart';
+
 /// Selected only by the native composition root, never by account/server input.
 /// Android MVP has no desktop adapters; a false capability is not a no-op adapter.
 enum PlatformCapabilities {
   windows(
+    supportsFiles: true,
     supportsMcp: true,
     supportsMonitoring: true,
     supportsJournals: true,
@@ -12,6 +15,7 @@ enum PlatformCapabilities {
     supportsTray: true,
   ),
   unixDesktop(
+    supportsFiles: true,
     supportsMcp: true,
     supportsMonitoring: true,
     supportsJournals: true,
@@ -20,6 +24,7 @@ enum PlatformCapabilities {
     supportsTray: true,
   ),
   android(
+    supportsFiles: true,
     supportsMcp: false,
     supportsMonitoring: true,
     supportsJournals: false,
@@ -29,6 +34,7 @@ enum PlatformCapabilities {
   );
 
   const PlatformCapabilities({
+    required this.supportsFiles,
     required this.supportsMcp,
     required this.supportsMonitoring,
     required this.supportsJournals,
@@ -38,6 +44,7 @@ enum PlatformCapabilities {
   });
 
   final bool supportsMcp,
+      supportsFiles,
       supportsMonitoring,
       supportsJournals,
       supportsConsole,
@@ -85,6 +92,99 @@ abstract interface class CodedPlatformFailure implements Exception {
 abstract interface class PlatformKeyPickerPort {
   /// Cancel is null. Original bytes <=1MiB; no persistent external URI/path.
   Future<Uint8List?> pickPrivateKey();
+}
+
+/// One explicit key selection for a confirmed batch. The caller owns and
+/// wipes the returned original bytes. Cancel is null, including a stale plan.
+abstract interface class PlatformImportKeyPort {
+  Future<Uint8List?> pickImportKey(WorkCancellation cancellation);
+}
+
+enum CatalogImportSource {
+  openSsh('OpenSSH'),
+  csv('CSV'),
+  putty('PuTTY');
+
+  const CatalogImportSource(this.label);
+  final String label;
+}
+
+abstract interface class PlatformCatalogImportPort {
+  bool get supportsPutty;
+
+  /// One explicit selection, no persistent external paths. Cancel is null.
+  Future<CatalogImportInput?> readCatalogImport(
+    CatalogImportSource source,
+    WorkCancellation cancellation,
+  );
+}
+
+sealed class CatalogImportInput {
+  const CatalogImportInput();
+  static const maxBytes = 1048576, maxLineBytes = 8192, maxRows = 500;
+  void dispose() {}
+}
+
+final class CatalogImportFile extends CatalogImportInput {
+  /// Ownership of this writable buffer passes to the parser.
+  const CatalogImportFile(this.bytes);
+  final Uint8List bytes;
+  @override
+  void dispose() => bytes.fillRange(0, bytes.length, 0);
+}
+
+final class CatalogPuttyInput extends CatalogImportInput {
+  const CatalogPuttyInput(this.sessions);
+  final List<PuttySession> sessions;
+}
+
+/// Only allowlisted fields. An invalid registry value is null. A missing
+/// optional username is the empty string, as is a valid empty REG_SZ.
+final class PuttySession {
+  const PuttySession({
+    required this.displayName,
+    required this.protocol,
+    required this.host,
+    required this.port,
+    required this.username,
+    required this.proxyMethod,
+    required this.addressFamily,
+    required this.logHostEmpty,
+    required this.preConnectEmpty,
+  });
+  final String? displayName, protocol, host, username;
+  final int? port, proxyMethod, addressFamily;
+  final bool logHostEmpty, preConnectEmpty;
+}
+
+enum ImportFailureKind {
+  read('Не удалось прочитать источник. Повторите выбор.'),
+  timeout('Не удалось прочитать источник за 30 секунд. Повторите попытку.'),
+  unsupported('Источник недоступен на этом устройстве.'),
+  bytes('Размер источника превышает 1 МиБ.'),
+  lineBytes('Размер одной записи превышает 8192 байта.'),
+  rows('В источнике больше 500 серверов.'),
+  encoding(
+    'Нужен файл UTF-8 без нулевых байтов с переводами строк LF или CRLF.',
+  ),
+  header('Ожидается заголовок displayName,host,port,username.'),
+  csv('Проверьте кавычки и количество полей CSV.'),
+  ssh(
+    'Проверьте синтаксис OpenSSH. Поддерживаются только точные имена и Host *, без Include и Match.',
+  );
+
+  const ImportFailureKind(this.message);
+  final String message;
+}
+
+final class ImportFailure implements Exception {
+  const ImportFailure(this.reason, [this.line]);
+  final ImportFailureKind reason;
+  final int? line;
+  String get message =>
+      line == null ? reason.message : 'Строка $line. ${reason.message}';
+  @override
+  String toString() => message;
 }
 
 abstract interface class AuthTabPort {

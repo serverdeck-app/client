@@ -24903,6 +24903,560 @@ extension SoftwareEventRecordQueryProperty
 // coverage:ignore-file
 // ignore_for_file: duplicate_ignore, non_constant_identifier_names, constant_identifier_names, invalid_use_of_protected_member, unnecessary_cast, prefer_const_constructors, lines_longer_than_80_chars, require_trailing_commas, inference_failure_on_function_invocation, unnecessary_parenthesis, unnecessary_raw_strings, unnecessary_null_checks, join_return_with_assignment, prefer_final_locals, avoid_js_rounded_ints, avoid_positional_boolean_parameters, always_specify_types, experimental_member_use
 
+extension GetCatalogRecordCollection on Isar {
+  IsarCollection<CatalogRecord> get catalogRecords => this.collection();
+}
+
+const CatalogRecordSchema = CollectionSchema(
+  name: r'CatalogRecord',
+  id: 1289150549811666970,
+  properties: {
+    r'catalogRevision': PropertySchema(
+      id: 0,
+      name: r'catalogRevision',
+      type: IsarType.long,
+    ),
+    r'payload': PropertySchema(id: 1, name: r'payload', type: IsarType.string),
+  },
+
+  estimateSize: _catalogRecordEstimateSize,
+  serialize: _catalogRecordSerialize,
+  deserialize: _catalogRecordDeserialize,
+  deserializeProp: _catalogRecordDeserializeProp,
+  idName: r'id',
+  indexes: {},
+  links: {},
+  embeddedSchemas: {},
+
+  getId: _catalogRecordGetId,
+  getLinks: _catalogRecordGetLinks,
+  attach: _catalogRecordAttach,
+  version: '3.4.1',
+);
+
+int _catalogRecordEstimateSize(
+  CatalogRecord object,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  var bytesCount = offsets.last;
+  bytesCount += 3 + object.payload.length * 3;
+  return bytesCount;
+}
+
+void _catalogRecordSerialize(
+  CatalogRecord object,
+  IsarWriter writer,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  writer.writeLong(offsets[0], object.catalogRevision);
+  writer.writeString(offsets[1], object.payload);
+}
+
+CatalogRecord _catalogRecordDeserialize(
+  Id id,
+  IsarReader reader,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  final object = CatalogRecord();
+  object.catalogRevision = reader.readLong(offsets[0]);
+  object.id = id;
+  object.payload = reader.readString(offsets[1]);
+  return object;
+}
+
+P _catalogRecordDeserializeProp<P>(
+  IsarReader reader,
+  int propertyId,
+  int offset,
+  Map<Type, List<int>> allOffsets,
+) {
+  switch (propertyId) {
+    case 0:
+      return (reader.readLong(offset)) as P;
+    case 1:
+      return (reader.readString(offset)) as P;
+    default:
+      throw IsarError('Unknown property with id $propertyId');
+  }
+}
+
+Id _catalogRecordGetId(CatalogRecord object) {
+  return object.id;
+}
+
+List<IsarLinkBase<dynamic>> _catalogRecordGetLinks(CatalogRecord object) {
+  return [];
+}
+
+void _catalogRecordAttach(
+  IsarCollection<dynamic> col,
+  Id id,
+  CatalogRecord object,
+) {
+  object.id = id;
+}
+
+extension CatalogRecordQueryWhereSort
+    on QueryBuilder<CatalogRecord, CatalogRecord, QWhere> {
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterWhere> anyId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(const IdWhereClause.any());
+    });
+  }
+}
+
+extension CatalogRecordQueryWhere
+    on QueryBuilder<CatalogRecord, CatalogRecord, QWhereClause> {
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterWhereClause> idEqualTo(
+    Id id,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(IdWhereClause.between(lower: id, upper: id));
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterWhereClause> idNotEqualTo(
+    Id id,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(
+              IdWhereClause.lessThan(upper: id, includeUpper: false),
+            )
+            .addWhereClause(
+              IdWhereClause.greaterThan(lower: id, includeLower: false),
+            );
+      } else {
+        return query
+            .addWhereClause(
+              IdWhereClause.greaterThan(lower: id, includeLower: false),
+            )
+            .addWhereClause(
+              IdWhereClause.lessThan(upper: id, includeUpper: false),
+            );
+      }
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterWhereClause> idGreaterThan(
+    Id id, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.greaterThan(lower: id, includeLower: include),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterWhereClause> idLessThan(
+    Id id, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.lessThan(upper: id, includeUpper: include),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterWhereClause> idBetween(
+    Id lowerId,
+    Id upperId, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.between(
+          lower: lowerId,
+          includeLower: includeLower,
+          upper: upperId,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+}
+
+extension CatalogRecordQueryFilter
+    on QueryBuilder<CatalogRecord, CatalogRecord, QFilterCondition> {
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  catalogRevisionEqualTo(int value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'catalogRevision', value: value),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  catalogRevisionGreaterThan(int value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'catalogRevision',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  catalogRevisionLessThan(int value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'catalogRevision',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  catalogRevisionBetween(
+    int lower,
+    int upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'catalogRevision',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition> idEqualTo(
+    Id value,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'id', value: value),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  idGreaterThan(Id value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'id',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition> idLessThan(
+    Id value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'id',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition> idBetween(
+    Id lower,
+    Id upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'id',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadEqualTo(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(
+          property: r'payload',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadGreaterThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'payload',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadLessThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'payload',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadBetween(
+    String lower,
+    String upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'payload',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadStartsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.startsWith(
+          property: r'payload',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadEndsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.endsWith(
+          property: r'payload',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.contains(
+          property: r'payload',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadMatches(String pattern, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.matches(
+          property: r'payload',
+          wildcard: pattern,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'payload', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterFilterCondition>
+  payloadIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(property: r'payload', value: ''),
+      );
+    });
+  }
+}
+
+extension CatalogRecordQueryObject
+    on QueryBuilder<CatalogRecord, CatalogRecord, QFilterCondition> {}
+
+extension CatalogRecordQueryLinks
+    on QueryBuilder<CatalogRecord, CatalogRecord, QFilterCondition> {}
+
+extension CatalogRecordQuerySortBy
+    on QueryBuilder<CatalogRecord, CatalogRecord, QSortBy> {
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy>
+  sortByCatalogRevision() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'catalogRevision', Sort.asc);
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy>
+  sortByCatalogRevisionDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'catalogRevision', Sort.desc);
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy> sortByPayload() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'payload', Sort.asc);
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy> sortByPayloadDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'payload', Sort.desc);
+    });
+  }
+}
+
+extension CatalogRecordQuerySortThenBy
+    on QueryBuilder<CatalogRecord, CatalogRecord, QSortThenBy> {
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy>
+  thenByCatalogRevision() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'catalogRevision', Sort.asc);
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy>
+  thenByCatalogRevisionDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'catalogRevision', Sort.desc);
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy> thenById() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'id', Sort.asc);
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy> thenByIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'id', Sort.desc);
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy> thenByPayload() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'payload', Sort.asc);
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QAfterSortBy> thenByPayloadDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'payload', Sort.desc);
+    });
+  }
+}
+
+extension CatalogRecordQueryWhereDistinct
+    on QueryBuilder<CatalogRecord, CatalogRecord, QDistinct> {
+  QueryBuilder<CatalogRecord, CatalogRecord, QDistinct>
+  distinctByCatalogRevision() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'catalogRevision');
+    });
+  }
+
+  QueryBuilder<CatalogRecord, CatalogRecord, QDistinct> distinctByPayload({
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'payload', caseSensitive: caseSensitive);
+    });
+  }
+}
+
+extension CatalogRecordQueryProperty
+    on QueryBuilder<CatalogRecord, CatalogRecord, QQueryProperty> {
+  QueryBuilder<CatalogRecord, int, QQueryOperations> idProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'id');
+    });
+  }
+
+  QueryBuilder<CatalogRecord, int, QQueryOperations> catalogRevisionProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'catalogRevision');
+    });
+  }
+
+  QueryBuilder<CatalogRecord, String, QQueryOperations> payloadProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'payload');
+    });
+  }
+}
+
+// coverage:ignore-file
+// ignore_for_file: duplicate_ignore, non_constant_identifier_names, constant_identifier_names, invalid_use_of_protected_member, unnecessary_cast, prefer_const_constructors, lines_longer_than_80_chars, require_trailing_commas, inference_failure_on_function_invocation, unnecessary_parenthesis, unnecessary_raw_strings, unnecessary_null_checks, join_return_with_assignment, prefer_final_locals, avoid_js_rounded_ints, avoid_positional_boolean_parameters, always_specify_types, experimental_member_use
+
 extension GetSyncStateRecordCollection on Isar {
   IsarCollection<SyncStateRecord> get syncStateRecords => this.collection();
 }
@@ -24936,73 +25490,78 @@ const SyncStateRecordSchema = CollectionSchema(
       name: r'candidateRootId',
       type: IsarType.string,
     ),
-    r'conflictLocalId': PropertySchema(
+    r'catalogVaultId': PropertySchema(
       id: 5,
+      name: r'catalogVaultId',
+      type: IsarType.string,
+    ),
+    r'conflictLocalId': PropertySchema(
+      id: 6,
       name: r'conflictLocalId',
       type: IsarType.string,
     ),
     r'conflictRemoteId': PropertySchema(
-      id: 6,
+      id: 7,
       name: r'conflictRemoteId',
       type: IsarType.string,
     ),
     r'deviceId': PropertySchema(
-      id: 7,
+      id: 8,
       name: r'deviceId',
       type: IsarType.string,
     ),
-    r'enabled': PropertySchema(id: 8, name: r'enabled', type: IsarType.bool),
+    r'enabled': PropertySchema(id: 9, name: r'enabled', type: IsarType.bool),
     r'errorCode': PropertySchema(
-      id: 9,
+      id: 10,
       name: r'errorCode',
       type: IsarType.string,
     ),
     r'identityGeneration': PropertySchema(
-      id: 10,
+      id: 11,
       name: r'identityGeneration',
       type: IsarType.long,
     ),
     r'lastSuccessUtc': PropertySchema(
-      id: 11,
+      id: 12,
       name: r'lastSuccessUtc',
       type: IsarType.long,
     ),
     r'pendingCommitId': PropertySchema(
-      id: 12,
+      id: 13,
       name: r'pendingCommitId',
       type: IsarType.string,
     ),
     r'pendingRootId': PropertySchema(
-      id: 13,
+      id: 14,
       name: r'pendingRootId',
       type: IsarType.string,
     ),
     r'pendingUploadDeviceId': PropertySchema(
-      id: 14,
+      id: 15,
       name: r'pendingUploadDeviceId',
       type: IsarType.string,
     ),
     r'pendingUploadId': PropertySchema(
-      id: 15,
+      id: 16,
       name: r'pendingUploadId',
       type: IsarType.string,
     ),
     r'pendingUploadRetiring': PropertySchema(
-      id: 16,
+      id: 17,
       name: r'pendingUploadRetiring',
       type: IsarType.bool,
     ),
     r'serviceOrigin': PropertySchema(
-      id: 17,
+      id: 18,
       name: r'serviceOrigin',
       type: IsarType.string,
     ),
     r'syncGeneration': PropertySchema(
-      id: 18,
+      id: 19,
       name: r'syncGeneration',
       type: IsarType.long,
     ),
-    r'vaultId': PropertySchema(id: 19, name: r'vaultId', type: IsarType.string),
+    r'vaultId': PropertySchema(id: 20, name: r'vaultId', type: IsarType.string),
   },
 
   estimateSize: _syncStateRecordEstimateSize,
@@ -25040,6 +25599,12 @@ int _syncStateRecordEstimateSize(
   }
   {
     final value = object.candidateRootId;
+    if (value != null) {
+      bytesCount += 3 + value.length * 3;
+    }
+  }
+  {
+    final value = object.catalogVaultId;
     if (value != null) {
       bytesCount += 3 + value.length * 3;
     }
@@ -25118,21 +25683,22 @@ void _syncStateRecordSerialize(
   writer.writeLong(offsets[2], object.baseRevision);
   writer.writeString(offsets[3], object.baseRootId);
   writer.writeString(offsets[4], object.candidateRootId);
-  writer.writeString(offsets[5], object.conflictLocalId);
-  writer.writeString(offsets[6], object.conflictRemoteId);
-  writer.writeString(offsets[7], object.deviceId);
-  writer.writeBool(offsets[8], object.enabled);
-  writer.writeString(offsets[9], object.errorCode);
-  writer.writeLong(offsets[10], object.identityGeneration);
-  writer.writeLong(offsets[11], object.lastSuccessUtc);
-  writer.writeString(offsets[12], object.pendingCommitId);
-  writer.writeString(offsets[13], object.pendingRootId);
-  writer.writeString(offsets[14], object.pendingUploadDeviceId);
-  writer.writeString(offsets[15], object.pendingUploadId);
-  writer.writeBool(offsets[16], object.pendingUploadRetiring);
-  writer.writeString(offsets[17], object.serviceOrigin);
-  writer.writeLong(offsets[18], object.syncGeneration);
-  writer.writeString(offsets[19], object.vaultId);
+  writer.writeString(offsets[5], object.catalogVaultId);
+  writer.writeString(offsets[6], object.conflictLocalId);
+  writer.writeString(offsets[7], object.conflictRemoteId);
+  writer.writeString(offsets[8], object.deviceId);
+  writer.writeBool(offsets[9], object.enabled);
+  writer.writeString(offsets[10], object.errorCode);
+  writer.writeLong(offsets[11], object.identityGeneration);
+  writer.writeLong(offsets[12], object.lastSuccessUtc);
+  writer.writeString(offsets[13], object.pendingCommitId);
+  writer.writeString(offsets[14], object.pendingRootId);
+  writer.writeString(offsets[15], object.pendingUploadDeviceId);
+  writer.writeString(offsets[16], object.pendingUploadId);
+  writer.writeBool(offsets[17], object.pendingUploadRetiring);
+  writer.writeString(offsets[18], object.serviceOrigin);
+  writer.writeLong(offsets[19], object.syncGeneration);
+  writer.writeString(offsets[20], object.vaultId);
 }
 
 SyncStateRecord _syncStateRecordDeserialize(
@@ -25147,22 +25713,23 @@ SyncStateRecord _syncStateRecordDeserialize(
   object.baseRevision = reader.readLong(offsets[2]);
   object.baseRootId = reader.readStringOrNull(offsets[3]);
   object.candidateRootId = reader.readStringOrNull(offsets[4]);
-  object.conflictLocalId = reader.readStringOrNull(offsets[5]);
-  object.conflictRemoteId = reader.readStringOrNull(offsets[6]);
-  object.deviceId = reader.readStringOrNull(offsets[7]);
-  object.enabled = reader.readBool(offsets[8]);
-  object.errorCode = reader.readStringOrNull(offsets[9]);
+  object.catalogVaultId = reader.readStringOrNull(offsets[5]);
+  object.conflictLocalId = reader.readStringOrNull(offsets[6]);
+  object.conflictRemoteId = reader.readStringOrNull(offsets[7]);
+  object.deviceId = reader.readStringOrNull(offsets[8]);
+  object.enabled = reader.readBool(offsets[9]);
+  object.errorCode = reader.readStringOrNull(offsets[10]);
   object.id = id;
-  object.identityGeneration = reader.readLong(offsets[10]);
-  object.lastSuccessUtc = reader.readLongOrNull(offsets[11]);
-  object.pendingCommitId = reader.readStringOrNull(offsets[12]);
-  object.pendingRootId = reader.readStringOrNull(offsets[13]);
-  object.pendingUploadDeviceId = reader.readStringOrNull(offsets[14]);
-  object.pendingUploadId = reader.readStringOrNull(offsets[15]);
-  object.pendingUploadRetiring = reader.readBool(offsets[16]);
-  object.serviceOrigin = reader.readStringOrNull(offsets[17]);
-  object.syncGeneration = reader.readLong(offsets[18]);
-  object.vaultId = reader.readStringOrNull(offsets[19]);
+  object.identityGeneration = reader.readLong(offsets[11]);
+  object.lastSuccessUtc = reader.readLongOrNull(offsets[12]);
+  object.pendingCommitId = reader.readStringOrNull(offsets[13]);
+  object.pendingRootId = reader.readStringOrNull(offsets[14]);
+  object.pendingUploadDeviceId = reader.readStringOrNull(offsets[15]);
+  object.pendingUploadId = reader.readStringOrNull(offsets[16]);
+  object.pendingUploadRetiring = reader.readBool(offsets[17]);
+  object.serviceOrigin = reader.readStringOrNull(offsets[18]);
+  object.syncGeneration = reader.readLong(offsets[19]);
+  object.vaultId = reader.readStringOrNull(offsets[20]);
   return object;
 }
 
@@ -25190,15 +25757,15 @@ P _syncStateRecordDeserializeProp<P>(
     case 7:
       return (reader.readStringOrNull(offset)) as P;
     case 8:
-      return (reader.readBool(offset)) as P;
+      return (reader.readStringOrNull(offset)) as P;
     case 9:
-      return (reader.readStringOrNull(offset)) as P;
+      return (reader.readBool(offset)) as P;
     case 10:
-      return (reader.readLong(offset)) as P;
-    case 11:
-      return (reader.readLongOrNull(offset)) as P;
-    case 12:
       return (reader.readStringOrNull(offset)) as P;
+    case 11:
+      return (reader.readLong(offset)) as P;
+    case 12:
+      return (reader.readLongOrNull(offset)) as P;
     case 13:
       return (reader.readStringOrNull(offset)) as P;
     case 14:
@@ -25206,12 +25773,14 @@ P _syncStateRecordDeserializeProp<P>(
     case 15:
       return (reader.readStringOrNull(offset)) as P;
     case 16:
-      return (reader.readBool(offset)) as P;
-    case 17:
       return (reader.readStringOrNull(offset)) as P;
+    case 17:
+      return (reader.readBool(offset)) as P;
     case 18:
-      return (reader.readLong(offset)) as P;
+      return (reader.readStringOrNull(offset)) as P;
     case 19:
+      return (reader.readLong(offset)) as P;
+    case 20:
       return (reader.readStringOrNull(offset)) as P;
     default:
       throw IsarError('Unknown property with id $propertyId');
@@ -25900,6 +26469,165 @@ extension SyncStateRecordQueryFilter
     return QueryBuilder.apply(this, (query) {
       return query.addFilterCondition(
         FilterCondition.greaterThan(property: r'candidateRootId', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdIsNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const FilterCondition.isNull(property: r'catalogVaultId'),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdIsNotNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const FilterCondition.isNotNull(property: r'catalogVaultId'),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdEqualTo(String? value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(
+          property: r'catalogVaultId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdGreaterThan(
+    String? value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'catalogVaultId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdLessThan(
+    String? value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'catalogVaultId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdBetween(
+    String? lower,
+    String? upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'catalogVaultId',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdStartsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.startsWith(
+          property: r'catalogVaultId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdEndsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.endsWith(
+          property: r'catalogVaultId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.contains(
+          property: r'catalogVaultId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdMatches(String pattern, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.matches(
+          property: r'catalogVaultId',
+          wildcard: pattern,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'catalogVaultId', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterFilterCondition>
+  catalogVaultIdIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(property: r'catalogVaultId', value: ''),
       );
     });
   }
@@ -27836,6 +28564,20 @@ extension SyncStateRecordQuerySortBy
   }
 
   QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterSortBy>
+  sortByCatalogVaultId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'catalogVaultId', Sort.asc);
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterSortBy>
+  sortByCatalogVaultIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'catalogVaultId', Sort.desc);
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterSortBy>
   sortByConflictLocalId() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'conflictLocalId', Sort.asc);
@@ -28117,6 +28859,20 @@ extension SyncStateRecordQuerySortThenBy
   }
 
   QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterSortBy>
+  thenByCatalogVaultId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'catalogVaultId', Sort.asc);
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterSortBy>
+  thenByCatalogVaultIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'catalogVaultId', Sort.desc);
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QAfterSortBy>
   thenByConflictLocalId() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'conflictLocalId', Sort.asc);
@@ -28378,6 +29134,16 @@ extension SyncStateRecordQueryWhereDistinct
   }
 
   QueryBuilder<SyncStateRecord, SyncStateRecord, QDistinct>
+  distinctByCatalogVaultId({bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(
+        r'catalogVaultId',
+        caseSensitive: caseSensitive,
+      );
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, SyncStateRecord, QDistinct>
   distinctByConflictLocalId({bool caseSensitive = true}) {
     return QueryBuilder.apply(this, (query) {
       return query.addDistinctBy(
@@ -28543,6 +29309,13 @@ extension SyncStateRecordQueryProperty
   candidateRootIdProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'candidateRootId');
+    });
+  }
+
+  QueryBuilder<SyncStateRecord, String?, QQueryOperations>
+  catalogVaultIdProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'catalogVaultId');
     });
   }
 

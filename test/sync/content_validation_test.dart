@@ -11,6 +11,8 @@ import 'package:serverdeck/storage/records.dart';
 import 'package:serverdeck/sync/sync_json.dart';
 import 'package:serverdeck/sync/sync_models.dart';
 
+import '../fixtures/sync_catalog.dart';
+
 String id(int number) =>
     '00000000-0000-4000-8000-${number.toRadixString(16).padLeft(12, '0')}';
 final invalid = throwsA(isA<OperationFailure>());
@@ -76,14 +78,18 @@ SyncRootEntry ref(PortableSyncContent content, int hash) => SyncRootEntry(
   sha256: hash.toRadixString(16).padLeft(64, '0'),
   bytes: canonicalSyncJson(content.toJson()).length + 28,
 );
-PortableSyncRoot root(List<SyncRootEntry> entries) {
-  final data = {
+PortableSyncRoot root(
+  List<SyncRootEntry> entries, {
+  Map<String, Object?> overrides = const {},
+}) {
+  final data = <String, Object?>{
     'version': 1,
     'accountId': id(1),
     'vaultId': id(3),
     'snapshotId': id(4),
     'revision': 1,
     'objects': entries.map((entry) => entry.toJson()).toList(),
+    ...overrides,
   };
   final public =
       entries.map((entry) => SyncBlobRef(entry.sha256, entry.bytes)).toList()
@@ -99,6 +105,63 @@ PortableSyncRoot root(List<SyncRootEntry> entries) {
 }
 
 void main() {
+  test('private root dispatches version before schema and checks catalog references', () {
+    final old = root([]);
+    expect(old.catalog.isEmpty, isTrue);
+    expect(old.toJson().containsKey('catalog'), isFalse);
+    final group = syncCatalog(group: 'empty group').toJson();
+    final valid = {'version': 2, 'catalog': group};
+    expect(root([], overrides: valid).catalog.groups, hasLength(1));
+    for (final fields in [
+      {'version': 2},
+      {'version': '2', 'catalog': group},
+      {'version': 1, 'catalog': group},
+      {...valid, 'extra': true},
+      {...valid, 'catalog': null},
+      {
+        ...valid,
+        'catalog': {...group, 'revision': 1},
+      },
+      {
+        ...valid,
+        'catalog': syncCatalog(profile: id(10), tag: 'unlinked').toJson(),
+      },
+    ]) {
+      expect(() => root([], overrides: fields), invalid);
+    }
+    expect(
+      () => root([], overrides: {'version': 3, 'unknown': []}),
+      throwsA(isA<SyncUnsupportedContentVersion>()),
+    );
+    final profileValue = PortableSyncProfile.parse(profile());
+    addTearDown(profileValue.dispose);
+    final entry = ref(profileValue, 123);
+    final member = syncCatalog(profile: id(10), group: 'project').toJson();
+    final rootWithLink = root(
+      [entry],
+      overrides: {...valid, 'catalog': member},
+    );
+    expect(() => SyncContentIndex().finish(rootWithLink), invalid);
+    expect(
+      () => root(
+        [entry],
+        overrides: {
+          ...valid,
+          'catalog': {
+            ...member,
+            'members': [
+              [id(10), 1, []],
+            ],
+          },
+        },
+      ),
+      invalid,
+    );
+    SyncContentIndex()
+      ..add(profileValue, expected: entry)
+      ..finish(rootWithLink);
+  });
+
   test(
     'software bundle2 preserves text and rejects old/future/missing content',
     () {
@@ -294,6 +357,16 @@ void main() {
       bytes: last.bytes - rootBytes,
     );
     expect(root(entries).entries.length, 1024);
+    expect(
+      () => root(
+        entries,
+        overrides: {
+          'version': 2,
+          'catalog': syncCatalog(group: 'extra').toJson(),
+        },
+      ),
+      invalid,
+    );
     entries[1023] = SyncRootEntry(
       kind: last.kind,
       id: last.id,

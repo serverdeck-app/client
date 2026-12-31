@@ -9,6 +9,7 @@ import 'package:serverdeck/sync/sync_crypto.dart';
 import 'package:serverdeck/sync/sync_json.dart';
 import 'package:serverdeck/sync/sync_models.dart';
 
+import '../fixtures/sync_catalog.dart';
 import 'content_validation_test.dart' as fixtures;
 
 const account = '11111111-1111-4111-8111-111111111111';
@@ -53,6 +54,55 @@ Uint8List seal(Uint8List key, Uint8List aad, Uint8List plaintext) {
 }
 
 void main() {
+  test('private v2 catalog is authenticated without any new public references or AAD fields', () {
+    final crypto = SyncCrypto(identity: identity(), rootKey: key());
+    addTearDown(crypto.dispose);
+    for (final catalog in [
+      syncCatalog(),
+      syncCatalog(group: 'private-group'),
+    ]) {
+      final encrypted = crypto.encryptRoot(
+        snapshotId: snapshot,
+        revision: 1,
+        entries: [],
+        catalog: catalog,
+      );
+      expect(encrypted.objects, isEmpty);
+      expect(
+        encrypted.envelope.length,
+        canonicalSyncJson(encrypted.root.toJson()).length + 28,
+      );
+      expect(
+        utf8.decode(encrypted.envelope, allowMalformed: true),
+        isNot(contains('private-group')),
+      );
+      final root = crypto.decryptRoot(
+        envelope: encrypted.envelope,
+        root: encrypted.ref,
+        objects: encrypted.objects,
+        snapshotId: snapshot,
+        revision: 1,
+      );
+      expect(root.version, 2);
+      expect(root.catalog.payload, catalog.payload);
+      final aad = jsonDecode(
+        utf8.decode(syncRootAad(identity(), snapshot, 1, [])),
+      );
+      expect(aad['version'], 1);
+      expect(aad['contentVersion'], 1);
+      expect(aad.containsKey('catalog'), isFalse);
+    }
+    expect(
+      () => crypto.encryptRoot(
+        snapshotId: snapshot,
+        revision: 1,
+        entries: [],
+        catalog: syncCatalog(group: 'private-group', profile: fixtures.id(3)),
+      ),
+      invalid,
+    );
+  });
+
   test(
     'independent canonical root, projection, AAD and full HKDF/GCM vector',
     () {

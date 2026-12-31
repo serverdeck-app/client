@@ -14,7 +14,11 @@ import '../storage/domain_repository.dart';
 import '../storage/records.dart';
 import '../sync/sync_repository.dart';
 import 'credential_input.dart';
+import 'catalog.dart';
+import 'catalog_commands.dart';
 import 'endpoint_references.dart';
+
+part 'import_batch.dart';
 
 /// Private close-phase result. A replay performs no new invalidation/close.
 final class ProfileCloseOutcome {
@@ -175,7 +179,34 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
     Actor actor,
     ProfileDraft draft, {
     required String mutationId,
+  }) => _create(actor, draft, mutationId: mutationId);
+
+  Future<OperationResult<MutationValue>> createWithAssignment(
+    UiActor actor,
+    ProfileDraft draft, {
+    required String mutationId,
+    required CatalogRequest request,
+    required String? groupId,
+    required Set<String> tagIds,
+  }) => _create(
+    actor,
+    draft,
+    mutationId: mutationId,
+    request: request,
+    groupId: groupId,
+    tagIds: Set.unmodifiable(tagIds),
+  );
+
+  Future<OperationResult<MutationValue>> _create(
+    Actor actor,
+    ProfileDraft draft, {
+    required String mutationId,
+    CatalogRequest? request,
+    String? groupId,
+    Set<String> tagIds = const {},
   }) => _mutate(actor, draft.authentication, (cancellation) async {
+    if (request != null && !request.claim())
+      throw const OperationFailure(FailureCode.conflict);
     final ticket = receipts.ticket(
       actor,
       ReceiptMethod.createProfile,
@@ -188,20 +219,35 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
           'username': draft.username,
           'authentication': _authPayload(draft.authentication),
         },
+        if (groupId != null || tagIds.isNotEmpty)
+          'assignment': {'groupId': groupId, 'tagIds': tagIds.toList()..sort()},
       },
     );
+    MutationValue? lookup(CommandContext context, DomainRead r) {
+      if (request != null) request.check(actor as UiActor, r, versions: false);
+      return receipts.lookup(context, r, ticket);
+    }
+
     PreparedCredential? prepared;
     try {
+      late final ValidatedProfileFields fields;
+      late final String profileId, credentialId;
       final replay = await gate.prepare<MutationValue?>(
         actor,
-        (context) => repository.read(
-          (records) => receipts.lookup(context, records, ticket),
-        ),
+        (context) => repository.read((records) {
+          final existing = lookup(context, records);
+          if (existing != null) return existing;
+          if (request != null) request.check(actor as UiActor, records);
+          fields = validateProfileFields(draft);
+          _usable(fields.endpointId);
+          profileId = _newId();
+          credentialId = _newId();
+          _planInsertion(records, [profileId], groupId, tagIds);
+          return null;
+        }),
       );
       if (replay != null) return await gate.submit(actor, (_) => replay);
-      final fields = validateProfileFields(draft);
-      _usable(fields.endpointId);
-      final profileId = _newId(), credentialId = _newId();
+      cancellation.check();
       prepared = await credentials.prepare(
         draft.authentication,
         credentialId: credentialId,
@@ -211,29 +257,21 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
       return await gate.submit(
         actor,
         (context) => repository.write((records) {
-          final replay = receipts.lookup(context, records, ticket);
+          final replay = lookup(context, records);
           if (replay != null) return replay;
           return context.linearize(() {
             _ensureAdmission();
-            _usable(fields.endpointId);
-            if (records.profiles().length >= 1000)
-              throw const OperationFailure(FailureCode.resourceExhausted);
-            if (records.profile(profileId) != null ||
-                records.credential(credentialId) != null)
-              throw const OperationFailure(FailureCode.conflict);
-            final now = utcNow();
-            final profile = Profile()
-              ..profileId = profileId
-              ..credentialId = credentialId
-              ..createdAt = now
-              ..updatedAt = now;
-            _applyFields(profile, fields);
-            profile.authKind = prepared!.kind.name;
-            records.putCredential(
-              _credential(credentialId, profileId, 1, prepared),
+            if (request != null) request.check(actor as UiActor, records);
+            final next = _planInsertion(records, [profileId], groupId, tagIds);
+            _insertPrepared(
+              records,
+              profileId,
+              credentialId,
+              fields,
+              prepared!,
+              imported: false,
             );
-            EndpointReferences.add(records, fields);
-            records.putProfile(profile);
+            if (next != null) records.replaceCatalog(next);
             final dataRevision = _advanceSettings(records);
             final result = MutationValue(entityId: profileId, revision: 1);
             receipts.record(records, ticket, result, dataRevision);
@@ -247,9 +285,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
       // preparation failure; authorization still precedes the receipt lookup.
       final replay = await gate.prepare<MutationValue?>(
         actor,
-        (context) => repository.read(
-          (records) => receipts.lookup(context, records, ticket),
-        ),
+        (context) => repository.read((records) => lookup(context, records)),
       );
       if (replay != null) return await gate.submit(actor, (_) => replay);
       rethrow;
@@ -258,6 +294,61 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
       ticket.dispose();
     }
   });
+
+  void _insertPrepared(
+    DomainTransaction records,
+    String profileId,
+    String credentialId,
+    ValidatedProfileFields fields,
+    PreparedCredential credential, {
+    required bool imported,
+  }) {
+    _usable(fields.endpointId);
+    if (records.profile(profileId) != null ||
+        records.credential(credentialId) != null) {
+      throw const OperationFailure(FailureCode.conflict);
+    }
+    final now = utcNow();
+    final profile = Profile()
+      ..profileId = profileId
+      ..credentialId = credentialId
+      ..createdAt = now
+      ..updatedAt = now
+      ..syncAutoBlocked = imported
+      ..authKind = credential.kind.name;
+    _applyFields(profile, fields);
+    records.putCredential(_credential(credentialId, profileId, 1, credential));
+    EndpointReferences.add(records, fields);
+    records.putProfile(profile);
+  }
+
+  /// Validate the complete graph against a prospective profile set both before
+  /// handling a credential and at the transaction boundary.
+  static ServerCatalog? _planInsertion(
+    DomainRead records,
+    Iterable<String> ids,
+    String? groupId,
+    Set<String> tagIds,
+  ) {
+    final profileIds = records.profiles().map((p) => p.profileId).toSet();
+    if (profileIds.length + ids.length > ServerCatalog.maxMembers) {
+      throw const OperationFailure(FailureCode.resourceExhausted);
+    }
+    if (groupId == null && tagIds.isEmpty) return null;
+    final catalog = records.readCatalog(profileIds: profileIds).catalog;
+    if (ids.any((id) => !profileIds.add(id)))
+      throw const OperationFailure(FailureCode.conflict);
+    return ServerCatalog(
+      groups: catalog.groups.values,
+      tags: catalog.tags.values,
+      members: [
+        ...catalog.members.values,
+        for (final id in ids)
+          CatalogMember(profileId: id, groupId: groupId, tagIds: tagIds),
+      ],
+      profileIds: profileIds,
+    );
+  }
 
   @override
   Future<OperationResult<MutationValue>> updateProfile(

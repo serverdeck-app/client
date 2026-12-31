@@ -362,25 +362,20 @@ final class AndroidPlatform
   Future<void> flushAtomic(String path, Uint8List bytes) async {
     if (bytes.length > _metadataLimit)
       throw const AndroidPlatformFailure('INVALID_ARGUMENT');
-    final flush = path.startsWith('data/flush/'),
-        publish = path.startsWith('data/publish/');
+    const flush = 'data/flush/';
     try {
-      if (flush || publish) {
-        final id = path.substring(flush ? 11 : 13);
-        if (!isCanonicalUuid(id) || flush && bytes.isNotEmpty)
-          throw const AndroidPlatformFailure('INVALID_ARGUMENT');
-        if (publish &&
-            (StoreManifest.decode(bytes).storeId != id ||
-                !listEquals(StoreManifest(id).encode(), bytes)))
-          throw const AndroidPlatformFailure('INVALID_ARGUMENT');
-      } else if (path == 'data/CURRENT.json') {
-        final manifest = StoreManifest.decode(bytes);
-        if (!listEquals(manifest.encode(), bytes))
+      if (path.startsWith(flush)) {
+        if (!isCanonicalUuid(path.substring(flush.length)) || bytes.isNotEmpty)
           throw const AndroidPlatformFailure('INVALID_ARGUMENT');
       } else {
-        throw const AndroidPlatformFailure('INVALID_ARGUMENT');
+        // Reading older manifests is allowed, publishing them is not.
+        final manifest = StoreManifest.decode(bytes);
+        if ((path != 'data/CURRENT.json' &&
+                path != 'data/publish/${manifest.storeId}') ||
+            !listEquals(manifest.encode(), bytes))
+          throw const AndroidPlatformFailure('INVALID_ARGUMENT');
       }
-    } catch (_) {
+    } on StoreFailure {
       throw const AndroidPlatformFailure('INVALID_ARGUMENT');
     }
     final owned = Uint8List.fromList(bytes);

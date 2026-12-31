@@ -5,6 +5,7 @@ import '../domain/models.dart';
 import '../domain/actor.dart';
 import '../domain/app_operations.dart';
 import '../connections/profile_batch.dart';
+import '../profiles/catalog.dart';
 import '../profiles/endpoint_references.dart';
 import '../runtime/capability.dart';
 import '../storage/domain_repository.dart';

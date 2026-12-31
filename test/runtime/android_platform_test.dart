@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -248,6 +249,32 @@ void main() {
     await platform.flushAtomic('data/publish/$epoch', bytes);
     expect(calls.where((c) => c.method == 'file.flushAtomic').length, 2);
   });
+  for (final path in ['data/publish/$epoch', 'data/CURRENT.json']) {
+    test('$path sends only canonical publication 3 to Android', () async {
+      Uint8List publication(int version) => utf8.encode(
+        '{"publicationVersion":$version,"formatVersion":2,"storeId":"$epoch",'
+        '"relativeDirectory":"stores/$epoch"}',
+      );
+      final expected = publication(3);
+      for (final invalid in [
+        publication(1),
+        publication(2),
+        publication(4),
+        Uint8List.fromList([...expected, 10]),
+        Uint8List.fromList([0xef, 0xbb, 0xbf, ...expected]),
+      ]) {
+        await expectLater(
+          platform.flushAtomic(path, invalid),
+          throwsA(isA<AndroidPlatformFailure>()),
+        );
+      }
+      expect(calls, isEmpty);
+      await platform.flushAtomic(path, StoreManifest(epoch).encode());
+      final call = calls.singleWhere((c) => c.method == 'file.flushAtomic');
+      expect((call.arguments as Map)['bytes'], expected);
+      expect((call.arguments as Map)['path'], path);
+    });
+  }
   test(
     'stop/drain reject late results and no new native commands are admitted',
     () async {

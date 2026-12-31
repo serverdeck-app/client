@@ -4,13 +4,16 @@ import 'package:isar_community/isar.dart';
 
 import '../domain/models.dart';
 import '../monitoring/monitoring_history.dart';
+import '../profiles/catalog.dart';
 import 'payload_blocks.dart';
 import 'records.dart';
 import 'workspace_store.dart';
 part 'check_records.dart';
+part 'catalog_storage.dart';
 
 /// Root/owners only. Returned records are detached; none is a public projection.
 abstract interface class DomainRead {
+  CatalogRecord? get catalogRecord;
   int checkCount();
   int observationCount();
   CheckRecord? updateCheck(String id);
@@ -73,6 +76,7 @@ abstract interface class DomainRead {
 }
 
 abstract interface class DomainTransaction implements DomainRead {
+  void putCatalog(CatalogRecord value);
   int get checkNow;
   void putCheck(CheckRecord value);
   int pruneChecks(int through);
@@ -99,7 +103,7 @@ abstract interface class DomainTransaction implements DomainRead {
   void putEndpoint(EndpointTrust value);
   void putGrant(McpGrant value);
   void putReceipt(MutationReceipt value);
-  void deleteProfile(String profileId);
+  void deleteProfile(String profileId, {bool replacingCatalog = false});
   void deleteCredential(String credentialId);
   void deleteEndpoint(String endpointId);
   void deleteReceipt(String clientId, String mutationId);
@@ -386,6 +390,15 @@ final class _IsarRecords implements DomainTransaction, BlockRecords {
       : db.operationRecords.where().endedAtBetween(0, through).deleteAllSync();
 
   bool domainChanged = false;
+  @override
+  CatalogRecord? get catalogRecord =>
+      checkedCatalogRecord(db.catalogRecords.where().limit(2).findAllSync());
+  @override
+  void putCatalog(CatalogRecord value) {
+    db.catalogRecords.putSync(value);
+    domainChanged = true;
+  }
+
   @override
   SyncStateRecord get syncState =>
       db.syncStateRecords.getSync(1) ?? SyncStateRecord();
@@ -733,8 +746,9 @@ final class _IsarRecords implements DomainTransaction, BlockRecords {
   }
 
   @override
-  void deleteProfile(String id) {
+  void deleteProfile(String id, {bool replacingCatalog = false}) {
     checkOperationDeletion(id);
+    if (!replacingCatalog) removeCatalogMember(id);
     final checks = db.checkRecords.where().profileIdEqualTo(id).deleteAllSync();
     final snapshots = db.observationRecords
         .where()

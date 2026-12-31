@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import '../domain/actor.dart';
 import '../domain/models.dart';
+import '../files/path_rules.dart';
+import '../files/sftp_port.dart';
 import '../runtime/mobile_editor_actions.dart';
 import '../domain/error_presentation.dart';
 import '../ui/deck_components.dart';
@@ -15,6 +17,14 @@ import 'software_models.dart';
 import 'software_owner.dart';
 import 'software_analysis.dart';
 import 'update_prompt.dart';
+
+/// A null target is stale. An unchanged, disconnected profile has no session
+/// and may still open Files to explain how to connect.
+typedef ConfigNavigation = ({
+  ({int profileRevision, String? sessionId, int filesGeneration})? Function()
+  current,
+  ValueChanged<ConfigLink> open,
+});
 
 /// C02/C03/C04/C05/C06/C07/C08/C09/C10/C11/C12/C13/C16/C18/C19/C20/C28.
 /// Shell navigation delegates to the existing C26 owner; no commands are generated.
@@ -27,6 +37,8 @@ class SoftwareView extends StatefulWidget {
     required this.newId,
     this.onConsole,
     this.onLogs,
+    this.onConfig,
+    this.initialSoftwareId,
     this.copyText,
     this.mobilePage,
   });
@@ -45,6 +57,8 @@ class SoftwareView extends StatefulWidget {
   final String Function() newId;
   final VoidCallback? onConsole;
   final ValueChanged<String>? onLogs;
+  final ConfigNavigation? onConfig;
+  final String? initialSoftwareId;
   final Future<void> Function(String)? copyText;
   @override
   State<SoftwareView> createState() => _SoftwareViewState();
@@ -96,6 +110,14 @@ class _SoftwareViewState extends State<SoftwareView> {
   OperationFailure? _loadError, _actionError;
   final _cardCursors = <String?>[null], _historyCursors = <String?>[null];
   String? _selectedSoftwareId;
+  int _selectionGeneration = 0;
+  String? _returnId;
+  SoftwareCardView? _returnedCard;
+  // A return from Files may point past the first page. Keep those details
+  // independent of the loaded list, its cursor and its search results.
+  Iterable<SoftwareCardView> get _currentCards => _returnedCard != null
+      ? [_returnedCard!]
+      : _cards?.items.whereType<SoftwareCardView>() ?? const [];
   final _expandedEvents = <String>{};
   int _cardPage = 0, _historyPage = 0, _epoch = 0, _loadId = 0;
   String _query = '', _action = 'other', _outcome = 'unknown';
@@ -147,6 +169,7 @@ class _SoftwareViewState extends State<SoftwareView> {
   @override
   void initState() {
     super.initState();
+    _returnId = widget.initialSoftwareId;
     widget.owner.addListener(_changed);
     unawaited(_load());
   }
@@ -231,23 +254,40 @@ class _SoftwareViewState extends State<SoftwareView> {
         actor = widget.actor;
     final cardCursor = _cardCursors[_cardPage],
         historyCursor = _historyCursors[_historyPage],
-        filter = _historySoftwareId;
+        filter = _historySoftwareId,
+        returnId = _returnId;
     if (mounted) setState(() => _loading = true);
     final values = await Future.wait([
       owner.list(actor, profile, cursor: cardCursor),
       owner.history(actor, profile, softwareId: filter, cursor: historyCursor),
+      if (returnId != null) owner.get(actor, returnId),
     ]);
     if (!_current(epoch) || load != _loadId) return;
     setState(() {
       _loading = false;
       _loadError = values[0].error ?? values[1].error;
+      if (returnId != null && _returnId == returnId) {
+        final result = values[2];
+        final card = result.value?.software as SoftwareCardView?;
+        if (card != null &&
+            card.profileId == profile &&
+            card.softwareId == returnId) {
+          _returnedCard = card;
+          _selectedSoftwareId = returnId;
+        } else {
+          _resetExpansion();
+          if (result.error?.code != FailureCode.softwareNotFound) {
+            _loadError ??= result.error;
+          }
+        }
+      }
       if (values[0].ok) {
         _cards = values[0].value!.software as SoftwarePage;
-        final ids = _cards!.items
-            .whereType<SoftwareCardView>()
-            .map((card) => card.softwareId)
-            .toSet();
-        if (!ids.contains(_selectedSoftwareId)) _selectedSoftwareId = null;
+        if (!_currentCards.any(
+          (card) => card.softwareId == _selectedSoftwareId,
+        )) {
+          _resetExpansion();
+        }
       }
       if (values[1].ok) {
         _history = values[1].value!.software as SoftwarePage;
@@ -321,7 +361,7 @@ class _SoftwareViewState extends State<SoftwareView> {
           check.endpointId != profile.endpointId ||
           (card != null &&
               (check.card?.revision != card.revision ||
-                  !_cards!.items.whereType<SoftwareCardView>().any(
+                  !_currentCards.any(
                     (c) =>
                         c.softwareId == card.softwareId &&
                         c.revision == card.revision,
@@ -481,7 +521,7 @@ class _SoftwareViewState extends State<SoftwareView> {
       } else if (_showHistory) {
         _showHistory = false;
       } else {
-        _selectedSoftwareId = null;
+        _resetExpansion();
       }
     });
   }
@@ -520,12 +560,11 @@ class _SoftwareViewState extends State<SoftwareView> {
       return;
     final stillCurrent =
         !_loading &&
-        _cards?.items.whereType<SoftwareCardView>().any(
-              (item) =>
-                  item.softwareId == card.softwareId &&
-                  item.revision == card.revision,
-            ) ==
-            true;
+        _currentCards.any(
+          (item) =>
+              item.softwareId == card.softwareId &&
+              item.revision == card.revision,
+        );
     if (!stillCurrent) {
       setState(
         () => _actionError = const OperationFailure(FailureCode.conflict),
@@ -639,7 +678,10 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   void _resetExpansion() {
+    _selectionGeneration++;
     _selectedSoftwareId = null;
+    _returnId = null;
+    _returnedCard = null;
   }
 
   void _resetEventExpansion() {
@@ -686,7 +728,9 @@ class _SoftwareViewState extends State<SoftwareView> {
   }
 
   void _selectSoftware(String id) => setState(() {
-    _selectedSoftwareId = _selectedSoftwareId == id ? null : id;
+    final closing = _selectedSoftwareId == id;
+    _resetExpansion();
+    if (!closing) _selectedSoftwareId = id;
   });
 
   Widget _softwareTable(List<SoftwareCardView> cards) => _mobile
@@ -787,6 +831,78 @@ class _SoftwareViewState extends State<SoftwareView> {
     return widget.onLogs == null ? 'Журналы недоступны' : null;
   }
 
+  String? _configReason(ConfigLink link) {
+    if (!validFilePath(link.path)) return 'Путь не поддерживается в «Файлах»';
+    if (!link.matches(widget.profile, link.card)) {
+      return 'Адрес или пользователь в карточке не совпадает с профилем';
+    }
+    if (_form || _analysis || _note) return 'Сначала закройте форму';
+    if (_loadError != null) return 'Обновите список ПО';
+    if (_loading || _pending) return 'Операция выполняется';
+    return null;
+  }
+
+  Future<void> _openConfig(
+    ConfigLink link,
+    int selection,
+    ConfigNavigation navigation,
+  ) async {
+    final id = link.card.softwareId;
+    if (!mounted ||
+        _selectionGeneration != selection ||
+        _selectedSoftwareId != id ||
+        _configReason(link) != null) {
+      return;
+    }
+    final epoch = _epoch, target = navigation.current();
+    if (target == null || target.profileRevision != widget.profile.revision) {
+      setState(
+        () => _actionError = const OperationFailure(FailureCode.conflict),
+      );
+      return;
+    }
+    setState(() {
+      _pending = true;
+      _actionError = null;
+    });
+    final result = await widget.owner.get(widget.actor, id);
+    if (!_current(epoch)) return;
+    setState(() => _pending = false);
+    if (_selectionGeneration != selection || _selectedSoftwareId != id) return;
+    final latest = result.value?.software as SoftwareCardView?;
+    if (navigation.current() != target ||
+        widget.profile.revision != target.profileRevision ||
+        _configReason(link) != null ||
+        !link.matches(widget.profile, latest)) {
+      setState(() {
+        _actionError =
+            result.error ?? const OperationFailure(FailureCode.conflict);
+      });
+      return;
+    }
+    navigation.open(link);
+  }
+
+  Widget _configPath(ConfigLink link, int index) {
+    final reason = _configReason(link);
+    final selection = _selectionGeneration, navigation = widget.onConfig!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        DeckKeyValue(label: 'Конфиги', value: link.path, selectable: true),
+        DeckButton(
+          key: ValueKey(('software-config', link.card.softwareId, index)),
+          kind: DeckButtonKind.text,
+          disabledReason: reason,
+          onPressed: reason == null
+              ? () => _openConfig(link, selection, navigation)
+              : null,
+          child: const Text('Открыть'),
+        ),
+      ],
+    );
+  }
+
   Widget _softwareDetails(SoftwareCardView card) => DeckSurface(
     key: ValueKey('software-details-${card.softwareId}'),
     child: Column(
@@ -808,13 +924,17 @@ class _SoftwareViewState extends State<SoftwareView> {
               : card.card.dataPaths.join('\n'),
           selectable: true,
         ),
-        DeckKeyValue(
-          label: 'Конфиги',
-          value: card.card.configPaths.isEmpty
-              ? 'Нет сведений'
-              : card.card.configPaths.join('\n'),
-          selectable: true,
-        ),
+        if (widget.onConfig == null || card.card.configPaths.isEmpty)
+          DeckKeyValue(
+            label: 'Конфиги',
+            value: card.card.configPaths.isEmpty
+                ? 'Нет сведений'
+                : card.card.configPaths.join('\n'),
+            selectable: true,
+          )
+        else
+          for (final (index, path) in card.card.configPaths.indexed)
+            _configPath(ConfigLink(card, path), index),
         DeckKeyValue(
           label: 'Инструкция проверки обновлений для ИИ',
           value: card.card.updateInstructions ?? 'Инструкция не указана',
@@ -901,7 +1021,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         DeckButton(
           onPressed: _mobile
               ? (_pending ? null : _back)
-              : () => setState(() => _selectedSoftwareId = null),
+              : () => setState(_resetExpansion),
           child: const Text('Закрыть подробности'),
         ),
       ],
@@ -1182,7 +1302,7 @@ class _SoftwareViewState extends State<SoftwareView> {
   );
   @override
   Widget build(BuildContext context) {
-    final cards = _cards?.items.whereType<SoftwareCardView>().toList() ?? [];
+    final cards = _currentCards.toList();
     final visible = cards
         .where(
           (c) => [
@@ -1202,6 +1322,7 @@ class _SoftwareViewState extends State<SoftwareView> {
         .where((c) => c.softwareId == _selectedSoftwareId)
         .firstOrNull;
     final nested =
+        _returnedCard != null ||
         _mobile && (_form || _analysis || _showHistory || selected != null);
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

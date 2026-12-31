@@ -16,7 +16,9 @@ import '../crypto/native_crypto.dart';
 import '../storage/store_manifest.dart';
 import '../updates/unix_updates.dart';
 
+import 'catalog_import_read.dart';
 import 'native_platform.dart';
+import 'owned_work.dart';
 import 'platform_ports.dart';
 import 'update_activity.dart';
 
@@ -157,10 +159,123 @@ Future<Uint8List> unixKeyForData(
 
 Future<Uint8List> _loadKey(bool create) => Isolate.run(() => _readKey(create));
 
+Future<String?> _chooseImportFile(
+  WorkCancellation cancellation, {
+  required bool key,
+}) async {
+  final mac = Platform.isMacOS;
+  final title = key ? 'Выберите приватный ключ SSH' : 'Выберите файл серверов';
+  final process = mac
+      ? await Process.start('/usr/bin/osascript', [
+          '-e',
+          'POSIX path of (choose file with prompt "$title")',
+        ])
+      : await Process.start('/usr/bin/zenity', [
+          '--file-selection',
+          '--title=$title',
+        ]);
+  final detach = cancellation.listen(() {
+    process.kill();
+  });
+  try {
+    final (exit, output, error) = await (
+      process.exitCode,
+      process.stdout.transform(utf8.decoder).join(),
+      process.stderr.transform(const Utf8Decoder(allowMalformed: true)).join(),
+    ).wait;
+    if (cancellation.isCancelled) return null;
+    if (exit != 0) {
+      if (mac ? error.contains('(-128)') : exit == 1 && error.isEmpty)
+        return null;
+      throw const ImportFailure(ImportFailureKind.read);
+    }
+    final path = output.replaceFirst(RegExp(r'\n$'), '');
+    if (!path.startsWith('/') || path.contains(RegExp(r'[\r\n\x00]'))) {
+      throw const ImportFailure(ImportFailureKind.read);
+    }
+    return path;
+  } finally {
+    detach();
+  }
+}
+
+Future<Uint8List> _readUnixFile(
+  String path,
+  WorkCancellation token, {
+  required bool key,
+}) async {
+  final cancel = _library()
+      .lookupFunction<
+        Void Function(Pointer<Int32>),
+        void Function(Pointer<Int32>)
+      >('sd_catalog_cancel');
+  final flag = calloc<Int32>();
+  final detach = token.listen(() => cancel(flag));
+  try {
+    return await _readUnixWorker(path, flag.address, key);
+  } finally {
+    detach();
+    calloc.free(flag);
+  }
+}
+
+// Pass only the path and an address. The owner keeps the cancellation word
+// alive through worker exit. The worker opens, validates and closes one fd.
+Future<Uint8List> _readUnixWorker(String path, int flag, bool key) =>
+    Isolate.run(() {
+      final library = _library();
+      final arg = path.toNativeUtf8();
+      final line = calloc<Int32>();
+      const capacity = CatalogImportInput.maxBytes;
+      final data = calloc<Uint8>(capacity);
+      try {
+        final cancelled = Pointer<Int32>.fromAddress(flag);
+        final size = key
+            ? library.lookupFunction<
+                Int32 Function(
+                  Pointer<Utf8>,
+                  Pointer<Uint8>,
+                  Int32,
+                  Pointer<Int32>,
+                ),
+                int Function(Pointer<Utf8>, Pointer<Uint8>, int, Pointer<Int32>)
+              >('sd_import_key_read')(arg, data, capacity, cancelled)
+            : library.lookupFunction<
+                Int32 Function(
+                  Pointer<Utf8>,
+                  Pointer<Uint8>,
+                  Int32,
+                  Pointer<Int32>,
+                  Pointer<Int32>,
+                ),
+                int Function(
+                  Pointer<Utf8>,
+                  Pointer<Uint8>,
+                  int,
+                  Pointer<Int32>,
+                  Pointer<Int32>,
+                )
+              >('sd_catalog_read')(arg, data, capacity, cancelled, line);
+        if (size == -2 || size > capacity)
+          throw const ImportFailure(ImportFailureKind.bytes);
+        if (size == -3)
+          throw ImportFailure(ImportFailureKind.lineBytes, line.value);
+        if (size < 0) throw const ImportFailure(ImportFailureKind.read);
+        return Uint8List.fromList(data.asTypedList(size));
+      } finally {
+        data.asTypedList(capacity).fillRange(0, capacity, 0);
+        calloc.free(data);
+        calloc.free(line);
+        malloc.free(arg);
+      }
+    });
+
 final class UnixPlatform
     implements
         RuntimePlatform,
         PlatformKeyPickerPort,
+        PlatformImportKeyPort,
+        PlatformCatalogImportPort,
         PlatformBrowserPort,
         AutomaticUpdatePlatform {
   late final UpdateActivity updateActivity;
@@ -336,6 +451,60 @@ final class UnixPlatform
     root,
     (path) => _pathCall('sd_sync_path', path),
   );
+
+  @override
+  bool get supportsPutty => false;
+
+  @override
+  Future<Uint8List?> pickImportKey(WorkCancellation cancellation) =>
+      guardImportKey(
+        cancellation,
+        (token) => _pickImportFile(token, key: true),
+      );
+
+  @override
+  Future<CatalogImportInput?> readCatalogImport(
+    CatalogImportSource source,
+    WorkCancellation cancellation,
+  ) async {
+    if (source == CatalogImportSource.putty) {
+      throw const ImportFailure(ImportFailureKind.unsupported);
+    }
+    final bytes = await _pickImportFile(cancellation, key: false);
+    return bytes == null ? null : CatalogImportFile(bytes);
+  }
+
+  Future<Uint8List?> _pickImportFile(
+    WorkCancellation cancellation, {
+    required bool key,
+  }) async {
+    if (cancellation.isCancelled) return null;
+    try {
+      return await desktopUserDialog(
+        updateActivity,
+        () => readSelectedImportFile<String>(
+          cancellation,
+          choose: () => _chooseImportFile(cancellation, key: key),
+          read: (path, token) async {
+            final release = updateActivity.begin(UpdateBlocker.data);
+            try {
+              if (token.isCancelled) return null;
+              return await _readUnixFile(path, token, key: key);
+            } finally {
+              release();
+            }
+          },
+        ),
+      );
+    } on ImportFailure {
+      rethrow;
+    } catch (error) {
+      if (cancellation.isCancelled ||
+          (error is PlatformException && error.code == 'CANCELLED'))
+        return null;
+      throw const ImportFailure(ImportFailureKind.read);
+    }
+  }
 
   @override
   Future<Uint8List?> pickPrivateKey() =>

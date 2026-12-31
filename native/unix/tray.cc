@@ -1,4 +1,5 @@
 #include <libayatana-appindicator/app-indicator.h>
+void install_files_channel(GtkWindow* window, FlBinaryMessenger* messenger);
 static GtkWindow* desktop_window;
 static FlMethodChannel* tray;
 static gboolean connected;
@@ -57,6 +58,7 @@ static void tray_call(FlMethodChannel*, FlMethodCall* call, gpointer) {
 static void install_tray(GtkWindow* window, FlView* view) {
   desktop_window = window;
   auto messenger = fl_engine_get_binary_messenger(fl_view_get_engine(view));
+  install_files_channel(window, messenger);
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   tray = fl_method_channel_new(messenger, "ru.serverdeck/tray", FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(tray, tray_call, nullptr, nullptr);

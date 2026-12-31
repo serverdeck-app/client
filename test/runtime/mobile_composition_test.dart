@@ -26,6 +26,7 @@ import '../fixtures/domain_repository.dart';
 import 'fakes.dart';
 import '../fixtures/monitoring_harness.dart' show MonitoringHarness, mid;
 import '../profiles/profile_list_actions_test.dart' as profiles;
+import '../profiles/catalog_view_test.dart' show CatalogUi;
 import '../fixtures/sync_lifecycle.dart' show LifecycleBrowser;
 import '../sync/transport_test.dart' as wire;
 
@@ -76,6 +77,46 @@ FeatureRuntime _features(
 );
 
 void main() {
+  testWidgets('Android catalog filters apply only in the servers drawer', (
+    tester,
+  ) async {
+    final ui = CatalogUi();
+    addTearDown(ui.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: BrandTheme.dark,
+        home: Scaffold(
+          body: ProfileViewPanel(
+            controller: ui.controller,
+            pickKey: () async => null,
+            onImport: () async => fail('desktop only'),
+            capabilities: PlatformCapabilities.android,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(DeckSearch), findsNothing);
+    expect(find.text('Всего серверов: 2'), findsOneWidget);
+    await tester.tap(find.byTooltip('Открыть меню серверов'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Импорт серверов'), findsNothing);
+    expect(find.byTooltip('Группы и теги'), findsOneWidget);
+    await tester.tap(find.byTooltip('Фильтры каталога'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('web'));
+    await tester.tap(find.text('web'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Применить'));
+    await tester.tap(find.text('Применить'));
+    await tester.pumpAndSettle();
+    expect(ui.controller.visibleProfiles.single.displayName, 'Server 1');
+    await tester.tap(find.byTooltip('Закрыть меню'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DeckSearch), findsNothing);
+    expect(find.text('Всего серверов: 2'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets(
     'Android explains missing network counters while keeping all percentage trends',
     (tester) async {

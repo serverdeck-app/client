@@ -5,6 +5,7 @@ import '../connections/profile_batch.dart';
 import '../domain/actor.dart';
 import '../domain/app_operations.dart';
 import '../domain/models.dart';
+import '../profiles/catalog.dart';
 import '../profiles/endpoint_references.dart';
 import '../runtime/capability.dart';
 import '../runtime/owned_work.dart';
@@ -158,6 +159,7 @@ final class SyncApply implements RuntimeCapability {
       return root;
     });
     return crypto.decryptRoot(
+      catalogVaultId: _domain.read((r) => r.syncState.catalogVaultId),
       envelope: Uint8List.fromList(stored.manifestCiphertext),
       root: manifest.root,
       objects: manifest.objects,
@@ -275,6 +277,20 @@ final class SyncApply implements RuntimeCapability {
             !_stopped && !work.isCancelled && authority.isCurrent(),
       );
       final remote = _remote(authority, crypto, remoteRootId);
+      final previous = _domain.read(
+        (r) => r.readCatalog(profileIds: oldProfiles.keys.toSet()),
+      );
+      final catalog = authority.target.catalogSource == SyncMergeSource.local
+          ? previous.catalog
+          : remote?.catalog ?? ServerCatalog.empty();
+      if (!authority.target.matchesCatalog(catalog, local: previous.catalog))
+        throw _stale;
+      final catalogChanged = previous.catalog.payload != catalog.payload;
+      if (catalogChanged) {
+        if (previous.revision != 0) nextRevision(previous.revision);
+        domainBytes +=
+            8192 + _size(previous.catalog.toJson()) + _size(catalog.toJson());
+      }
       final remoteEntries = {
         for (final entry in remote?.entries ?? <SyncRootEntry>[])
           '${entry.kind}/${entry.id}': entry,
@@ -483,16 +499,17 @@ final class SyncApply implements RuntimeCapability {
         }
       }
       final after = profiles.values.map((p) => p.after).toList();
-      final domainChanged =
+      final recordsChanged =
           profiles.values.any((p) => p.changed) ||
           before.any((p) => !profiles.containsKey(p.profileId)) ||
           cards.values.any((p) => p.changed) ||
           oldCards.any((id) => !cards.containsKey(id));
+      final domainChanged = recordsChanged || catalogChanged;
       if (domainChanged != authority.target.needsLocalApply) throw _stale;
       if (domainChanged) {
         _domain.read((r) {
           nextRevision(r.settings.dataRevision);
-          nextRevision(r.settings.profilesListRevision);
+          if (recordsChanged) nextRevision(r.settings.profilesListRevision);
         });
       }
       _domain.read(
@@ -508,6 +525,7 @@ final class SyncApply implements RuntimeCapability {
       }
       if (authority.target.needsPublication) {
         encryptedRoot = crypto.encryptRoot(
+          catalog: authority.target.rootVersion == 2 ? catalog : null,
           snapshotId: _id(),
           revision: (authority.remoteManifest?.revision ?? 0) + 1,
           entries: selectedEntries,
@@ -565,6 +583,7 @@ final class SyncApply implements RuntimeCapability {
       final transition = await repository.prepareTransition(
         scope,
         remoteRootId: remoteRootId,
+        remoteRootVersion: remote?.version,
         pending: intent,
         consumePending: true,
         acknowledgeGeneration: authority.target.needsPublication
@@ -583,6 +602,14 @@ final class SyncApply implements RuntimeCapability {
             readyBatch.check(context);
             _retiredUpload?.check(authority, proof: true);
             final freshRemote = _remote(authority, crypto, remoteRootId);
+            final beforeCatalog = r.readCatalog();
+            if (beforeCatalog.revision != previous.revision ||
+                beforeCatalog.catalog.payload != previous.catalog.payload ||
+                (authority.target.catalogSource == SyncMergeSource.server &&
+                    (freshRemote?.catalog ?? ServerCatalog.empty()).payload !=
+                        catalog.payload)) {
+              throw _stale;
+            }
             if (freshRemote != null)
               _validateCachedRoot(authority, crypto, freshRemote);
             _validateCachedRoot(authority, crypto, targetRoot);
@@ -612,7 +639,8 @@ final class SyncApply implements RuntimeCapability {
               final next = profiles[old.profileId];
               if (next == null || next.credentialChanged)
                 r.deleteCredential(old.credentialId);
-              if (next == null) r.deleteProfile(old.profileId);
+              if (next == null)
+                r.deleteProfile(old.profileId, replacingCatalog: true);
             }
             for (final plan in profiles.values) {
               if (plan.credentialChanged) {
@@ -677,14 +705,16 @@ final class SyncApply implements RuntimeCapability {
                 content.dispose();
               }
             }
+            r.replaceCatalog(catalog, previous: beforeCatalog);
             if (domainChanged) {
-              r.putSettings(
-                r.settings
-                  ..dataRevision = nextRevision(r.settings.dataRevision)
-                  ..profilesListRevision = nextRevision(
-                    r.settings.profilesListRevision,
-                  ),
-              );
+              final settings = r.settings;
+              settings.dataRevision = nextRevision(settings.dataRevision);
+              if (recordsChanged) {
+                settings.profilesListRevision = nextRevision(
+                  settings.profilesListRevision,
+                );
+              }
+              r.putSettings(settings);
             }
             return MutationValue(
               entityId: identity.vaultId,
@@ -693,6 +723,8 @@ final class SyncApply implements RuntimeCapability {
           }),
         ),
       );
+    } on SyncUnsupportedContentVersion {
+      rethrow;
     } on OperationFailure {
       rethrow;
     } on WorkCancelled {

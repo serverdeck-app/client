@@ -81,6 +81,7 @@ class _Harness {
     await stage(10);
     await sync.acknowledge(
       fence,
+      rootVersion: 1,
       rootId: uuid(10),
       commitId: uuid(12),
       revision: 1,
@@ -105,6 +106,7 @@ class _Harness {
   }) => sync.prepareTransition(
     scope,
     remoteRootId: remote,
+    remoteRootVersion: remote == null ? null : 1,
     pending: pending,
     consumePending: consume,
     acknowledgeGeneration: ack ?? domain.state.syncState.ackGeneration,
@@ -398,6 +400,7 @@ void main() {
     );
     await recreated.acknowledge(
       h.fence,
+      rootVersion: 1,
       rootId: uuid(20),
       commitId: uuid(22),
       revision: 1,
@@ -444,6 +447,7 @@ void main() {
     scope.dispose();
     await h.sync.acknowledge(
       h.fence,
+      rootVersion: 1,
       rootId: uuid(40),
       commitId: uuid(42),
       revision: 3,

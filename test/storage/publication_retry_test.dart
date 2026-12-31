@@ -1,11 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:serverdeck/storage/store_manifest.dart';
 import 'package:serverdeck/storage/workspace_store.dart';
 
 import '../fixtures/fake_store_backend.dart';
-
-import 'package:serverdeck/storage/store_manifest.dart';
 
 void main() {
   for (final failure in ['beforeRename', 'afterRename', 'afterCurrent']) {
@@ -37,6 +37,11 @@ void main() {
             final id = path.substring('data/publish/'.length);
             publication ??= id;
             expect(id, publication);
+            expect(path, 'data/publish/$id');
+            final fields = jsonDecode(utf8.decode(bytes)) as Map;
+            expect(fields['publicationVersion'], 3);
+            expect(fields['formatVersion'], 2);
+            expect(fields['storeId'], id);
             if (calls == 1 && failure == 'beforeRename')
               throw const StoreFailure('STORAGE_IO');
             final stage = Directory('${root.path}/data/staging-$id');

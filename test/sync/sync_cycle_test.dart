@@ -4,6 +4,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/sync/sync_cycle.dart';
+import 'package:serverdeck/sync/sync_crypto.dart';
+import 'package:serverdeck/sync/sync_json.dart';
+import 'package:serverdeck/sync/sync_wire.dart' show SyncHead;
 import 'package:serverdeck/sync/sync_apply.dart';
 import 'package:serverdeck/sync/sync_atomic_apply.dart';
 import 'package:serverdeck/sync/sync_owner.dart';
@@ -14,8 +17,10 @@ import 'package:serverdeck/sync/sync_transport.dart';
 import '../fixtures/feature_harness.dart';
 import '../fixtures/software_card.dart';
 import '../fixtures/sync_cycle.dart';
+import '../fixtures/sync_catalog.dart';
 import '../fixtures/sync_merge.dart';
 import 'device_auth_test.dart' as auth;
+import 'crypto_test.dart' show seal;
 import 'credential_transfer_test.dart' show Inspector;
 import 'transport_test.dart' as wire;
 
@@ -35,6 +40,376 @@ void main() {
     domain.credentials.clear();
     domain.softwareCards.clear();
     domain.syncState.syncGeneration = 0;
+  }
+
+  for (final future in [true, false]) {
+    test(
+      'authenticated root with ${future ? 'unknown version' : 'orphan membership'} preserves old base',
+      () async {
+        emptyDevice();
+        final before = syncCatalog(group: 'retained');
+        await h.cloud([], catalog: before);
+        await h.cycle.resume();
+        final domain = h.apply.feature.repository;
+        final oldBase = domain.state.syncState.baseRootId;
+        final manifest = await h.cloud([], catalog: syncCatalog());
+        final data = h.readCloud().toJson();
+        if (future) {
+          data['version'] = 3;
+          data['unknown'] = true;
+        } else {
+          data['catalog'] = syncCatalog(
+            group: 'bad-link',
+            profile: mergeId(80),
+          ).toJson();
+        }
+        final encrypted = seal(
+          h.apply.crypto.deriveRootKey(manifest.snapshotId),
+          syncRootAad(
+            h.apply.fence.identity,
+            manifest.snapshotId,
+            manifest.revision,
+            manifest.objects,
+          ),
+          canonicalSyncJson(data),
+        );
+        final hash = syncSha256(encrypted);
+        h.server.blobs[hash] = encrypted;
+        h.server.head = SyncHead.parse({
+          'vault_id': manifest.vaultId,
+          'revision': manifest.revision,
+          'manifest': {
+            ...manifest.toJson(),
+            'root': {'sha256': hash, 'bytes': encrypted.length},
+          },
+        }, vaultId: manifest.vaultId);
+        await h.cycle.retry();
+        expect(h.cycle.view.phase, SyncCyclePhase.error);
+        expect(
+          h.cycle.view.errorCode,
+          future ? 'CONTENT_UPDATE_REQUIRED' : 'INVALID_ARGUMENT',
+        );
+        expect(domain.state.syncState.baseRootId, oldBase);
+        expect(domain.state.syncState.catalogVaultId, manifest.vaultId);
+        expect(domain.state.catalog!.payload, before.payload);
+        expect(h.server.publications, 0);
+      },
+    );
+  }
+
+  test('existing pending v1 completes before newer local groups request a v2 upgrade', () async {
+    final intent = h.pending;
+    final domain = h.apply.feature.repository;
+    await editCatalog(domain, syncCatalog(group: 'new'));
+    await h.cycle.resume();
+    expect(h.cycle.view.phase, SyncCyclePhase.consent);
+    expect(h.server.publications, 1);
+    expect(h.readCloud().version, 1);
+    expect(domain.state.syncState.baseRootId, intent.rootId);
+    expect(domain.state.syncState.ackGeneration, intent.sourceGeneration);
+    expect(domain.state.syncState.catalogVaultId, isNull);
+    expect(
+      h.cycle.view.preview!.upgradesCatalog(SyncMergeChoice.automatic),
+      isTrue,
+    );
+  });
+
+  test(
+    'CAS failure while upgrading v1 requires fresh approval for the new head',
+    () async {
+      emptyDevice();
+      final domain = h.apply.feature.repository;
+      await h.cloud([]);
+      await h.cycle.resume();
+      await h.cycle.confirm(h.cycle.view.preview!, SyncMergeChoice.automatic);
+      await editCatalog(domain, syncCatalog(tag: 'pending'));
+      await h.cycle.retry();
+      final oldApproval = h.cycle.view.preview!;
+      h.server.beforeCommit = (_) async {
+        if (h.server.leases.isNotEmpty) {
+          h.server.beforeCommit = null;
+          await h.cloud([]);
+        }
+      };
+      await h.cycle.confirm(oldApproval, SyncMergeChoice.automatic);
+      expect(h.cycle.view.phase, SyncCyclePhase.offlinePending);
+      expect(h.server.publications, 0);
+      final oldIntent = h.pending.rootId;
+      h.apply.feature.clock.advance(const Duration(seconds: 5));
+      await turns();
+      expect(h.cycle.view.phase, SyncCyclePhase.consent);
+      expect(
+        h.cycle.view.preview!.upgradesCatalog(SyncMergeChoice.automatic),
+        isTrue,
+      );
+      expect(h.server.cancels, isEmpty);
+      expect(h.pending.rootId, oldIntent);
+      expect(domain.state.syncState.catalogVaultId, isNull);
+      await expectLater(
+        h.cycle.confirm(oldApproval, SyncMergeChoice.automatic),
+        throwsA(featureFailure(FailureCode.conflict)),
+      );
+      await h.cycle.confirm(h.cycle.view.preview!, SyncMergeChoice.automatic);
+      expect(h.server.publications, 1);
+      expect(h.server.cancels, [oldIntent]);
+      expect(h.readCloud().version, 2);
+    },
+  );
+
+  test('catalog-only v2 download is silent, clearing its final tag still publishes v2', () async {
+    emptyDevice();
+    final catalog = syncCatalog(tag: 'prod');
+    final manifest = await h.cloud([], catalog: catalog);
+    await h.cycle.resume();
+    final domain = h.apply.feature.repository;
+    expect(h.cycle.view.phase, SyncCyclePhase.synced);
+    expect(h.server.publications, 0);
+    expect(domain.state.catalog!.payload, catalog.payload);
+    expect(domain.state.syncState.catalogVaultId, manifest.vaultId);
+    expect(manifest.objects, isEmpty);
+    expect(manifest.toJson().toString(), isNot(contains('prod')));
+    await editCatalog(domain, syncCatalog());
+    await h.cycle.retry();
+    expect(h.cycle.view.phase, SyncCyclePhase.synced);
+    expect(h.server.publications, 1);
+    expect(h.readCloud().version, 2);
+    expect(h.readCloud().catalog.isEmpty, isTrue);
+    await h.cloud([]);
+    await h.cycle.retry();
+    expect(h.cycle.view.phase, SyncCyclePhase.error);
+    expect(domain.state.syncState.baseRevision, 2);
+    expect(domain.state.syncState.catalogVaultId, manifest.vaultId);
+  });
+
+  for (final lowSpace in [false, true]) {
+    test(
+      'missing v2 cache rows are reserved from the identical head before a tag edit publishes (low space: $lowSpace)',
+      () async {
+        emptyDevice();
+        final domain = h.apply.feature.repository;
+        final manifest = await h.cloud([
+          mergeProfile(10),
+          mergeCard(20, 10),
+        ], catalog: syncCatalog(tag: 'before', profile: mergeId(10)));
+        await h.cycle.resume();
+        final base = domain.state.syncState.baseRootId;
+        domain.state.syncObjects.clear();
+        h.server.downloads.clear();
+        final renamed = syncCatalog(tag: 'renamed', profile: mergeId(10));
+        await editCatalog(domain, renamed);
+        final generation = domain.state.syncState.syncGeneration;
+        if (lowSpace) {
+          h.apply.free =
+              syncMinFreeBytes +
+              2 * manifest.objects.fold<int>(0, (sum, ref) => sum + ref.bytes) -
+              1;
+          await h.cycle.retry();
+          expect(h.cycle.view.errorCode, 'RESOURCE_EXHAUSTED');
+          expect(h.server.downloads, isEmpty);
+          expect(domain.state.syncObjects, isEmpty);
+          expect(domain.state.syncState.baseRootId, base);
+          expect(domain.state.syncState.catalogVaultId, manifest.vaultId);
+          expect(domain.state.syncState.ackGeneration, lessThan(generation));
+          expect(domain.state.catalog!.payload, renamed.payload);
+          h.apply.free = syncMinFreeBytes * 2;
+        }
+        h.server.beforeRead = (seen, ref) async {
+          expect(seen.snapshotId, manifest.snapshotId);
+          expect(domain.state.syncState.baseRootId, base);
+          for (final object in manifest.objects) {
+            final key = h.apply.fence.identity.objectKey(object.sha256);
+            expect(domain.state.syncObjects[key]?.reservedLength, object.bytes);
+          }
+        };
+        await h.cycle.retry();
+        expect(
+          h.cycle.view.phase,
+          SyncCyclePhase.synced,
+          reason: h.cycle.view.errorCode,
+        );
+        expect(
+          h.server.downloads,
+          unorderedEquals(manifest.objects.map((ref) => ref.sha256)),
+        );
+        expect(h.server.publications, 1);
+        expect(h.readCloud().catalog.payload, renamed.payload);
+        expect(domain.state.syncState.baseRevision, 2);
+        expect(domain.state.syncState.catalogVaultId, manifest.vaultId);
+        expect(domain.state.syncState.ackGeneration, generation);
+      },
+    );
+  }
+
+  test('reservation repair rechecks the verified v2 manifest after probing disk space', () async {
+    emptyDevice();
+    final catalog = syncCatalog(tag: 'before', profile: mergeId(10));
+    final manifest = await h.cloud([mergeProfile(10)], catalog: catalog);
+    await h.cycle.resume();
+    final domain = h.apply.feature.repository;
+    final base = domain.state.syncState.baseRootId;
+    domain.state.syncObjects.clear();
+    h.server.downloads.clear();
+    h.apply.probe = () async {
+      domain.state.syncRoots[base]!.snapshotId = featureId(990011);
+      return h.apply.free;
+    };
+    await h.cycle.retry();
+    expect(h.cycle.view.errorCode, 'CONFLICT');
+    expect(h.server.downloads, isEmpty);
+    expect(domain.state.syncObjects, isEmpty);
+    expect(domain.state.syncState.baseRootId, base);
+    expect(domain.state.syncState.catalogVaultId, manifest.vaultId);
+    expect(domain.state.catalog!.payload, catalog.payload);
+    expect(h.server.publications, 0);
+  });
+
+  test('missing v2 base objects cannot allow a v1 downgrade', () async {
+    emptyDevice();
+    final manifest = await h.cloud([
+      mergeProfile(10),
+    ], catalog: syncCatalog(group: 'project', profile: mergeId(10)));
+    await h.cycle.resume();
+    final domain = h.apply.feature.repository;
+    domain.state.syncObjects.clear();
+    await h.cloud([]);
+    await h.cycle.retry();
+    expect(h.cycle.view.phase, SyncCyclePhase.error);
+    expect(domain.state.syncState.baseRevision, 1);
+    expect(domain.state.syncState.catalogVaultId, manifest.vaultId);
+    expect(domain.state.profiles.keys, [mergeId(10)]);
+  });
+
+  test('v1 with a full base still needs a fresh v2 approval after rename or cancellation', () async {
+    await h.cycle.resume();
+    final domain = h.apply.feature.repository;
+    expect(h.readCloud().version, 1);
+    await editCatalog(domain, syncCatalog(group: 'empty'));
+    await h.cycle.retry();
+    expect(h.cycle.view.phase, SyncCyclePhase.consent);
+    final old = h.cycle.view.preview!;
+    expect(old.upgradesCatalog(SyncMergeChoice.automatic), isTrue);
+    await editCatalog(domain, syncCatalog(group: 'renamed'));
+    await turns();
+    await expectLater(
+      h.cycle.confirm(old, SyncMergeChoice.automatic),
+      throwsA(featureFailure(FailureCode.conflict)),
+    );
+    await h.cycle.retry();
+    h.cycle.cancelPreview();
+    expect(domain.state.syncState.pendingRootId, isNull);
+    expect(domain.state.syncState.catalogVaultId, isNull);
+    expect(h.readCloud().version, 1);
+    await h.cycle.retry();
+    final fresh = h.cycle.view.preview!;
+    await h.cycle.confirm(fresh, SyncMergeChoice.automatic);
+    expect(h.readCloud().catalog.payload, domain.state.catalog!.payload);
+    expect(
+      domain.state.syncState.catalogVaultId,
+      h.apply.fence.identity.vaultId,
+    );
+    expect(h.server.publications, 2);
+  });
+
+  test('FR-924 fresh first export compares catalog contents even with matching counts', () async {
+    emptyDevice();
+    final domain = h.apply.feature.repository;
+    await editCatalog(domain, syncCatalog(tag: 'first'));
+    await h.cycle.resume();
+    final preview = h.cycle.view.preview!;
+    domain.state.settings.dataRevision++;
+    domain.state.catalog!.payload = syncCatalog(tag: 'second').payload;
+    await h.cycle.confirm(preview, SyncMergeChoice.automatic);
+    expect(h.server.leases, isEmpty);
+    expect(domain.state.syncState.pendingRootId, isNull);
+  });
+
+  test('a lost catalog-only commit response is recovered from the original pending intent', () async {
+    emptyDevice();
+    final domain = h.apply.feature.repository;
+    await editCatalog(domain, syncCatalog(tag: 'one'));
+    h.server.loseResponses = 1;
+    await h.cycle.resume();
+    await h.cycle.confirm(h.cycle.view.preview!, SyncMergeChoice.automatic);
+    expect(h.cycle.view.phase, SyncCyclePhase.offlinePending);
+    expect(domain.state.syncState.catalogVaultId, isNull);
+    expect(domain.state.syncState.pendingRootId, isNotNull);
+    expect(h.readCloud().catalog.payload, syncCatalog(tag: 'one').payload);
+    await editCatalog(domain, syncCatalog(tag: 'two'));
+    h.apply.feature.clock.advance(const Duration(seconds: 5));
+    await turns();
+    expect(h.cycle.view.phase, SyncCyclePhase.synced);
+    expect(
+      domain.state.syncState.catalogVaultId,
+      h.apply.fence.identity.vaultId,
+    );
+    expect(h.readCloud().catalog.payload, syncCatalog(tag: 'two').payload);
+    expect(h.server.publications, 2);
+  });
+
+  for (final (device, desktop) in ['windows', 'macos', 'ubuntu'].indexed) {
+    test(
+      'synthetic $desktop and Android devices share a project, move, tag and deletion',
+      () async {
+        emptyDevice();
+        final domain = h.apply.feature.repository;
+        final identity = h.apply.fence.identity;
+        final peer = SyncCrypto(
+          identity: SyncIdentity(
+            serviceOrigin: identity.serviceOrigin,
+            accountId: identity.accountId,
+            vaultId: identity.vaultId,
+            deviceId: featureId(9001 + device),
+          ),
+          rootKey: Uint8List(32),
+        );
+        addTearDown(peer.dispose);
+        final id = mergeId(100 + device);
+        final project = syncCatalog(group: desktop, profile: id);
+        await h.cloud(
+          [mergeProfile(100 + device)],
+          catalog: project,
+          writer: peer,
+        );
+        await h.cycle.resume();
+        expect(domain.state.catalog!.payload, project.payload);
+        final mobile = syncCatalog(tag: 'android', profile: id);
+        await editCatalog(domain, mobile);
+        await h.cycle.retry();
+        expect(h.readCloud(reader: peer).catalog.payload, mobile.payload);
+        final local = syncCatalog(tag: 'renamed', profile: id);
+        await editCatalog(domain, local);
+        final cloud = syncCatalog(tag: 'other', profile: id);
+        await h.cloud(
+          [mergeProfile(100 + device)],
+          catalog: cloud,
+          writer: peer,
+        );
+        await h.cycle.retry();
+        expect(h.cycle.view.phase, SyncCyclePhase.conflict);
+        final old = h.cycle.view.preview!;
+        h.cycle.cancelPreview();
+        expect(domain.state.catalog!.payload, local.payload);
+        expect(h.readCloud(reader: peer).catalog.payload, cloud.payload);
+        await expectLater(
+          h.cycle.confirm(old, SyncMergeChoice.server),
+          throwsA(featureFailure(FailureCode.conflict)),
+        );
+        await h.cycle.retry();
+        await h.cycle.confirm(h.cycle.view.preview!, SyncMergeChoice.server);
+        expect(domain.state.catalog!.payload, cloud.payload);
+        await h.cloud(
+          [],
+          catalog: syncCatalog(tag: 'other'),
+          writer: peer,
+        );
+        await h.cycle.retry();
+        expect(domain.state.profiles, isEmpty);
+        expect(
+          domain.state.catalog!.payload,
+          syncCatalog(tag: 'other').payload,
+        );
+      },
+    );
   }
 
   for (final localEdit in [false, true]) {

@@ -7,6 +7,8 @@ import 'fake_store_backend.dart' show copySettings, copySecurity;
 
 /// Snapshot model for owner unit tests. Does not load an Isar engine.
 final class MemoryDomain {
+  CatalogRecord? catalog;
+  CatalogRecord? extraCatalog;
   SyncStateRecord syncState = SyncStateRecord();
   SyncSecretRecord syncSecrets = SyncSecretRecord();
   final syncRoots = <String, SyncRootRecord>{};
@@ -26,6 +28,8 @@ final class MemoryDomain {
   final receipts = <(String, String), MutationReceipt>{};
   final histories = <String, MonitoringHistoryRecord>{};
   MemoryDomain clone({bool shareUnchangedRecords = false}) => MemoryDomain()
+    ..catalog = copyCatalog(catalog)
+    ..extraCatalog = copyCatalog(extraCatalog)
     ..syncState = copySyncState(syncState)
     ..syncSecrets = copySyncSecrets(syncSecrets)
     ..syncRoots.addAll(
@@ -414,6 +418,22 @@ final class _MemoryRecords implements DomainTransaction {
       (_, v) => v.endedAt != null && v.endedAt! <= through,
     );
     return count - operationCount();
+  }
+
+  @override
+  CatalogRecord? get catalogRecord {
+    check();
+    return checkedCatalogRecord([
+      ?copyCatalog(state.catalog),
+      ?copyCatalog(state.extraCatalog),
+    ]);
+  }
+
+  @override
+  void putCatalog(CatalogRecord value) {
+    write('catalog');
+    state.catalog = copyCatalog(value);
+    domainChanged = true;
   }
 
   @override
@@ -896,9 +916,10 @@ final class _MemoryRecords implements DomainTransaction {
   }
 
   @override
-  void deleteProfile(String id) {
+  void deleteProfile(String id, {bool replacingCatalog = false}) {
     write('delete profile');
     checkOperationDeletion(id);
+    if (!replacingCatalog) removeCatalogMember(id);
     final count = state.checks.length + state.observations.length;
     state.checks.removeWhere((_, v) => v.profileId == id);
     state.observations.removeWhere((_, v) => v.profileId == id);
@@ -954,8 +975,16 @@ Profile copyProfile(Profile p) => Profile()
   ..createdAt = p.createdAt
   ..updatedAt = p.updatedAt;
 
+CatalogRecord? copyCatalog(CatalogRecord? value) => value == null
+    ? null
+    : (CatalogRecord()
+        ..id = value.id
+        ..catalogRevision = value.catalogRevision
+        ..payload = value.payload);
+
 SyncStateRecord copySyncState(SyncStateRecord value) => SyncStateRecord()
   ..id = value.id
+  ..catalogVaultId = value.catalogVaultId
   ..serviceOrigin = value.serviceOrigin
   ..accountId = value.accountId
   ..deviceId = value.deviceId

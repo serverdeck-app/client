@@ -15,6 +15,9 @@ final class SyncDisconnectPreview {
     this._profiles,
     this.profileCount,
     this.cardCount,
+    this.groupCount,
+    this.tagCount,
+    this.memberCount,
     this.pendingChanges,
     this.activeRoots,
     this.detachedRoots,
@@ -27,6 +30,8 @@ final class SyncDisconnectPreview {
   final Map<String, int> _profiles;
   bool _used = false;
   final int profileCount, cardCount, pendingChanges, activeRoots, detachedRoots;
+  final int? groupCount, tagCount, memberCount;
+  bool get catalogAvailable => groupCount != null;
   final SyncServiceOrigin? nextOrigin;
   SyncIdentity get identity => _fence.identity;
   bool get requiresPreviousResolution => activeRoots > 0 && detachedRoots > 0;
@@ -102,8 +107,9 @@ final class SyncAccountLifecycle implements RuntimeCapability {
       throw const SyncTransportCancelled();
   }
 
-  String _stamp(DomainRead r) {
+  String _stamp(DomainRead r, {bool includeCatalog = false}) {
     final s = r.syncState,
+        catalog = includeCatalog ? r.catalogRecord : null,
         roots = r.syncRoots()..sort((a, b) => a.rootId.compareTo(b.rootId));
     if (r.syncRootCount() > 6 || roots.length != r.syncRootCount())
       throw _disconnectStorage;
@@ -114,7 +120,10 @@ final class SyncAccountLifecycle implements RuntimeCapability {
         s.accountId,
         s.deviceId,
         s.vaultId,
+        s.catalogVaultId,
       ],
+      if (catalog != null)
+        'catalog': [catalog.catalogRevision, catalog.payload],
       'versions': [s.syncGeneration, s.ackGeneration, s.baseRevision],
       'roots': [
         s.baseRootId,
@@ -154,7 +163,7 @@ final class SyncAccountLifecycle implements RuntimeCapability {
     domain.read((r) {
       if (!(fence ?? preview._fence).matches(r.syncState) ||
           r.settings.dataRevision != preview._dataRevision ||
-          _stamp(r) != preview._stamp)
+          _stamp(r, includeCatalog: preview.catalogAvailable) != preview._stamp)
         throw _disconnectConflict;
     });
   }
@@ -177,16 +186,31 @@ final class SyncAccountLifecycle implements RuntimeCapability {
               syncMaxInteger - (needsBarrier ? 2 : 1))
             throw const OperationFailure(FailureCode.resourceExhausted);
           final roots = r.syncRoots();
+          ServerCatalog? catalog;
+          try {
+            catalog = r
+                .readCatalog(
+                  profileIds: {for (final p in profiles) p.profileId},
+                )
+                .catalog;
+          } on OperationFailure catch (error) {
+            // Stopping authorization must remain possible when only the
+            // catalog is damaged. This preview can never authorize a clear.
+            if (error.code != FailureCode.storageUnavailable) rethrow;
+          }
           return SyncDisconnectPreview._(
             this,
             fence,
             r.settings.dataRevision,
-            _stamp(r),
+            _stamp(r, includeCatalog: catalog != null),
             Map.unmodifiable({
               for (final p in profiles) p.profileId: p.profileRevision,
             }),
             profiles.length,
             r.softwareCardCount(),
+            catalog?.groups.length,
+            catalog?.tags.length,
+            catalog?.members.length,
             state.syncGeneration - state.ackGeneration,
             roots.where((r) => r.role != 'detached').length,
             roots.where((r) => r.role == 'detached').length,
@@ -321,12 +345,17 @@ final class SyncAccountLifecycle implements RuntimeCapability {
           _source(preview);
           if (!clear && preview.requiresPreviousResolution && !discardPrevious)
             throw _disconnectConflict;
-          if (clear && preview.profileCount > 0) {
+          if (clear) {
+            if (!preview.catalogAvailable) throw _disconnectStorage;
             domain.read((r) {
+              final catalog = r.readCatalog();
+              if (preview.profileCount == 0 && catalog.catalog.isEmpty) return;
               if (r.operations(activeOnly: true).isNotEmpty ||
                   r.updateChecks(activeOnly: true).isNotEmpty)
                 throw _disconnectConflict;
               nextRevision(r.settings.dataRevision);
+              if (!catalog.catalog.isEmpty) nextRevision(catalog.revision);
+              if (preview.profileCount == 0) return;
               nextRevision(r.settings.profilesListRevision);
               EndpointReferences.validateBatch(
                 r,
@@ -448,6 +477,7 @@ final class SyncAccountLifecycle implements RuntimeCapability {
                   nextOrigin: preview.nextOrigin?.value,
                 );
                 if (clear) {
+                  final previous = r.readCatalog();
                   EndpointReferences.reconcile(
                     r,
                     before: before,
@@ -455,16 +485,21 @@ final class SyncAccountLifecycle implements RuntimeCapability {
                   );
                   for (final profile in before) {
                     r.deleteCredential(profile.credentialId);
-                    r.deleteProfile(profile.profileId);
+                    r.deleteProfile(profile.profileId, replacingCatalog: true);
                   }
-                  if (before.isNotEmpty) {
-                    r.putSettings(
-                      r.settings
-                        ..dataRevision = nextRevision(r.settings.dataRevision)
-                        ..profilesListRevision = nextRevision(
-                          r.settings.profilesListRevision,
-                        ),
-                    );
+                  final catalogChanged = r.replaceCatalog(
+                    ServerCatalog.empty(),
+                    previous: previous,
+                  );
+                  if (before.isNotEmpty || catalogChanged) {
+                    final settings = r.settings;
+                    settings.dataRevision = nextRevision(settings.dataRevision);
+                    if (before.isNotEmpty) {
+                      settings.profilesListRevision = nextRevision(
+                        settings.profilesListRevision,
+                      );
+                    }
+                    r.putSettings(settings);
                   }
                 }
                 return MutationValue(

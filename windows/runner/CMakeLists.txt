@@ -10,6 +10,7 @@ add_library(${BINARY_NAME} SHARED
   "flutter_window.cpp"
   "host_main.cpp"
   "platform_channel.cpp"
+  "files_channel.cpp"
   "update_runtime.cpp"
   "../../native/bootstrap/security.cpp"
   "../../native/bootstrap/service_page.cpp"

@@ -9,6 +9,12 @@ final class WorkCancelled implements Exception {
 }
 
 final class WorkCancellation {
+  WorkCancellation({this.trackCleanup});
+
+  /// Register physical completion with the owner when an operation can
+  /// report cancellation before its resources have actually been released.
+  final void Function(Future<void>)? trackCleanup;
+
   bool _cancelled = false;
   final Set<void Function()> _listeners = {};
   bool get isCancelled => _cancelled;

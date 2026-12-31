@@ -200,9 +200,9 @@ class WorkspaceStore implements RuntimeStore {
       opened = await _openAt(path);
       final settings = _validateSettings(await opened.appSettings.get(1));
       _validateSecurity(await opened.securityStates.get(1));
-      // Earlier clients reject publication 2 before opening Isar. Install
-      // this guard durably before any transaction can write linked blocks.
-      if (manifest.requiresBlockGuard) {
+      // Exclude older writers before any transaction can write linked
+      // blocks or change a profile referenced by the catalog.
+      if (manifest.requiresPublicationGuard) {
         await flushAtomic('data/CURRENT.json', manifest.encode());
       }
       settings.lastSuccessfulOpenAt = DateTime.now()

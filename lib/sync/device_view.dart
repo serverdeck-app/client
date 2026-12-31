@@ -209,6 +209,7 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
     final preview = _preview;
     if (preview == null ||
         !_consent ||
+        (_clear && !preview.catalogAvailable) ||
         (!_clear && preview.requiresPreviousResolution && !_discard))
       return;
     final clear = _clear, discard = _discard, intent = _intent;
@@ -441,6 +442,15 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
               Text(
                 'Серверов: ${preview.profileCount}; карточек ПО: ${preview.cardCount}',
               ),
+              if (preview.catalogAvailable)
+                Text(
+                  'Групп: ${preview.groupCount}, тегов: ${preview.tagCount}, серверов с назначениями: ${preview.memberCount}',
+                )
+              else
+                const DeckNotice(
+                  message: 'Каталог серверов недоступен. Проверить его состав не удалось, поэтому очистка отключена. Локальные данные останутся без изменений.',
+                  tone: DeckTone.warning,
+                ),
               Text(
                 'Ожидающих изменений: ${preview.pendingChanges}; активных копий: ${preview.activeRoots}; старых копий: ${preview.detachedRoots}',
               ),
@@ -474,13 +484,14 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
                 const Text(
                   'Сохранённая копия остаётся локально. В новом аккаунте потребуется отдельный план и согласие на импорт. После сброса нужен новый ключ; старые зашифрованные копии не переносятся.',
                 ),
-              const Text(
-                'Дополнительно · удаление данных с этого устройства необязательно',
-              ),
+              if (preview.catalogAvailable)
+                const Text(
+                  'Дополнительно · удаление данных с этого устройства необязательно',
+                ),
               CheckboxListTile(
                 key: const ValueKey('sync-clear-local'),
                 value: _clear,
-                onChanged: ready
+                onChanged: ready && preview.catalogAvailable
                     ? (value) => setState(() {
                         _clear = value ?? false;
                         _discard = false;
@@ -488,12 +499,12 @@ class _SyncDeviceViewState extends State<SyncDeviceView> {
                       })
                     : null,
                 title: const Text(
-                  'Удалить с устройства профили SSH, пароли, приватные ключи, карточки ПО и связанные данные',
+                  'Удалить с устройства профили SSH, пароли, приватные ключи, карточки ПО, группы, теги и связанные данные',
                 ),
               ),
               if (_clear)
                 const DeckNotice(
-                  message: 'Локальные SSH-подключения будут закрыты; профили, пароли, приватные ключи, карточки и их история удалятся с этого устройства. Данные сервиса и других устройств не удаляются.',
+                  message: 'Локальные SSH-подключения будут закрыты. Профили, пароли, приватные ключи, карточки, их история, группы, теги и назначения удалятся с этого устройства. Данные сервиса и других устройств не удаляются.',
                   tone: DeckTone.warning,
                 ),
               if (preview.requiresPreviousResolution && !_clear)

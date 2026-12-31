@@ -8,6 +8,7 @@ import 'runtime_coordinator.dart';
 import 'feature_runtime.dart';
 import '../profiles/profile_controller.dart';
 import '../profiles/profile_view.dart';
+import '../profiles/import_view.dart';
 import '../mcp/settings_controller.dart';
 import '../mcp/codex_connect.dart';
 import 'application_settings_view.dart';
@@ -132,6 +133,7 @@ class _RuntimeViewState extends State<RuntimeView> with WidgetsBindingObserver {
     if (f == null || !runtime.acceptsOperations) return;
     _profiles ??= ProfileController(
       operations: f.operations,
+      catalogOperations: f.operations.catalog,
       actor: f.actors.ui,
       newId: FeatureRuntime.newId,
       updateActivity: f.updateActivity,
@@ -302,6 +304,48 @@ class _RuntimeViewState extends State<RuntimeView> with WidgetsBindingObserver {
     },
   );
 
+  Future<void> _openImport() async {
+    final f = widget.features;
+    final session = _applicationSettings;
+    if (f == null ||
+        session.isOpen ||
+        _restartPrompt != null ||
+        !runtime.acceptsOperations)
+      return;
+    try {
+      final wizard = await f.catalog.openImport(f.actors.ui);
+      try {
+        if (!mounted ||
+            !identical(session, _applicationSettings) ||
+            !runtime.acceptsOperations ||
+            _restartPrompt != null)
+          return;
+        await session.show(
+          context,
+          title: 'Импорт серверов',
+          updateActivity: f.updateActivity,
+          child: ImportView(controller: wizard),
+          onChanged: () {
+            if (mounted && identical(session, _applicationSettings))
+              _syncMonitoring();
+          },
+        );
+      } finally {
+        wizard.dispose();
+      }
+    } catch (_) {
+      if (mounted && identical(session, _applicationSettings)) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Не удалось открыть импорт. Обновите список серверов и повторите попытку.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _openApplicationSettings() async {
     if (_applicationSettings.isOpen ||
         _restartPrompt != null ||
@@ -453,6 +497,8 @@ class _RuntimeViewState extends State<RuntimeView> with WidgetsBindingObserver {
     if (runtime.acceptsOperations && _profiles != null) {
       return ProfileViewPanel(
         controller: _profiles!,
+        files: widget.features!.files,
+        onImport: widget.features!.catalog.supportsImport ? _openImport : null,
         pickKey: widget.features!.keyPicker.pickPrivateKey,
         capabilities: widget.capabilities,
         monitoring: _monitoring,

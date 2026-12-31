@@ -9,7 +9,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-internal class NativePicker(private val activity: Activity, private val main: Handler) {
+internal class NativePicker(private val activity: Activity, private val main: Handler, private val gate: PickerGate) {
     private class Pick(val ticket: PickTicket, val reply: NativeReply) {
         val code get() = ticket.code
         val cancelled get() = ticket.cancelled
@@ -21,7 +21,6 @@ internal class NativePicker(private val activity: Activity, private val main: Ha
     private val reader = Executors.newSingleThreadExecutor { r -> Thread(r, "ServerDeck-key-reader").apply { isDaemon = true } }
     private val closer = Executors.newSingleThreadExecutor { r -> Thread(r, "ServerDeck-key-close").apply { isDaemon = true } }
     private val timer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "ServerDeck-key-deadline").apply { isDaemon = true } }
-    private val gate = PickerGate()
     private var pending: Pick? = null
     private var closed = false
     fun start(reply: NativeReply) {

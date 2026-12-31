@@ -44,6 +44,15 @@ c++ native/tests/mcp_idle_bridge_test.cpp native/unix/version.cc "${flags[@]}" -
 "$template/idle-test"
 c++ native/unix/vault_flight_test.cc "${flags[@]}" -o "$template/vault-test"
 "$template/vault-test"
+c++ native/unix/files_test.cc "${flags[@]}" -o "$template/files-test"
+"$template/files-test"
+if [[ $target == macos ]]; then
+  # Test the Foundation bridge on the build host with synthetic selections.
+  clang++ -std=c++17 -fobjc-arc -c native/unix/files_bridge.mm -o "$template/files-bridge.o"
+  swiftc -parse-as-library -import-objc-header native/unix/files_bridge.h \
+    native/unix/files_test.swift "$template/files-bridge.o" -lc++ -o "$template/files-bridge-test"
+  "$template/files-bridge-test"
+fi
 flutter pub get --enforce-lockfile
 version=$(awk '/^version:/ {sub(/\r$/, "", $2); print $2}' pubspec.yaml)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1

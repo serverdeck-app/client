@@ -13,6 +13,8 @@
 #include "update_runtime.h"
 #include "../../native/include/update_restart.h"
 
+class CatalogImportJob;
+class FilesChannel;
 struct PlatformChannelHooks {
   std::function<HANDLE()> createEvent = [] { return CreateEventW(nullptr, TRUE, FALSE, nullptr); };
   std::function<std::thread(std::function<void()>)> startWorker =
@@ -94,6 +96,7 @@ class PlatformChannel {
   void ObserveAutomaticSession();
   bool ObservePresentedFrame();
   void CloseActivation();
+  void CancelCatalogImport();
   void ServeActivation();
   flutter::EncodableMap Snapshot() const;
   sd::updates::UpdateService& Updates();
@@ -128,6 +131,8 @@ class PlatformChannel {
   sd::Handle activationIoEvent_;
   std::thread activationThread_;
   std::unique_ptr<sd::mcp::Broker> mcp_;
+  std::unique_ptr<CatalogImportJob> catalogImport_;
+  std::unique_ptr<FilesChannel> files_;
   bool updatesStopped_ = false;
   std::unique_ptr<UpdateRuntime> updates_;
 };

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:serverdeck/sync/privacy_settings.dart';
+import 'package:serverdeck/storage/records.dart';
 import 'package:serverdeck/sync/sync_repository.dart' show syncErasurePending;
 
 import 'dart:typed_data';
@@ -16,6 +17,7 @@ import 'package:serverdeck/theme/brand_theme.dart';
 import 'package:serverdeck/ui/deck_components.dart';
 
 import '../fixtures/feature_harness.dart';
+import '../fixtures/sync_catalog.dart';
 import '../fixtures/sync_lifecycle.dart';
 import 'transport_test.dart' as wire;
 
@@ -96,6 +98,84 @@ Future<void> stageTwoCopies(WidgetTester t, LifecycleHarness h) async {
 }
 
 void main() {
+  testWidgets(
+    'cloud deletion discloses an unreadable catalog before confirmation',
+    (t) async {
+      final h = await harness(t);
+      final domain = h.local.feature.repository;
+      domain.state.catalog = CatalogRecord()
+        ..catalogRevision = 1
+        ..payload = '{"private-data":';
+      await t.pumpWidget(
+        MaterialApp(
+          theme: BrandTheme.dark,
+          home: Scaffold(body: PrivacySettings(owner: h.owner)),
+        ),
+      );
+      Future<void> trigger(String text) async {
+        final button = t
+            .widgetList<DeckButton>(find.byType(DeckButton))
+            .singleWhere(
+              (b) => b.child is Text && (b.child as Text).data == text,
+            );
+        await t.runAsync(() async {
+          unawaited(Future<void>.sync(button.onPressed!));
+          await Future<void>.delayed(Duration.zero);
+        });
+        await t.pumpAndSettle();
+      }
+
+      await trigger('Перейти к удалению аккаунта');
+      await trigger('Получить код удаления');
+      await trigger('Открыть сервис');
+      await t.enterText(
+        find.byType(TextField).last,
+        '${h.local.fence.identity.accountId}.${wire.token(8)}',
+      );
+      await trigger('Удалить аккаунт ServerDeck');
+      expect(
+        find.textContaining('Каталог серверов недоступен'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('private-data'), findsNothing);
+      expect(find.text('Удалить аккаунт'), findsOneWidget);
+      await t.tap(find.text('Отмена'));
+      await t.pumpAndSettle();
+      expect(domain.state.syncState.enabled, isTrue);
+      expect(h.count('/v1/account/delete'), 0);
+      await finish(t, h);
+    },
+  );
+
+  testWidgets(
+    'a damaged catalog has no counts and prevents clearing without blocking logout',
+    (t) async {
+      final h = await harness(t);
+      final domain = h.local.feature.repository;
+      domain.state.catalog = CatalogRecord()
+        ..catalogRevision = 1
+        ..payload = '{"private-data":';
+      await show(t, h);
+      await tap(t, 'sync-logout');
+      expect(
+        find.textContaining('Каталог серверов недоступен'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('private-data'), findsNothing);
+      expect(find.textContaining('Групп: '), findsNothing);
+      final clear = t.widget<CheckboxListTile>(key('sync-clear-local'));
+      expect(clear.value, isFalse);
+      expect(clear.onChanged, isNull);
+      expect(enabled(t, 'sync-disconnect-confirm'), isFalse);
+      await tap(t, 'sync-disconnect-consent');
+      await tap(t, 'sync-disconnect-confirm');
+      expect(h.count('/v1/logout'), 1);
+      expect(domain.state.syncState.enabled, isFalse);
+      expect(domain.state.catalog!.payload, '{"private-data":');
+      await finish(t, h);
+    },
+  );
+
   testWidgets(
     'detaching names previous copy deletion and cancellation at either dialog keeps both copies',
     (t) async {
@@ -237,9 +317,20 @@ void main() {
     (t) async {
       final h = await harness(t);
       final id = await t.runAsync(h.local.feature.create);
+      await t.runAsync(
+        () => editCatalog(
+          h.local.feature.repository,
+          syncCatalog(group: 'private-group', tag: 'private-tag', profile: id),
+        ),
+      );
       await show(t, h);
       await tap(t, 'sync-logout');
       expect(find.text('Серверов: 1; карточек ПО: 0'), findsOneWidget);
+      expect(
+        find.text('Групп: 1, тегов: 1, серверов с назначениями: 1'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('private-'), findsNothing);
       expect(
         t.widget<CheckboxListTile>(key('sync-clear-local')).value,
         isFalse,

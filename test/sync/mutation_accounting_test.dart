@@ -5,8 +5,34 @@ import 'package:serverdeck/software/software_models.dart';
 import 'package:serverdeck/software/software_owner.dart';
 
 import '../fixtures/profile_harness.dart';
+import '../fixtures/sync_apply.dart';
+import '../fixtures/sync_catalog.dart';
 
 void main() {
+  test('catalog-only remote edit increments one domain revision, never queues another change', () async {
+    final apply = ApplyHarness();
+    await apply.setup();
+    addTearDown(apply.dispose);
+    final domain = apply.feature.repository;
+    final before = domain.state.settings;
+    final remote = await apply.remote([], catalog: syncCatalog(tag: 'prod'));
+    await apply.run(remote);
+    final same = await apply.remote(
+      [],
+      revision: 2,
+      catalog: syncCatalog(tag: 'prod'),
+    );
+    await apply.run(same, base: remote.snapshot);
+    expect(domain.state.syncState.baseRevision, 2);
+    expect(domain.state.syncState.syncGeneration, 0);
+    expect(domain.state.settings.dataRevision, before.dataRevision + 1);
+    expect(domain.state.catalog!.catalogRevision, 1);
+    expect(
+      domain.state.settings.profilesListRevision,
+      before.profilesListRevision,
+    );
+  });
+
   late ProfileHarness h;
   late SoftwareOwner software;
   int generation() =>

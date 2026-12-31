@@ -1,4 +1,5 @@
 import 'package:serverdeck/runtime/owned_work.dart';
+import 'package:serverdeck/runtime/update_activity.dart';
 
 import 'dart:typed_data';
 
@@ -19,10 +20,14 @@ String fixtureId(int value) =>
     '${value.toRadixString(16).padLeft(8, '0')}-0000-4000-8000-000000000000';
 
 final class ProfileHarness {
-  ProfileHarness({String? epoch})
+  ProfileHarness({String? epoch, UpdateActivity? updateActivity})
     : actors = ActorAuthority(epoch ?? fixtureId(1)) {
     state = ProfileState(this);
-    gate = DomainCommandGate(actors: actors, state: state);
+    gate = DomainCommandGate(
+      actors: actors,
+      state: state,
+      updateActivity: updateActivity,
+    );
     connections = ProfileConnections(this);
     owner = ProfileOwner(
       gate: gate,
@@ -31,6 +36,7 @@ final class ProfileHarness {
       credentials: CredentialPreparer(protector, inspector),
       connections: connections,
       newId: () => fixtureId(++sequence),
+      updateActivity: updateActivity,
       utcNow: () => now,
     );
   }

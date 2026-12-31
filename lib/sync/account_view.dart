@@ -22,7 +22,7 @@ String _recoveryError(String? code) => switch (code) {
   'AUTH_REQUIRED' => 'Сначала войдите в аккаунт.',
   'CONFLICT' => 'Хранилище изменилось. Проверьте его заново.',
   'CLEANUP_REQUIRED' => 'Ожидающие локальные данные используют другой ключ. Сначала выберите их сохранение или импорт в управлении аккаунтом.',
-  'UNSUPPORTED_CONTENT_VERSION' =>
+  'CONTENT_UPDATE_REQUIRED' =>
     'Для этого хранилища нужна новая версия приложения.',
   'NETWORK_ERROR' ||
   'TIMEOUT' => 'Сервис недоступен. Локальные данные сохранены.',
@@ -225,7 +225,7 @@ class _SyncRecoveryViewState extends State<SyncRecoveryView>
               : DeckTone.neutral,
         ),
         const Text(
-          'Ключ хранится на ваших устройствах. Если потерять все копии, вход через VK ID не восстановит данные. После разблокировки данные из облака загрузятся автоматически, если на новом устройстве нет серверов и карточек ПО.',
+          'Ключ хранится на ваших устройствах. Если потерять все копии, вход через VK ID не восстановит данные. После разблокировки данные из облака загрузятся автоматически, если на новом устройстве нет серверов, карточек ПО, групп и тегов.',
         ),
         if (_needsFocus)
           const DeckNotice(
@@ -623,8 +623,8 @@ class _SyncAccountViewState extends State<SyncAccountView> {
           DeckKeyValue(label: 'Сервис для входа', value: origin.value),
           Text(
             widget.platform == 'android'
-                ? 'Профили SSH, пароли, приватные ключи и карточки ПО шифруются. Ключ хранилища, парольная фраза и доверие к ключам остаются на устройстве.'
-                : 'Будут синхронизироваться SSH-профили, пароли, приватные ключи и карточки ПО в зашифрованном виде. Ключ хранилища, passphrase и доверие к SSH-ключам не передаются.',
+                ? 'Профили SSH, пароли, приватные ключи, карточки ПО, группы и теги шифруются. Ключ хранилища, парольная фраза и доверие к ключам остаются на устройстве.'
+                : 'Будут синхронизироваться SSH-профили, пароли, приватные ключи, карточки ПО, группы и теги в зашифрованном виде. Ключ хранилища, passphrase и доверие к SSH-ключам не передаются.',
           ),
           if (widget.platform == 'android')
             PrivacyPolicyLink(
@@ -725,6 +725,8 @@ class _SyncSummary extends StatelessWidget {
 }
 
 String _cycleError(String? code) => switch (code) {
+  'INVALID_ARGUMENT' =>
+    'Неверный формат данных или повреждены связи. Локальные данные сохранены.',
   'NETWORK_ERROR' || 'TIMEOUT' =>
     'Сервис недоступен. Локальные данные и ожидающие изменения сохранены.',
   'CONTENT_UPDATE_REQUIRED' || 'unsupported_content_version' => 'Обновите приложение, чтобы прочитать эту версию данных. Сбрасывать хранилище не нужно.',
@@ -768,10 +770,14 @@ String _bytes(int? value) {
 }
 
 String _counts(SyncMergeCounts c) =>
-    'Серверов: ${c.profiles}, карточек ПО: ${c.cards}';
+    'Серверов: ${c.profiles}, карточек ПО: ${c.cards}. '
+    'Групп: ${c.groups}, тегов: ${c.tags}, серверов с назначениями: ${c.members}';
 String _delta(SyncMergeChanges c) =>
     'Серверы: добавить ${c.added.profiles}, изменить ${c.changed.profiles}, удалить ${c.removed.profiles}.\n'
-    'Карточки ПО: добавить ${c.added.cards}, изменить ${c.changed.cards}, удалить ${c.removed.cards}.';
+    'Карточки ПО: добавить ${c.added.cards}, изменить ${c.changed.cards}, удалить ${c.removed.cards}.\n'
+    'Группы: добавить ${c.added.groups}, изменить ${c.changed.groups}, удалить ${c.removed.groups}.\n'
+    'Теги: добавить ${c.added.tags}, изменить ${c.changed.tags}, удалить ${c.removed.tags}.\n'
+    'Назначения: добавить ${c.added.members}, изменить ${c.changed.members}, удалить ${c.removed.members}.';
 String _conflictReason(SyncMergeConflictKind kind) => switch (kind) {
   SyncMergeConflictKind.firstDifferentId =>
     'Разные версии одной записи при подключении',
@@ -779,7 +785,9 @@ String _conflictReason(SyncMergeConflictKind kind) => switch (kind) {
   SyncMergeConflictKind.editEdit => 'Запись изменена с обеих сторон',
   SyncMergeConflictKind.deleteEdit =>
     'Запись удалена с одной стороны и изменена с другой',
-  SyncMergeConflictKind.missingProfile => 'Карточка без связанного сервера',
+  SyncMergeConflictKind.catalog => 'Каталог изменён с обеих сторон',
+  SyncMergeConflictKind.missingProfile =>
+    'У карточки или назначения отсутствует связанный сервер',
   SyncMergeConflictKind.duplicateCredential =>
     'Повторная связь с учётными данными',
   SyncMergeConflictKind.duplicateReference => 'Повторная связь с объектом',
@@ -954,9 +962,14 @@ class _SyncStatusViewState extends State<SyncStatusView> {
       child: Text(simple ? 'Отмена' : 'Отменить выбор'),
     );
     final warnings = <Widget>[
+      if (_choice != null && preview?.upgradesCatalog(_choice!) == true)
+        const DeckNotice(
+          message: 'Обновите ServerDeck на остальных устройствах. Старые версии не смогут синхронизировать этот набор.',
+          tone: DeckTone.warning,
+        ),
       if (preview?.baseUnavailable == true)
         const DeckNotice(
-          message: 'Исходная общая версия недоступна. Проверьте новый состав данных целиком перед согласованием.',
+          message: 'Исходная общая версия недоступна. При объединении могут вернуться удалённые записи. Проверьте новый состав данных целиком перед согласованием.',
           tone: DeckTone.warning,
         ),
       if (legacy > 0)
@@ -983,20 +996,18 @@ class _SyncStatusViewState extends State<SyncStatusView> {
               ? DeckTone.warning
               : DeckTone.neutral,
         ),
-        if (!simple) ...[
-          DeckKeyValue(
-            label: 'Локальные правки без подтверждения',
-            value: '${view.pendingChanges}',
-          ),
-          DeckKeyValue(
-            label: 'Размер подготовленного зашифрованного набора',
-            value: _bytes(view.pendingBytes),
-          ),
-          DeckKeyValue(
-            label: 'Последний успех',
-            value: _lastSuccess(view.lastSuccessUtc),
-          ),
-        ],
+        DeckKeyValue(
+          label: 'Локальные правки без подтверждения',
+          value: '${view.pendingChanges}',
+        ),
+        DeckKeyValue(
+          label: 'Размер подготовленного зашифрованного набора',
+          value: _bytes(view.pendingBytes),
+        ),
+        DeckKeyValue(
+          label: 'Последний успех',
+          value: _lastSuccess(view.lastSuccessUtc),
+        ),
         if (view.errorCode != null)
           DeckNotice(
             message: _cycleError(view.errorCode),
@@ -1028,40 +1039,33 @@ class _SyncStatusViewState extends State<SyncStatusView> {
           Text(first ? 'Первая синхронизация' : 'Синхронизация с облаком'),
           if (first) ...[
             Text(
-              preview.local.profiles == 0 && preview.local.cards == 0
+              preview.local.isEmpty
                   ? 'На устройстве и в облаке пока нет данных. Новые записи будут синхронизироваться автоматически.'
-                  : 'Облачное хранилище пусто. В него будут загружены в зашифрованном виде профили SSH с данными для подключения и карточки ПО.',
-            ),
-            DeckKeyValue(
-              label: 'Будет загружено',
-              value: _counts(preview.local),
+                  : 'Облачное хранилище пусто. В него будут загружены в зашифрованном виде профили SSH с данными для подключения, карточки ПО, группы и теги.',
             ),
             const Text('Локальные данные останутся без изменений.'),
           ] else ...[
             const Text(
-              'Совместимые данные будут объединены. Профили SSH с данными для подключения и карточки ПО передаются в зашифрованном виде.',
+              'Совместимые данные будут объединены. Профили SSH с данными для подключения, карточки ПО, группы и теги передаются в зашифрованном виде.',
             ),
-            DeckKeyValue(
-              label: 'На этом устройстве',
-              value: _counts(preview.local),
-            ),
-            DeckKeyValue(label: 'В сервисе', value: _counts(preview.server)),
-            if (changes != null)
-              DeckKeyValue(
-                label: 'Изменения на устройстве',
-                value: _delta(changes),
-              ),
-            if (serviceChanges != null)
-              DeckKeyValue(
-                label: 'Изменения в сервисе',
-                value: _delta(serviceChanges),
-              ),
-            if (target != null)
-              DeckKeyValue(
-                label: 'После синхронизации',
-                value: _counts(target),
-              ),
           ],
+          DeckKeyValue(
+            label: 'На этом устройстве',
+            value: _counts(preview.local),
+          ),
+          DeckKeyValue(label: 'В сервисе', value: _counts(preview.server)),
+          if (changes != null)
+            DeckKeyValue(
+              label: 'Изменения на устройстве',
+              value: _delta(changes),
+            ),
+          if (serviceChanges != null)
+            DeckKeyValue(
+              label: 'Изменения в сервисе',
+              value: _delta(serviceChanges),
+            ),
+          if (target != null)
+            DeckKeyValue(label: 'После синхронизации', value: _counts(target)),
           ...warnings,
           DeckActions(
             children: [
@@ -1073,7 +1077,9 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                     : null,
                 pending: _busy,
                 child: Text(
-                  preview.baseUnavailable || !preview.requiresConsent
+                  preview.baseUnavailable ||
+                          !preview.requiresConsent ||
+                          preview.upgradesCatalog(SyncMergeChoice.automatic)
                       ? 'Подтвердить синхронизацию'
                       : 'Включить синхронизацию',
                 ),
@@ -1113,13 +1119,14 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                   labelText: 'Какой набор использовать',
                 ),
                 items: [
-                  const DropdownMenuItem(
-                    value: SyncMergeChoice.local,
-                    child: Text('Использовать локальный набор'),
-                  ),
+                  if (preview.localAvailable)
+                    const DropdownMenuItem(
+                      value: SyncMergeChoice.local,
+                      child: Text('Устройство'),
+                    ),
                   const DropdownMenuItem(
                     value: SyncMergeChoice.server,
-                    child: Text('Использовать набор сервиса'),
+                    child: Text('Облако'),
                   ),
                 ],
                 onChanged: chooseEnabled
@@ -1173,6 +1180,10 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                 ),
               ...warnings,
               if (target != null) ...[
+                DeckKeyValue(
+                  label: 'После синхронизации',
+                  value: _counts(target),
+                ),
                 Text(switch (_choice!) {
                   SyncMergeChoice.server =>
                     'Заменить данные устройства набором сервиса целиком',
@@ -1181,15 +1192,19 @@ class _SyncStatusViewState extends State<SyncStatusView> {
                   SyncMergeChoice.automatic =>
                     'Объединить данные устройства и сервиса',
                 }),
-                if (changes != null)
+                if (changes != null ||
+                    preview.local.hasCatalog ||
+                    preview.server.hasCatalog)
                   DeckKeyValue(
                     label: 'Изменения на устройстве',
-                    value: _delta(changes),
+                    value: _delta(changes ?? SyncMergeChanges.none),
                   ),
-                if (serviceChanges != null)
+                if (serviceChanges != null ||
+                    preview.local.hasCatalog ||
+                    preview.server.hasCatalog)
                   DeckKeyValue(
                     label: 'Изменения в сервисе',
-                    value: _delta(serviceChanges),
+                    value: _delta(serviceChanges ?? SyncMergeChanges.none),
                   ),
               ],
               CheckboxListTile(

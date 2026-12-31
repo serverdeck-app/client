@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:serverdeck/domain/models.dart';
+import 'package:serverdeck/profiles/catalog.dart';
 import 'package:serverdeck/storage/records.dart';
 import 'package:serverdeck/sync/sync_cycle_ports.dart';
 import 'package:serverdeck/sync/sync_merge.dart';
@@ -13,6 +14,7 @@ import 'package:serverdeck/sync/sync_wire.dart';
 
 import 'feature_harness.dart';
 import 'sync_apply.dart';
+import 'sync_catalog.dart';
 
 class PublicationLease {
   PublicationLease(this.deviceId, this.manifest, this.missing);
@@ -280,6 +282,8 @@ class PublicationServer implements SyncCycleAccess {
 }
 
 class PublicationHarness {
+  PublicationHarness({this.initialCatalog});
+  final ServerCatalog? initialCatalog;
   final apply = ApplyHarness();
   late final PublicationServer server;
   late final SyncPendingPublisher publisher;
@@ -287,6 +291,9 @@ class PublicationHarness {
   Future<void> setup() async {
     await apply.setup();
     localId = await apply.feature.create();
+    if (initialCatalog != null) {
+      await editCatalog(apply.feature.repository, initialCatalog!);
+    }
     final remote = await apply.remote([]);
     await apply.run(remote, choice: SyncMergeChoice.local);
     server = PublicationServer(this, apply.access.context, apply.access.head);

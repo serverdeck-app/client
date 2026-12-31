@@ -22,15 +22,19 @@ class StoreFailure implements Exception {
 }
 
 class StoreManifest {
-  const StoreManifest(this.storeId, {this.requiresBlockGuard = false});
-  final bool requiresBlockGuard;
+  const StoreManifest(this.storeId, {this.requiresPublicationGuard = false});
+
+  // Writers before 2 cannot read linked blocks. Writers before 3 can leave
+  // orphaned catalog assignments when deleting profiles.
+  static const _publicationVersion = 3;
+  final bool requiresPublicationGuard;
   final String storeId;
   int get formatVersion => currentStorageFormat;
   String get relativeDirectory => 'stores/$storeId';
   Uint8List encode() => Uint8List.fromList(
     utf8.encode(
       jsonEncode({
-        'publicationVersion': 2,
+        'publicationVersion': _publicationVersion,
         'formatVersion': formatVersion,
         'storeId': storeId,
         'relativeDirectory': relativeDirectory,
@@ -42,9 +46,10 @@ class StoreManifest {
     try {
       final value = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
       final id = value['storeId'];
-      if (value['publicationVersion'] is! int ||
-          (value['publicationVersion'] != 1 &&
-              value['publicationVersion'] != 2) ||
+      final publication = value['publicationVersion'];
+      if (publication is! int ||
+          publication < 1 ||
+          publication > _publicationVersion ||
           !isCompatibleStorageFormat(value['formatVersion']) ||
           id is! String ||
           !_storeId.hasMatch(id) ||
@@ -53,7 +58,7 @@ class StoreManifest {
       }
       return StoreManifest(
         id,
-        requiresBlockGuard: value['publicationVersion'] == 1,
+        requiresPublicationGuard: publication < _publicationVersion,
       );
     } catch (_) {
       throw const StoreFailure('INCOMPATIBLE_STORE');

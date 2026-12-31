@@ -142,29 +142,9 @@ ValidatedProfileFields validateProfileValues({
   required String username,
 }) {
   final effectivePort = port ?? 22;
-  final name = displayName.trim();
-  if (!isWellFormedUnicode(name) || name.isEmpty || name.runes.length > 100) {
-    throw const OperationFailure(
-      FailureCode.invalidArgument,
-      field: OperationField.displayName,
-    );
-  }
+  final name = validateDisplayName(displayName);
   final normalized = normalizeHost(host);
-  if (effectivePort < 1 || effectivePort > 65535) {
-    throw const OperationFailure(
-      FailureCode.invalidArgument,
-      field: OperationField.port,
-    );
-  }
-  if (!isWellFormedUnicode(username) ||
-      username.isEmpty ||
-      username.runes.length > 255 ||
-      _forbiddenUser.hasMatch(username)) {
-    throw const OperationFailure(
-      FailureCode.invalidArgument,
-      field: OperationField.username,
-    );
-  }
+  validateProfileLogin(username: username, port: effectivePort);
   final digest = SHA256Digest().process(
     utf8.encode(jsonEncode([normalized, effectivePort])),
   );
@@ -176,6 +156,45 @@ ValidatedProfileFields validateProfileValues({
     username: username,
     endpointId: digest.map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
   );
+}
+
+String validateDisplayName(String input) {
+  final name = input.trim();
+  if (!isWellFormedUnicode(name) || name.isEmpty || name.runes.length > 100) {
+    throw const OperationFailure(
+      FailureCode.invalidArgument,
+      field: OperationField.displayName,
+    );
+  }
+  return name;
+}
+
+void validateProfileLogin({required String username, required int port}) {
+  validatePort(port);
+  validateUsername(username);
+}
+
+int validatePort(int port) {
+  if (port < 1 || port > 65535) {
+    throw const OperationFailure(
+      FailureCode.invalidArgument,
+      field: OperationField.port,
+    );
+  }
+  return port;
+}
+
+String validateUsername(String username) {
+  if (!isWellFormedUnicode(username) ||
+      username.isEmpty ||
+      username.runes.length > 255 ||
+      _forbiddenUser.hasMatch(username)) {
+    throw const OperationFailure(
+      FailureCode.invalidArgument,
+      field: OperationField.username,
+    );
+  }
+  return username;
 }
 
 String normalizeHost(String input) {

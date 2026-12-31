@@ -22,6 +22,7 @@ def main():
     allowed = {
         "lib/src/ssh_client.dart",
         "lib/src/sftp/sftp_client.dart",
+        "lib/src/sftp/sftp_name.dart",
         "lib/src/ssh_channel.dart",
         "lib/src/ssh_transport.dart",
         "lib/src/ssh_errors.dart",
