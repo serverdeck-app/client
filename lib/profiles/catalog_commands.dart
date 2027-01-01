@@ -22,7 +22,7 @@ final class CatalogSnapshot {
     this._binding,
   );
 
-  factory CatalogSnapshot.capture(UiActor actor, DomainRead records) {
+  factory CatalogSnapshot.capture(Actor actor, DomainRead records) {
     final profiles = records.profiles();
     final revisions = {
       for (final p in profiles) p.profileId: p.profileRevision,
@@ -45,7 +45,7 @@ final class CatalogSnapshot {
   final int catalogRevision, profilesListRevision;
   final Map<String, int> profileRevisions;
   final Set<String> blockedProfiles;
-  final UiActor _actor;
+  final Actor _actor;
   final _CatalogBinding _binding;
 
   static _CatalogBinding _identity(SyncStateRecord s) => (
@@ -61,6 +61,9 @@ final class CatalogSnapshot {
       _binding.account == other._binding.account;
 
   /// Every operation plan is bound to the exact authorization generation.
+  bool matchesIdentity(Actor actor, DomainRead r) =>
+      identical(actor, _actor) && _identity(r.syncState) == _binding;
+
   bool sameAccount(CatalogSnapshot other) =>
       identical(_actor, other._actor) && _binding == other._binding;
 
@@ -77,6 +80,15 @@ final class CatalogRequest {
   CatalogRequest._(this.snapshot);
   final CatalogSnapshot snapshot;
   bool _claimed = false, _cancelled = false;
+  bool Function()? admitted;
+  ({int generation, int catalog, int profiles})? committed;
+  void captureCommit(DomainRead r) {
+    committed = (
+      generation: r.syncState.syncGeneration,
+      catalog: r.catalogRecord?.catalogRevision ?? 0,
+      profiles: r.settings.profilesListRevision,
+    );
+  }
 
   void cancel() => _cancelled = true;
   bool claim() {
@@ -85,12 +97,13 @@ final class CatalogRequest {
     return true;
   }
 
-  void check(UiActor actor, DomainRead records, {bool versions = true}) {
+  void check(Actor actor, DomainRead records, {bool versions = true}) {
     if (!identical(actor, snapshot._actor)) {
       throw const OperationFailure(FailureCode.authRequired);
     }
     if (!_claimed ||
         _cancelled ||
+        admitted?.call() == false ||
         snapshot._binding != CatalogSnapshot._identity(records.syncState) ||
         versions &&
             (snapshot.profilesListRevision !=

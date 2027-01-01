@@ -213,7 +213,7 @@ final class _FileWork {
     );
     try {
       _beginDialog(FilePhase.confirm);
-      final value = await p._answer.future;
+      final value = await (owner._remotePrompt?.call(p) ?? p._answer.future);
       check();
       return value;
     } finally {

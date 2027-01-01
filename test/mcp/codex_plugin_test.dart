@@ -42,6 +42,9 @@ class FakeCodex implements CodexCli {
       case ['plugin', 'list', '--marketplace', codexMarket]:
         if (++reads == 2) change?.call();
         return {
+          'available': [
+            {'pluginId': codexId, 'version': codexVersion},
+          ],
           'installed': [
             if (version != null)
               {
@@ -67,11 +70,41 @@ class FakeCodex implements CodexCli {
 }
 
 void main() {
-  test('bundle publishes six skills and refuses extra files, snapshot edits and downgrade', () {
+  test('bundle publishes eight skills and refuses extra files, snapshot edits and downgrade', () {
     final path = Directory.systemTemp.createTempSync('codex plugin ');
     addTearDown(() => path.deleteSync(recursive: true));
     final root = path.path;
     final raw = File('assets/codex.json').readAsStringSync();
+    final skills = (jsonDecode(raw) as Map).entries
+        .where((e) => e.key.endsWith('/SKILL.md'))
+        .toList();
+    expect(skills, hasLength(8));
+    final tools =
+        jsonDecode(File('assets/mcp/tools.json').readAsStringSync())['tools']
+            as List;
+    for (final namespace in ['catalog', 'sftp']) {
+      final skill =
+          skills
+                  .singleWhere(
+                    (e) => e.key.endsWith(
+                      '/serverdeck-${namespace == 'catalog' ? 'catalog' : 'files'}/SKILL.md',
+                    ),
+                  )
+                  .value
+              as String;
+      expect(skill, contains('обновить приложение и плагин'));
+      if (namespace == 'sftp') {
+        expect(skill, contains('connections.get'));
+        expect(skill, contains('connected'));
+        expect(skill, contains('EXTERNAL_CHANGE_POSSIBLE'));
+        expect(skill, isNot(contains('system.sessions')));
+      }
+      for (final tool in tools.where(
+        (t) => t['name'].startsWith('$namespace.'),
+      )) {
+        expect(skill, contains(tool['name']));
+      }
+    }
     void write() => writeCodexBundle(root, raw);
     write();
     write();
@@ -80,7 +113,7 @@ void main() {
       index.readAsStringSync(),
     )['plugins'][0]['source']['path'];
     final dir = Directory('$root/$source');
-    expect(dir.listSync(recursive: true).whereType<File>().length, 9);
+    expect(dir.listSync(recursive: true).whereType<File>().length, 11);
     for (final windows in [false, true]) {
       final target = path.createTempSync('platform');
       final tampered = jsonDecode(raw) as Map<String, dynamic>;
@@ -169,6 +202,69 @@ void main() {
     await plugin.dispose();
     activity.dispose();
   });
+  test(
+    'startup inspects once, absent stays absent until manual install',
+    () async {
+      await plugin.onReady();
+      await plugin.onReady();
+      expect((cli.reads, writes, cli.adds, cli.registrations), (1, 0, 0, 0));
+      expect(plugin.status.value, CodexStatus.absent);
+      await plugin.install();
+      expect(plugin.installed, codexVersion);
+    },
+  );
+  test(
+    'managed startup upgrades once and verifies installed separately',
+    () async {
+      cli.root = plugin.root;
+      cli.version = '0.5.0';
+      cli.confirm = false;
+      await Future.wait([plugin.onReady(), plugin.onReady(), plugin.install()]);
+      expect(plugin.status.value, CodexStatus.failed);
+      expect(plugin.installed, '0.5.0');
+      expect((cli.registrations, cli.adds, writes), (0, 1, 1));
+      cli.confirm = true;
+      await plugin.install();
+      expect(plugin.installed, '0.6.0');
+      expect(plugin.status.value, CodexStatus.installed);
+    },
+  );
+  for (final version in [null, '0.4.0', '0.5.1', codexVersion]) {
+    test('startup rechecks before publication: $version', () async {
+      cli.root = plugin.root;
+      cli.version = '0.5.0';
+      cli.change = () => cli.version = version;
+      await plugin.onReady();
+      expect((writes, cli.adds, cli.registrations), (0, 0, 0));
+      expect(
+        plugin.status.value,
+        version == codexVersion ? CodexStatus.present : CodexStatus.failed,
+      );
+    });
+  }
+  for (final version in [codexVersion, '0.7.0', 'bad', null, '0.5.0']) {
+    test('startup respects version and disabled state: $version', () async {
+      cli.root = plugin.root;
+      cli.version = version;
+      cli.enabled = version != '0.5.0';
+      await plugin.onReady();
+      expect((writes, cli.adds, cli.registrations), (0, 0, 0));
+      expect(plugin.failure, switch (version) {
+        '0.7.0' => CodexFailure.newer,
+        'bad' => CodexFailure.invalidVersion,
+        '0.5.0' => CodexFailure.disabled,
+        _ => null,
+      });
+    });
+  }
+  test('marketplace changes during publication block add', () async {
+    cli.root = plugin.root;
+    cli.version = '0.5.0';
+    cli.change = () => cli.root = Directory('other').absolute.path;
+    await plugin.onReady();
+    expect(plugin.failure, CodexFailure.conflict);
+    expect(cli.adds, 0);
+  });
   test('matching version needs a valid registration root', () async {
     cli.root = plugin.root;
     cli.version = codexVersion;
@@ -196,7 +292,7 @@ void main() {
     () async {
       await plugin.install();
       expect(plugin.status.value, CodexStatus.installed);
-      expect(cli.reads, 4);
+      expect(cli.reads, 5);
       expect((cli.registrations, cli.adds), (1, 1));
     },
   );
@@ -218,7 +314,7 @@ void main() {
       expect(plugin.failure, CodexFailure.conflict);
       cli.version = codexVersion;
       await plugin.install();
-      expect(plugin.status.value, CodexStatus.present);
+      expect(plugin.failure, CodexFailure.conflict);
       cli.root = null;
       cli.version = '0.1.0';
       await plugin.install();
@@ -226,7 +322,7 @@ void main() {
       cli.root = plugin.root;
       cli.version = '0.10.0';
       await plugin.install();
-      expect(plugin.failure, CodexFailure.conflict);
+      expect(plugin.failure, CodexFailure.newer);
       cli.enabled = false;
       await plugin.install();
       expect(plugin.failure, CodexFailure.disabled);
@@ -248,7 +344,7 @@ void main() {
       expect(cli.adds, 0);
       expect(
         plugin.failure,
-        disable ? CodexFailure.disabled : CodexFailure.conflict,
+        disable ? CodexFailure.disabled : CodexFailure.newer,
       );
     });
   }

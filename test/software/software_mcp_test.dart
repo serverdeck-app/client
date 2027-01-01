@@ -444,8 +444,8 @@ void main() {
     expect(cursor, isNull);
     expect(seen.length, 30);
   });
-  test('registry version 6 retains the original tools with the documented additions', () {
-    expect(registry['contractVersion'], 6);
+  test('registry version 7 retains the original tools with the documented additions', () {
+    expect(registry['contractVersion'], 7);
     expect(schemas.tools.length, ToolSchemas.names.length);
     final original =
         jsonDecode(jsonEncode(schemas.tools.take(21).toList())) as List;

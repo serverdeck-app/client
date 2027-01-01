@@ -100,6 +100,20 @@ void main() {
     cli.wait!.complete();
     await tester.pumpAndSettle();
     expect(find.textContaining('Плагин установлен.'), findsOneWidget);
+    expect(find.textContaining('Установленная версия · 0.6.0'), findsOneWidget);
+    expect(find.textContaining('Источник · ServerDeck'), findsOneWidget);
+    cli.version = '0.5.0';
+    cli.confirm = false;
+    await tester.tap(find.text('Проверить обновления'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Последние сведения. Установленная версия · 0.5.0'),
+      findsOneWidget,
+    );
+    cli.confirm = true;
+    await tester.tap(find.text('Повторить'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Установленная версия · 0.6.0'), findsOneWidget);
     expect(c.enabled, enabled);
     expect(await h.grants.list(h.actors.ui), isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());

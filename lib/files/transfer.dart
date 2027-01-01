@@ -77,6 +77,31 @@ extension FileTransfers on FilesOwner {
     if (selection.size != null && selection.size != size)
       throw const FileIssue('CONFLICT');
     work.total = size;
+    await _streamUpload(
+      work,
+      folder,
+      target,
+      temp,
+      size,
+      (count) => work.localCall(
+        () => local.read(work.id, selection.token, work.bytes, count),
+      ),
+      () async {
+        await work.localCall(() => local.finish(work.id, selection.token));
+        work.localOpen = false;
+      },
+    );
+  });
+
+  Future<void> _streamUpload(
+    _FileWork work,
+    FileDirectory folder,
+    String target,
+    String temp,
+    int? size,
+    Future<Uint8List?> Function(int) read,
+    Future<void> Function() finish,
+  ) async {
     work.stage(FilePhase.check);
     await work.reserve();
     final client = await work.connect();
@@ -104,9 +129,7 @@ extension FileTransfers on FilesOwner {
         final count = work.bytes == fileTransferLimit
             ? 1
             : min(fileChunkLimit, fileTransferLimit - work.bytes);
-        final data = await work.localCall(
-          () => local.read(work.id, selection.token, work.bytes, count),
-        );
+        final data = await read(count);
         if (data == null) break;
         try {
           work.check();
@@ -128,8 +151,7 @@ extension FileTransfers on FilesOwner {
       }
       work.stage(FilePhase.closing);
       if (size != null && size != work.bytes) throw const FileIssue('CONFLICT');
-      await work.localCall(() => local.finish(work.id, selection.token));
-      work.localOpen = false;
+      await finish();
       work.check();
       complete = await file.stat();
       _private(complete, work.bytes);
@@ -145,7 +167,7 @@ extension FileTransfers on FilesOwner {
       folder.path,
       () => client.renameNoReplace(temp, target),
     );
-  });
+  }
 }
 
 void _private(SftpFileAttrs attrs, int expected) {

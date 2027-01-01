@@ -192,8 +192,11 @@ final class FeatureGrantTransport implements GrantTransport {
 /// Actual owners and gate over a detached snapshot repository. Network, native
 /// protection, grant files and time are synthetic; no Isar engine or TCP socket.
 final class FeatureHarness {
-  FeatureHarness({int epoch = 9000, void Function(String)? onClientInvalidated})
-    : actors = ActorAuthority(featureId(epoch)) {
+  FeatureHarness({
+    SecretProtector? protector,
+    int epoch = 9000,
+    void Function(String)? onClientInvalidated,
+  }) : actors = ActorAuthority(featureId(epoch)) {
     connections = ConnectionOwner(
       actors: actors,
       repository: repository,
@@ -254,7 +257,7 @@ final class FeatureHarness {
       gate: gate,
       repository: repository,
       receipts: receipts,
-      credentials: CredentialPreparer(FeatureProtector(), parser),
+      credentials: CredentialPreparer(protector ?? FeatureProtector(), parser),
       connections: connections,
       newId: newId,
       utcNow: clock.now,

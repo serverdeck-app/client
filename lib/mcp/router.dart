@@ -17,6 +17,9 @@ import '../runtime/owned_work.dart';
 import '../software/software_models.dart';
 import '../software/software_owner.dart';
 import 'grant_owner.dart';
+import 'catalog_tools.dart';
+import 'sftp_tools.dart';
+
 import 'tool_schemas.dart';
 
 final class McpRouter {
@@ -30,6 +33,8 @@ final class McpRouter {
     this.storageReady,
     this.commands,
     this.admin,
+    this.catalogTools,
+    this.sftpTools,
   });
   final AppOperations operations;
   final GrantOwner grants;
@@ -39,6 +44,8 @@ final class McpRouter {
   final SoftwareOwner? software;
   final OperationOwner? commands;
   final AdminTools? admin;
+  final CatalogTools Function(McpActor)? catalogTools;
+  final SftpTools Function(McpActor)? sftpTools;
   final bool Function()? storageReady;
   McpSession session(McpActor actor) => McpSession._(this, actor);
 }
@@ -94,6 +101,8 @@ final class McpSession {
   final _seen = <Object>{}, _active = <Object, _Request>{};
   int _phase = 0;
   final ConsoleMcpBinding _consoleBinding;
+  CatalogTools? _catalog;
+  SftpTools? _sftp;
   bool _closed = false;
   bool get closed => _closed;
   set closed(bool value) {
@@ -102,6 +111,8 @@ final class McpSession {
     for (final request in _active.values) {
       request.signal.cancel();
     }
+    _catalog?.close();
+    _sftp?.close();
     _consoleBinding.close();
     router.consoles?.disconnectBinding(_consoleBinding);
   }
@@ -508,25 +519,26 @@ final class McpSession {
           for (final tool in tools)
             tool: [
               if (const {
-                'files.read',
-                'files.write',
-                'services.list',
-                'services.restart',
-                'fleet.execute',
-                'commands.execute',
-                'connections.connect',
-                'connections.provide_passphrase',
-                'console.open',
-                'console.capacity',
-                'console.write',
-              }.contains(tool))
+                    'files.read',
+                    'files.write',
+                    'services.list',
+                    'services.restart',
+                    'fleet.execute',
+                    'commands.execute',
+                    'connections.connect',
+                    'connections.provide_passphrase',
+                    'console.open',
+                    'console.capacity',
+                    'console.write',
+                  }.contains(tool) ||
+                  tool.startsWith('sftp.'))
                 'ssh',
               if (tool == 'commands.execute' ||
                   tool == 'fleet.execute' ||
                   tool.startsWith('services.'))
                 'exec',
               if (tool.startsWith('services.')) 'systemd',
-              if (tool.startsWith('files.')) 'sftp',
+              if (tool.startsWith('files.') || tool.startsWith('sftp.')) 'sftp',
             ],
         },
       },
@@ -672,6 +684,37 @@ final class McpSession {
     WorkCancellation signal,
     McpResponseScope scope,
   ) async {
+    if (name.startsWith('catalog.') || name.startsWith('sftp.')) {
+      try {
+        final tools = name.startsWith('catalog.')
+            ? (_catalog ??= router.catalogTools?.call(this.actor))?.call
+            : (_sftp ??= router.sftpTools?.call(this.actor))?.call;
+        if (tools == null) throw const OperationException('UNSUPPORTED');
+        final data = await tools.call(
+          name,
+          a,
+          (guard) => scope._adminGuard = guard,
+          signal,
+        );
+        return {
+          'ok': true,
+          'value': data,
+          'meta': OperationMeta(
+            ownerEpoch: actor.ownerEpoch,
+            dataRevision: router.grants.repository.read(
+              (r) => r.settings.dataRevision,
+            ),
+          ).toJson(),
+        };
+      } on OperationFailure catch (e) {
+        return {'ok': false, 'error': e.toJson()};
+      } on OperationException catch (e) {
+        return {
+          'ok': false,
+          'error': {'code': e.code, 'messageKey': e.code, 'retryable': false},
+        };
+      }
+    }
     if (name.startsWith('files.') ||
         name.startsWith('services.') ||
         name == 'logs.read' ||

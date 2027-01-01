@@ -1,4 +1,7 @@
 import 'dart:async';
+
+import '../mcp/codex_plugin_test.dart' show FakeCodex;
+
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -474,7 +477,9 @@ void main() {
     'Unix desktop registers the complete owner graph and opens settings',
     (tester) async {
       final secrets = UnixSecrets(Uint8List(32));
+      final cli = FakeCodex();
       final f = FeatureRuntime.unixDesktop(
+        codexCli: cli,
         secrets: secrets,
         keyPicker: _Picker(),
         ownerEpoch: FeatureRuntime.newId(),
@@ -546,6 +551,8 @@ void main() {
           expect(find.text(label), findsOneWidget);
         }
         expect(find.text('MCP'), findsOneWidget);
+        expect(cli.reads, 1);
+        expect(cli.adds, 0);
         await tester.tap(find.text('Терминал'));
         await tester.pumpAndSettle();
         expect(find.text('Добавить профиль'), findsOneWidget);

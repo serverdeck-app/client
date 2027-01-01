@@ -20,6 +20,21 @@ final class ToolSchemas {
   }
   final int contractVersion;
   static const names = {
+    'catalog.read',
+    'catalog.plan',
+    'catalog.commit',
+    'catalog.import',
+    'catalog.select',
+    'catalog.status',
+    'catalog.cancel',
+    'sftp.list',
+    'sftp.open',
+    'sftp.chunk',
+    'sftp.change',
+    'sftp.confirm',
+    'sftp.finish',
+    'sftp.status',
+    'sftp.cancel',
     'files.read',
     'files.write',
     'services.list',

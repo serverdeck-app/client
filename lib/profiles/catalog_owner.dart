@@ -30,12 +30,26 @@ final class CatalogOwner implements CatalogOperations, RuntimeCapability {
     : _importPort = importPort;
   final ProfileOwner _profiles;
   final PlatformCatalogImportPort? _importPort;
+  List<ProfileView> profilesFor(CatalogSnapshot expected, Actor actor) =>
+      _profiles.repository.read((r) {
+        if (!expected.sameVersion(CatalogSnapshot.capture(actor, r)))
+          throw _conflict;
+        return ProfileOwner.catalogProfiles(r);
+      });
+
+  bool sameIdentity(CatalogSnapshot snapshot, Actor actor) =>
+      _profiles.repository.read((r) => snapshot.matchesIdentity(actor, r));
+
+  ServerCatalog preview(CatalogSnapshot snapshot, CatalogChange change) =>
+      _apply(snapshot, change).catalog;
+
   bool get supportsImport => _importPort != null;
   ImportController? _current;
   bool _opening = false;
+  bool get importing => _opening || _current != null;
   final _work = <Future<void>>{};
 
-  Future<ImportController> openImport(UiActor actor) async {
+  Future<ImportController> openImport(Actor actor) async {
     _admit();
     final port = _importPort;
     if (port == null) throw _invalid;
@@ -60,7 +74,7 @@ final class CatalogOwner implements CatalogOperations, RuntimeCapability {
     }
   }
 
-  Future<_ImportSnapshot> _importSnapshot(UiActor actor) =>
+  Future<_ImportSnapshot> _importSnapshot(Actor actor) =>
       _profiles.gate.prepare(
         actor,
         (context) => context.read(() {
@@ -91,7 +105,7 @@ final class CatalogOwner implements CatalogOperations, RuntimeCapability {
   }
 
   @override
-  Future<CatalogSnapshot> readCatalog(UiActor actor) => _profiles.gate.prepare(
+  Future<CatalogSnapshot> readCatalog(Actor actor) => _profiles.gate.prepare(
     actor,
     (context) => context.read(() {
       _admit();
@@ -104,7 +118,7 @@ final class CatalogOwner implements CatalogOperations, RuntimeCapability {
 
   @override
   Future<OperationResult<MutationValue>> createWithAssignment(
-    UiActor actor,
+    Actor actor,
     ProfileDraft draft, {
     required String mutationId,
     required CatalogRequest request,
@@ -131,7 +145,7 @@ final class CatalogOwner implements CatalogOperations, RuntimeCapability {
 
   @override
   Future<OperationResult<MutationValue>> changeCatalog(
-    UiActor actor,
+    Actor actor,
     CatalogRequest request,
     CatalogChange change,
   ) => _profiles.gate.submit(actor, (context) {
@@ -158,6 +172,7 @@ final class CatalogOwner implements CatalogOperations, RuntimeCapability {
           r.putSettings(settings);
           SyncRepository.markDirty(r);
         }
+        request.captureCommit(r);
         return MutationValue(
           entityId: prepared.id,
           revision: previous.revision + (changed ? 1 : 0),

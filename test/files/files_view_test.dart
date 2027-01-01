@@ -61,6 +61,55 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  viewTest('agent owns the slot but the UI cannot see or cancel its action', (
+    t,
+  ) async {
+    await show(t);
+    final h = server.host;
+    final actor = h.actors.mcp(clientId: fileId(10), grantVersion: 1);
+    h.agent = actor;
+    final agent = SftpSession(
+      owner,
+      actor,
+      (_) async => h.profile,
+      (_) async => null,
+      () => true,
+    );
+    try {
+      final target = <String, dynamic>{
+        'profileId': h.profile.profileId,
+        'sessionId': h.session,
+      };
+      final listing = await agent.call('sftp.list', {
+        ...target,
+        'home': true,
+      }, (guard) => guard());
+      final plan = await agent.call('sftp.open', {
+        ...target,
+        'snapshotId': listing['snapshotId'],
+        'mode': 'upload',
+        'size': 20,
+        'name': 'private-target',
+      }, (guard) => guard());
+      await t.pump();
+      expect(
+        find.textContaining('SFTP занят операцией агента'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('private-target'), findsNothing);
+      expect(find.text('Отменить'), findsNothing);
+      expect(button(t, 'Обновить').onPressed, isNull);
+      await agent.call('sftp.cancel', {
+        'actionId': plan['actionId'],
+      }, (guard) => guard());
+      await t.pump();
+      expect(find.textContaining('SFTP занят'), findsNothing);
+      expect(button(t, 'Обновить').onPressed, isNotNull);
+      expect(owner.directory!.path, '/home');
+    } finally {
+      agent.close();
+    }
+  });
   viewTest('empty folder, up, root and failed navigation preserve stale rows', (
     t,
   ) async {

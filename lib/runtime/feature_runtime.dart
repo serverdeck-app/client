@@ -23,6 +23,9 @@ import '../domain/owned_app_operations.dart';
 import '../domain/receipt_book.dart';
 import '../mcp/grant_owner.dart';
 import '../mcp/codex_plugin.dart';
+import '../mcp/catalog_tools.dart';
+import '../mcp/sftp_tools.dart';
+import '../mcp/codex_cli.dart';
 import '../mcp/pipe_adapter.dart';
 import '../mcp/router.dart';
 import '../mcp/tool_schemas.dart';
@@ -121,6 +124,7 @@ final class FeatureRuntime implements RuntimeCapability {
     required PlatformContext context,
     required McpPipePort pipePort,
     required UpdatePort updatePort,
+    CodexCli? codexCli,
     this.updateActivity,
   }) : _windows = null,
        _ownerEpoch = ownerEpoch,
@@ -131,7 +135,7 @@ final class FeatureRuntime implements RuntimeCapability {
        _connectionSchedule = null,
        capabilities = PlatformCapabilities.unixDesktop {
     _buildShared(cryptoPath: cryptoPath, filePort: filePort);
-    _buildDesktop(context, pipePort, updatePort);
+    _buildDesktop(context, pipePort, updatePort, codexCli: codexCli);
   }
 
   void _buildShared({
@@ -298,8 +302,9 @@ final class FeatureRuntime implements RuntimeCapability {
   void _buildDesktop(
     PlatformContext context,
     McpPipePort pipePort,
-    UpdatePort updatePort,
-  ) {
+    UpdatePort updatePort, {
+    CodexCli? codexCli,
+  }) {
     _desktopRelease = context.release;
     operationStore = OperationStore(
       repository: repository,
@@ -352,7 +357,7 @@ final class FeatureRuntime implements RuntimeCapability {
     files.writes = commands;
     _buildInteractive();
     updates = UpdateOwner(port: updatePort, currentVersion: context.release);
-    codex = CodexPlugin(_dataRoot, activity: updateActivity);
+    codex = CodexPlugin(_dataRoot, activity: updateActivity, cli: codexCli);
     _capabilities.insertAll(1, [
       codex!,
       commands,
@@ -409,7 +414,13 @@ final class FeatureRuntime implements RuntimeCapability {
   OperationOwner? get commandOwner =>
       capabilities.supportsMcp ? commands : null;
   GrantOwner? get grantOwner => capabilities.supportsMcp ? grants : null;
+  CatalogConsent? catalogConsent;
+  void Function(String)? catalogNotice;
   CodexPlugin? codex;
+  void workspaceReady() {
+    if (!_stopped) unawaited(codex?.onReady());
+  }
+
   MonitoringOwner? get monitoringOwner =>
       capabilities.supportsMonitoring ? monitoring : null;
   JournalsOwner? get journalsOwner =>
@@ -522,6 +533,33 @@ final class FeatureRuntime implements RuntimeCapability {
     }
     try {
       router = McpRouter(
+        sftpTools: (actor) {
+          final session = SftpSession(
+            files,
+            actor,
+            (id) async {
+              final result = await profiles.getProfile(actor, id);
+              if (!result.ok) throw result.error!;
+              return result.value!.profile;
+            },
+            (id) async =>
+                (await software.get(actor, id)).value?.software
+                    as SoftwareCardView?,
+            () => !_stopped && state.isAuthorizedNow(actor),
+          );
+          return SftpTools(session.call, session.close, fileIssue);
+        },
+        catalogTools: (actor) => CatalogTools(
+          catalog,
+          repository,
+          actor,
+          () => !_stopped && state.isAuthorizedNow(actor),
+          newId,
+          (id, w, source, live) =>
+              catalogConsent?.call(id, w, source, live) ?? Future.value(false),
+          () => sync?.cycle.view,
+          notice: (message) => catalogNotice?.call(message),
+        ),
         admin: AdminTools(commands, journals, monitoring),
         storageReady: () => operationStore.ready,
         commands: commands,

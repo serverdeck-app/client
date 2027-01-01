@@ -47,6 +47,7 @@ final class TestFiles implements CommandPort {
   ProfileView profile = testProfile();
   SoftwareCardView? card;
   String? session = fileId(4);
+  McpActor? agent;
   bool allowed = true, available = true, delayRetire = false;
   int next = 100;
   String newId() => fileId(next++);
@@ -86,7 +87,8 @@ final class TestFiles implements CommandPort {
   CommandBinding bindCommand(Actor actor, String profileId) {
     final id = session;
     void check() {
-      if (!allowed || actor != actors.ui) throw const FileIssue('REVOKED');
+      if (!allowed || actor != actors.ui && actor != agent)
+        throw const FileIssue('REVOKED');
       if (session == null || id != session || profile.profileId != profileId)
         throw const FileIssue('NOT_CONNECTED');
     }

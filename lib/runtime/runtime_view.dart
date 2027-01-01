@@ -9,6 +9,7 @@ import 'feature_runtime.dart';
 import '../profiles/profile_controller.dart';
 import '../profiles/profile_view.dart';
 import '../profiles/import_view.dart';
+import '../profiles/catalog_owner.dart';
 import '../mcp/settings_controller.dart';
 import '../mcp/codex_connect.dart';
 import 'application_settings_view.dart';
@@ -116,6 +117,8 @@ class _RuntimeViewState extends State<RuntimeView> with WidgetsBindingObserver {
   }
 
   void _release() {
+    widget.features?.catalogConsent = null;
+    widget.features?.catalogNotice = null;
     _codexConnect?.dispose();
     _codexConnect = null;
     _restartPrompt?.retire();
@@ -149,6 +152,13 @@ class _RuntimeViewState extends State<RuntimeView> with WidgetsBindingObserver {
         retryTransport: f.retryMcp,
         transportError: () => f.mcpError,
       );
+    f.catalogConsent = _askCatalog;
+    f.catalogNotice = (message) {
+      if (mounted && runtime.admitsNewWork)
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(message)));
+    };
+    f.workspaceReady();
     if (f.codex case final plugin?) {
       _codexConnect ??= CodexConnect(
         plugin.inbox,
@@ -167,6 +177,73 @@ class _RuntimeViewState extends State<RuntimeView> with WidgetsBindingObserver {
             );
         },
       )..start();
+    }
+  }
+
+  Future<bool> _askCatalog(
+    String id,
+    ImportController w,
+    CatalogImportSource? source,
+    bool Function() live,
+  ) async {
+    bool current() =>
+        mounted && runtime.admitsNewWork && live() && !w.closed && !w.stale;
+    if (!current() ||
+        _consent != null ||
+        _restartPrompt != null ||
+        !await runtime.revealForConsent() ||
+        !current() ||
+        _consent != null)
+      return false;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final prompt = _consent = DialogRoute<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => DeckDialogLayout(
+        title: source != null
+            ? 'Разрешить выбор источника?'
+            : 'Подтвердите добавление серверов',
+        target: Text('Клиент MCP · $id'),
+        child: source != null
+            ? Text(
+                'Формат — ${source.label}. Агент увидит проверенные поля серверов из выбранного источника.',
+              )
+            : ListenableBuilder(
+                listenable: w,
+                builder: (context, _) {
+                  if (w.busy) return const Text('Сохранение…');
+                  if (w.plan == null) return const SizedBox.shrink();
+                  return ImportView(controller: w);
+                },
+              ),
+        actions: [
+          DeckButton(
+            onPressed: () => navigator.pop(false),
+            child: const Text('Отменить'),
+          ),
+          if (source != null)
+            DeckButton(
+              onPressed: () => navigator.pop(true),
+              child: const Text('Выбрать источник'),
+            ),
+        ],
+      ),
+    );
+    _syncMonitoring();
+    final timer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (prompt.isActive &&
+          (!current() || source == null && !w.busy && w.plan == null))
+        navigator.removeRoute(prompt);
+    });
+    try {
+      final accepted = await navigator.push(prompt);
+      if (source == null) await w.settleConfirmation();
+      return current() &&
+          (source == null ? w.imported.isNotEmpty : accepted == true);
+    } finally {
+      timer.cancel();
+      _consent = null;
+      _syncMonitoring();
     }
   }
 

@@ -73,29 +73,39 @@ class _McpSettingsViewState extends State<McpSettingsView> {
               ValueListenableBuilder(
                 valueListenable: plugin.status,
                 builder: (context, state, _) => DeckNotice(
-                  title: 'ServerDeck для Codex · $codexVersion',
+                  title: 'ServerDeck для Codex · в поставке $codexVersion',
                   tone: switch (state) {
                     CodexStatus.failed => DeckTone.error,
                     CodexStatus.running => DeckTone.running,
-                    CodexStatus.idle => DeckTone.neutral,
+                    CodexStatus.idle || CodexStatus.absent => DeckTone.neutral,
                     _ => DeckTone.success,
                   },
-                  message: switch (state) {
-                    CodexStatus.idle => 'Шесть навыков для учёта, диагностики, журналов, установки, обновления и удаления ПО. Требуется Codex CLI.',
-                    CodexStatus.running => 'Проверяем и устанавливаем плагин…',
-                    CodexStatus.failed => plugin.failure!.message,
-                    CodexStatus.installed =>
-                      'Плагин установлен. Откройте новый диалог Codex.',
-                    CodexStatus.present =>
-                      'Плагин уже установлен. Откройте новый диалог Codex.',
-                  },
+                  message: [
+                    if (plugin.source != null)
+                      '${state == CodexStatus.failed ? "Последние сведения. " : ""}Установленная версия · ${plugin.installed}. Источник · ${plugin.source}.',
+                    switch (state) {
+                      CodexStatus.idle => 'Восемь навыков для работы с серверами. Требуется Codex CLI.',
+                      CodexStatus.absent => 'Плагин не установлен.',
+                      CodexStatus.running => 'Проверяем плагин…',
+                      CodexStatus.failed => plugin.failure!.message,
+                      CodexStatus.installed =>
+                        'Плагин установлен. Откройте новый диалог Codex.',
+                      CodexStatus.present =>
+                        'Плагин актуален. Откройте новый диалог Codex.',
+                    },
+                  ].join('\n'),
                   nextStep: 'Оставьте ServerDeck открытым. При первом подключении Codex появится запрос доступа. Подтвердите его в этом окне.',
                   actions: [
                     DeckButton(
                       onPressed: state == CodexStatus.running
                           ? null
                           : plugin.install,
-                      child: const Text('Установить или обновить плагин Codex'),
+                      child: Text(switch (state) {
+                        CodexStatus.failed => 'Повторить',
+                        CodexStatus.present ||
+                        CodexStatus.installed => 'Проверить обновления',
+                        _ => 'Установить или обновить плагин Codex',
+                      }),
                     ),
                   ],
                 ),

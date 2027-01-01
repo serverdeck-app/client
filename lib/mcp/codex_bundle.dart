@@ -4,7 +4,7 @@ import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 
-const codexVersion = '0.5.0';
+const codexVersion = '0.6.0';
 const codexMarket = 'serverdeck-local';
 const codexId = 'serverdeck@$codexMarket';
 const _market = '.agents/plugins/marketplace.json';
@@ -17,6 +17,8 @@ const _skills = [
   'install',
   'server-updates',
   'remove',
+  'catalog',
+  'files',
 ];
 
 int compareVersions(String a, String b) {

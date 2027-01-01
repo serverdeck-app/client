@@ -129,6 +129,7 @@ final class MemoryDomainRepository implements DomainRepository {
   Future<void> Function()? beforeWrite;
   int? failAfterWrite;
   bool failCommit = false;
+  bool failProfileCommit = false;
   @override
   Future<OperationRecord> settleOperation(
     String id,
@@ -196,7 +197,10 @@ final class MemoryDomainRepository implements DomainRepository {
           final value = body(records);
           if (value is Future)
             throw StateError('Expected synchronous transaction');
-          if (failCommit) {
+          if (failCommit ||
+              failProfileCommit &&
+                  working.profiles.length > state.profiles.length) {
+            failProfileCommit = false;
             failCommit = false;
             throw StateError('synthetic commit fault');
           }

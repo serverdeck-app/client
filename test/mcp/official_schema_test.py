@@ -21,8 +21,8 @@ class OfficialToolSchemaTest(unittest.TestCase):
 
     def test_all_tool_definitions_and_tools_list(self):
         tools = self.registry["tools"]
-        self.assertEqual(len(tools), 52)
-        self.assertEqual(len({tool["name"] for tool in tools}), 52)
+        self.assertEqual(len(tools), 67)
+        self.assertEqual(len({tool["name"] for tool in tools}), 67)
         schema = {**self.official, "$ref": "#/$defs/Tool"}
         validator = Draft202012Validator(schema)
         for tool in tools:

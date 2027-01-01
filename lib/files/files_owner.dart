@@ -1,4 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+
+import '../domain/actor.dart';
+import '../software/software_models.dart';
+
 import 'dart:math';
 
 import 'package:dartssh2/dartssh2.dart';
@@ -21,6 +26,7 @@ import 'write_access.dart';
 part 'file_work.dart';
 part 'mutations.dart';
 part 'transfer.dart';
+part 'sftp_session.dart';
 
 final class FilePrompt {
   FilePrompt._(
@@ -122,7 +128,10 @@ final class FilesOwner implements RuntimeCapability, Listenable {
     };
   }
 
-  bool get busy => _work != null;
+  FilesOwner? _agent;
+  Future<String> Function(FilePrompt)? _remotePrompt;
+  bool get agentBusy => _agent != null;
+  bool get busy => _work != null || agentBusy;
   bool get waitingForRelease => _work?.waiting == true;
   bool get needsLeaveDecision => _work?.interruptible == true;
   bool get stale => _stale;
@@ -425,6 +434,7 @@ final class FilesOwner implements RuntimeCapability, Listenable {
     if (_stopped) return;
     _stopped = true;
     _forget('SHUTTING_DOWN');
+    await _agent?.stopAdmission();
     for (final sub in _subscriptions) {
       await sub.cancel();
     }
@@ -440,6 +450,7 @@ final class FilesOwner implements RuntimeCapability, Listenable {
   Future<void> closeSessions() async {}
   @override
   Future<void> drain() async {
+    await _agent?.drain();
     final work = _work;
     if (work == null) return;
     final wait = Completer<void>();

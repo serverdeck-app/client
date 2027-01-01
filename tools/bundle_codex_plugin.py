@@ -7,7 +7,7 @@ CLIENT = Path(__file__).resolve().parents[1]
 SOURCE = CLIENT.parent / "serverdeck-plugin"
 TARGET = CLIENT / "assets" / "codex.json"
 PLUGIN = "plugins/serverdeck"
-SKILLS = ("inventory", "diagnostics", "logs", "install", "server-updates", "remove")
+SKILLS = ("inventory", "diagnostics", "logs", "install", "server-updates", "remove", "catalog", "files")
 
 
 def bundle():
@@ -24,7 +24,7 @@ def bundle():
         raise ValueError("Unexpected Codex plugin inventory")
     contents = {key: (SOURCE / key).read_text(encoding="utf-8") for key in sorted(paths)}
     manifest = json.loads(contents[f"{PLUGIN}/.codex-plugin/plugin.json"])
-    if manifest["version"] != "0.5.0" or manifest["name"] != "serverdeck":
+    if manifest["version"] != "0.6.0" or manifest["name"] != "serverdeck":
         raise ValueError("Unexpected plugin version or name")
     return (json.dumps(contents, ensure_ascii=False, indent=2) + "\n").encode()
 

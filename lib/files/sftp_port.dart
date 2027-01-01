@@ -44,7 +44,7 @@ final class FileSources {
     required this.card,
     required this.changes,
   });
-  final UiActor actor;
+  final Actor actor;
   final CommandPort port;
   final bool Function() admitted;
   final bool Function(ProfileView profile) matches;

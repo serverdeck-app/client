@@ -8,7 +8,7 @@ import '../runtime/update_activity.dart';
 import 'codex_bundle.dart';
 import 'codex_cli.dart';
 
-enum CodexStatus { idle, running, installed, present, failed }
+enum CodexStatus { idle, absent, running, installed, present, failed }
 
 final class CodexPlugin implements RuntimeCapability {
   CodexPlugin(
@@ -32,7 +32,17 @@ final class CodexPlugin implements RuntimeCapability {
   bool _closed = false;
   Completer<void>? _pending;
 
-  Future<void> install() async {
+  String? source, installed;
+  bool _checked = false;
+
+  Future<void> onReady() async {
+    if (_checked) return;
+    _checked = true;
+    await _attempt(true);
+  }
+
+  Future<void> install() => _attempt(false);
+  Future<void> _attempt(bool automatic) async {
     if (_closed || _pending != null) return;
     final done = _pending = Completer<void>();
     VoidCallback? release;
@@ -41,7 +51,7 @@ final class CodexPlugin implements RuntimeCapability {
       status.value = CodexStatus.running;
       if (activity?.pendingAdmission != null) throw CodexFailure.busy;
       release = activity?.begin(UpdateBlocker.data);
-      final result = await _install();
+      final result = await _install(automatic);
       if (!_closed) status.value = result;
     } catch (e) {
       failure = e is CodexFailure ? e : CodexFailure.cli;
@@ -79,7 +89,7 @@ final class CodexPlugin implements RuntimeCapability {
     return matches.singleOrNull;
   }
 
-  Future<({bool registered, bool current})> _inspect() async {
+  Future<({bool registered, String? version})> _inspect() async {
     final markets = await _run(['marketplace', 'list']);
     final market = _one(markets['marketplaces'], 'name', codexMarket);
     if (market != null) {
@@ -88,28 +98,47 @@ final class CodexPlugin implements RuntimeCapability {
         throw CodexFailure.cli;
       }
     }
-    // An unfiltered list also queries remote marketplaces. Keep every
-    // inspection, including final verification, scoped to the local source.
     final list = await _run(['list', '--marketplace', codexMarket]);
     final plugin = _one(list['installed'], 'pluginId', codexId);
-    if (plugin != null) {
-      if (market == null) throw CodexFailure.conflict;
-      if (plugin['installed'] != true || plugin['enabled'] is! bool)
-        throw CodexFailure.cli;
-      if (plugin['enabled'] == false) throw CodexFailure.disabled;
-      final version = plugin['version'];
-      if (version == codexVersion) return (registered: true, current: true);
-      if (version is! String || compareVersions(version, codexVersion) > 0)
-        throw CodexFailure.conflict;
+    final version = plugin?['version'];
+    if (plugin != null &&
+        (plugin['installed'] != true || plugin['enabled'] is! bool)) {
+      throw CodexFailure.cli;
     }
-    if (market != null && !_sameRoot(market['root'] as String))
+    final managed = market != null && _sameRoot(market['root'] as String);
+    source = market == null
+        ? 'не зарегистрирован'
+        : managed
+        ? 'ServerDeck'
+        : 'сторонний';
+    installed = plugin == null ? 'нет' : 'неизвестна';
+    if (plugin != null) {
+      if (version is! String || version.length > 64)
+        throw CodexFailure.invalidVersion;
+      try {
+        compareVersions(version, codexVersion);
+        installed = version;
+      } on FormatException {
+        throw CodexFailure.invalidVersion;
+      }
+    }
+    if (!managed && (market != null || plugin != null))
       throw CodexFailure.conflict;
-    return (registered: market != null, current: false);
+    if (plugin != null) {
+      if (plugin['enabled'] == false) throw CodexFailure.disabled;
+      if (version is! String) throw CodexFailure.invalidVersion;
+      if (compareVersions(version, codexVersion) > 0) throw CodexFailure.newer;
+    }
+    return (registered: managed, version: version as String?);
   }
 
-  Future<CodexStatus> _install() async {
+  Future<CodexStatus> _install(bool automatic) async {
     final before = await _inspect();
-    if (before.current) return CodexStatus.present;
+    if (before.version == codexVersion) return CodexStatus.present;
+    if (automatic && before.version == null) return CodexStatus.absent;
+    final check = await _inspect();
+    if (check.version == codexVersion) return CodexStatus.present;
+    if (check != before) throw CodexFailure.conflict;
     try {
       await publish(root);
     } catch (_) {
@@ -117,21 +146,22 @@ final class CodexPlugin implements RuntimeCapability {
     }
     if (!before.registered) {
       final check = await _inspect();
-      if (check.current) return CodexStatus.present;
-      if (!check.registered) {
-        final response = await _run(['marketplace', 'add', root]);
-        if (response['marketplaceName'] != codexMarket ||
-            !_sameRoot(response['installedRoot'] as String))
-          throw CodexFailure.conflict;
-      }
+      if (check.version == codexVersion) return CodexStatus.present;
+      if (check != before) throw CodexFailure.conflict;
+      final response = await _run(['marketplace', 'add', root]);
+      if (response['marketplaceName'] != codexMarket ||
+          !_sameRoot(response['installedRoot'] as String))
+        throw CodexFailure.conflict;
     }
     final ready = await _inspect();
-    if (!ready.registered) throw CodexFailure.conflict;
-    if (ready.current) return CodexStatus.present;
+    if (ready.version == codexVersion) return CodexStatus.present;
+    if (!ready.registered || ready.version != before.version)
+      throw CodexFailure.conflict;
     final added = await _run(['add', codexId]);
+    final actual = await _inspect();
     if (added['pluginId'] != codexId ||
         added['version'] != codexVersion ||
-        !(await _inspect()).current)
+        actual.version != codexVersion)
       throw CodexFailure.cli;
     return CodexStatus.installed;
   }

@@ -17,7 +17,7 @@ extension ProfileImport on ProfileOwner {
   /// One native UI command. No receipt material or source data is persisted.
   /// After an uncertain response a new preview checks the current endpoints.
   Future<Map<int, String>> importProfiles(
-    UiActor actor,
+    Actor actor,
     CatalogRequest request,
     List<ImportTarget> selected,
     AuthenticationInput input, {
@@ -121,6 +121,7 @@ extension ProfileImport on ProfileOwner {
               }
               if (next != null) r.replaceCatalog(next);
               ProfileOwner._advanceSettings(r);
+              request.captureCommit(r);
               awaitingConfirmation = true;
               return MutationValue(
                 entityId: entries.first.profileId,

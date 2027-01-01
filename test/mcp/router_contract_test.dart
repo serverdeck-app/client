@@ -6,6 +6,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/app_operations.dart';
 import 'package:serverdeck/domain/models.dart';
 import 'package:serverdeck/mcp/router.dart';
+import 'package:serverdeck/mcp/catalog_tools.dart';
+import 'package:serverdeck/mcp/sftp_tools.dart';
+import 'package:serverdeck/files/files_owner.dart';
+import 'package:serverdeck/files/sftp_port.dart';
+import 'package:serverdeck/profiles/catalog_owner.dart';
+
+import '../files/test_server.dart';
+import '../profiles/import_batch_test.dart' show ImportPort;
+
 import 'package:serverdeck/mcp/tool_schemas.dart';
 
 import '../fixtures/feature_harness.dart';
@@ -131,6 +140,176 @@ void main() {
     });
   }
 
+  test(
+    'v7 responses carry metadata and parking expires session-owned approvals',
+    () async {
+      final device = TestServer();
+      final files = device.host.owner();
+      final owner = CatalogOwner(h.profiles, importPort: ImportPort());
+      final actor = session.actor;
+      final approve = Completer<bool>();
+      final waiting = Completer<void>();
+      router = McpRouter(
+        operations: operations,
+        grants: h.grants,
+        schemas: ToolSchemas(registry),
+        release: 'fixture',
+        catalogTools: (a) => CatalogTools(
+          owner,
+          h.repository,
+          a,
+          () => h.state.isAuthorizedNow(a),
+          h.newId,
+          (id, w, source, live) async {
+            waiting.complete();
+            await approve.future;
+            if (live()) await w.commit(PasswordInput('synthetic'));
+            return true;
+          },
+          () => null,
+          clock: () => h.clock.monotonic().inMilliseconds,
+        ),
+        sftpTools: (a) {
+          device.host.agent = a;
+          final s = SftpSession(
+            files,
+            a,
+            (_) async => device.host.profile,
+            (_) async => null,
+            () => true,
+          );
+          return SftpTools(s.call, s.close, fileIssue);
+        },
+      );
+      session = router.session(actor);
+      addTearDown(() async {
+        session.closed = true;
+        await files.dispose();
+        await owner.dispose();
+      });
+      await initialize();
+      int id = 0;
+      Future<Map> invoke(
+        String name,
+        Map<String, dynamic> args, {
+        bool error = false,
+      }) async {
+        final r = await session.handle(
+          rpc(++id, 'tools/call', {'name': name, 'arguments': args}),
+        );
+        expect(r!['error'], isNull, reason: r.toString());
+        final result = r['result'] as Map;
+        final data = result['structuredContent'] as Map;
+        expect(jsonDecode(result['content'].single['text']), data);
+        if (error) {
+          expect(data['error']['code'], 'CONFLICT');
+          return data;
+        }
+        expect(data['meta'], {
+          'ownerEpoch': actor.ownerEpoch,
+          'dataRevision': h.repository.state.settings.dataRevision,
+        });
+        return data['value'];
+      }
+
+      final page = await invoke('catalog.read', {});
+      final plan = await invoke('catalog.plan', {
+        'snapshotId': page['snapshotId'],
+        'action': 'createWithAssignment',
+        'displayName': 'new',
+        'host': 'test.invalid',
+        'username': 'ops',
+      });
+      final commit = {'planId': plan['planId'], 'confirmed': true};
+      await invoke('catalog.commit', commit);
+      await waiting.future;
+      final target = <String, dynamic>{
+        'profileId': device.host.profile.profileId,
+        'sessionId': device.host.session,
+      };
+      final list = await invoke('sftp.list', {...target, 'home': true});
+
+      final change = await invoke('sftp.change', {
+        ...target,
+        'snapshotId': list['snapshotId'],
+        'kind': 'mkdir',
+        'name': 'new',
+      });
+      h.clock.advance(const Duration(seconds: 300));
+      session.closed = true;
+      approve.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      session = router.session(actor);
+      await initialize();
+      await invoke('catalog.commit', commit, error: true);
+      await invoke('sftp.confirm', {
+        'actionId': change['actionId'],
+        'confirmed': true,
+      }, error: true);
+      expect(device.applied, 0);
+      Future<void> cancelActive() async {
+        await session.handle({
+          'jsonrpc': '2.0',
+          'method': 'notifications/cancelled',
+          'params': {'requestId': id},
+        });
+      }
+
+      final fresh = await invoke('catalog.read', {});
+      final edit = await invoke('catalog.plan', {
+        'snapshotId': fresh['snapshotId'],
+        'action': 'saveTag',
+        'name': 'uncommitted',
+      });
+      final started = Completer<void>(), unlock = Completer<void>();
+      h.repository.beforeWrite = () async {
+        if (!started.isCompleted) started.complete();
+        await unlock.future;
+      };
+      final writing = session.handle(
+        rpc(++id, 'tools/call', {
+          'name': 'catalog.commit',
+          'arguments': {'planId': edit['planId'], 'confirmed': true},
+        }),
+      );
+      await started.future;
+      await cancelActive();
+      h.repository.beforeWrite = null;
+      unlock.complete();
+      expect(((await writing)!['error'] as Map)['code'], -32800);
+      expect((await invoke('catalog.read', {}))['tags'], isEmpty);
+      for (final sent in [false, true]) {
+        final directory = await invoke('sftp.list', {...target, 'home': true});
+        final plan = await invoke('sftp.change', {
+          ...target,
+          'snapshotId': directory['snapshotId'],
+          'kind': 'mkdir',
+          'name': 'folder',
+        });
+        expect(plan['warnings'], contains('EXTERNAL_CHANGE_POSSIBLE'));
+        final resume = Completer<void>();
+        device.sending = sent ? null : resume;
+        device.ack = sent ? resume : null;
+        final mutation = session.handle(
+          rpc(++id, 'tools/call', {
+            'name': 'sftp.confirm',
+            'arguments': {'actionId': plan['actionId'], 'confirmed': true},
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(device.calls.last, 'mkdir /home/folder');
+        await cancelActive();
+        resume.complete();
+        expect(((await mutation)!['error'] as Map)['code'], -32800);
+        expect(device.applied, sent ? 1 : 0);
+        final status = await invoke('sftp.status', {
+          'actionId': plan['actionId'],
+        });
+        expect(status['outcome'], sent ? 'ok' : 'cancelled');
+      }
+      expect(h.repository.state.profiles, isEmpty);
+    },
+  );
   test('system projections expose current support and bounded failures without arguments', () async {
     await initialize();
     int id = 0;
@@ -155,6 +334,9 @@ void main() {
     expect(capabilities['requirements']['console.open'], ['ssh']);
     expect(capabilities['requirements']['console.capacity'], ['ssh']);
     expect(capabilities['requirements']['system.sessions'], isEmpty);
+    for (final name in ToolSchemas.names.where((n) => n.startsWith('sftp.'))) {
+      expect(capabilities['requirements'][name], ['ssh', 'sftp']);
+    }
     expect((await invoke('system.sessions'))['value']['limit'], 16);
     final error = (await invoke('profiles.get', {
       'profileId': featureId(870),
@@ -206,7 +388,7 @@ void main() {
     }
   });
 
-  test('v6 enumerates every complete schema and rejects extra input and output keys', () async {
+  test('v7 enumerates every complete schema and rejects extra input and output keys', () async {
     await initialize();
     final p = featureId(1), m = featureId(2);
     final profile = {'profileId': p};
@@ -215,6 +397,35 @@ void main() {
     final lease = {...console, ...owner, 'leaseToken': featureId(3)};
     final key = {'idempotencyKey': 'unit'};
     Map<String, dynamic> example(String name) => switch (name) {
+      'catalog.read' => {},
+      'catalog.plan' => {'snapshotId': p, 'action': 'saveTag', 'name': 'web'},
+      'catalog.import' => {'requestId': p, 'source': 'csv'},
+      'catalog.select' => {
+        'planId': p,
+        'rows': [
+          {'sourceIndex': 1},
+        ],
+      },
+      'catalog.commit' => {'planId': p, 'confirmed': true},
+      'catalog.cancel' || 'catalog.status' => {'planId': p},
+      'sftp.list' => {...profile, 'sessionId': m, 'home': true},
+      'sftp.open' => {
+        ...profile,
+        'sessionId': m,
+        'snapshotId': p,
+        'entryId': m,
+        'mode': 'preview',
+      },
+      'sftp.change' => {
+        ...profile,
+        'sessionId': m,
+        'snapshotId': p,
+        'kind': 'mkdir',
+        'name': 'data',
+      },
+      'sftp.confirm' => {'actionId': p, 'confirmed': true},
+      'sftp.chunk' => {'actionId': p, 'offset': 0, 'count': 1},
+      'sftp.status' || 'sftp.cancel' || 'sftp.finish' => {'actionId': p},
       'console.profiles' ||
       'system.status' ||
       'system.sessions' ||
@@ -295,7 +506,7 @@ void main() {
       },
       _ => arguments(name),
     };
-    expect(router.schemas.contractVersion, 6);
+    expect(router.schemas.contractVersion, 7);
     final tools = <dynamic>[];
     var id = 0;
     String? cursor;
@@ -307,10 +518,10 @@ void main() {
       final page = frame!['result'] as Map;
       expect(page['tools'], isNotEmpty);
       tools.addAll(page['tools'] as List);
-      expect(tools.length, lessThanOrEqualTo(52));
+      expect(tools.length, lessThanOrEqualTo(67));
       cursor = page['nextCursor'] as String?;
     } while (cursor != null);
-    expect(tools, hasLength(52));
+    expect(tools, hasLength(67));
     expect(tools, router.schemas.tools);
     for (final tool in tools) {
       final name = tool['name'] as String;
@@ -526,6 +737,8 @@ void main() {
   );
   for (final name in ToolSchemas.names.where(
     (name) =>
+        !name.startsWith('catalog.') &&
+        !name.startsWith('sftp.') &&
         !name.startsWith('console.') &&
         !name.startsWith('software.') &&
         !name.startsWith('system.') &&

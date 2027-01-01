@@ -86,7 +86,12 @@ class FilesView extends StatelessWidget {
             )
           else ...[
             if (result != null) _Outcome(result),
-            if (owner.busy && owner.attached)
+            if (owner.agentBusy)
+              const DeckNotice(
+                message:
+                    'SFTP занят операцией агента. Дождитесь её завершения.',
+              )
+            else if (owner.busy && owner.attached)
               _Progress(owner)
             else if (owner.waitingForRelease)
               const DeckNotice(

@@ -182,7 +182,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
   }) => _create(actor, draft, mutationId: mutationId);
 
   Future<OperationResult<MutationValue>> createWithAssignment(
-    UiActor actor,
+    Actor actor,
     ProfileDraft draft, {
     required String mutationId,
     required CatalogRequest request,
@@ -224,7 +224,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
       },
     );
     MutationValue? lookup(CommandContext context, DomainRead r) {
-      if (request != null) request.check(actor as UiActor, r, versions: false);
+      if (request != null) request.check(actor, r, versions: false);
       return receipts.lookup(context, r, ticket);
     }
 
@@ -237,7 +237,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
         (context) => repository.read((records) {
           final existing = lookup(context, records);
           if (existing != null) return existing;
-          if (request != null) request.check(actor as UiActor, records);
+          if (request != null) request.check(actor, records);
           fields = validateProfileFields(draft);
           _usable(fields.endpointId);
           profileId = _newId();
@@ -261,7 +261,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
           if (replay != null) return replay;
           return context.linearize(() {
             _ensureAdmission();
-            if (request != null) request.check(actor as UiActor, records);
+            if (request != null) request.check(actor, records);
             final next = _planInsertion(records, [profileId], groupId, tagIds);
             _insertPrepared(
               records,
@@ -273,6 +273,7 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
             );
             if (next != null) records.replaceCatalog(next);
             final dataRevision = _advanceSettings(records);
+            request?.captureCommit(records);
             final result = MutationValue(entityId: profileId, revision: 1);
             receipts.record(records, ticket, result, dataRevision);
             return result;
@@ -688,6 +689,11 @@ final class ProfileOwner implements ProfileOperations, RuntimeCapability {
     _validRevision(e.observationRevision);
     return e;
   }
+
+  static List<ProfileView> catalogProfiles(DomainRead records) =>
+      (records.profiles()..sort(_compareProfiles))
+          .map((p) => _view(records, p))
+          .toList();
 
   static ProfileView _view(DomainRead records, Profile p) {
     _credentialRecord(records, p);

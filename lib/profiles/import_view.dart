@@ -307,6 +307,7 @@ class _ConfirmImportState extends State<_ConfirmImport> {
       if (_valid)
         widget.controller.rejectInput(
           'Не удалось прочитать файл ключа. $_keyHint',
+          code: FailureCode.unsupportedKey,
         );
     } finally {
       if (_valid) setState(() => _picking = false);
@@ -364,8 +365,10 @@ class _ConfirmImportState extends State<_ConfirmImport> {
             for (final warning in row.source.warnings)
               DeckNotice(message: warning.message),
           ],
-          const DeckNotice(
-            message: 'Один пароль или ключ сохранится отдельно для каждого выбранного сервера. При включённой синхронизации реквизиты войдут в зашифрованный набор. Уже разрешённые агенты получат доступ ко всем этим профилям. Исключения SSH выключены. Автоподключение начнётся только после ручного входа.',
+          DeckNotice(
+            message: c.creating
+                ? 'Пароль или ключ сохранится в профиле. При включённой синхронизации реквизиты войдут в зашифрованный набор. Разрешённые агенты получат доступ к профилю. Исключения SSH выключены. Автоподключение возможно до первого ручного входа.'
+                : 'Один пароль или ключ сохранится отдельно для каждого выбранного сервера. При включённой синхронизации реквизиты войдут в зашифрованный набор. Уже разрешённые агенты получат доступ ко всем этим профилям. Исключения SSH выключены. Автоподключение начнётся только после ручного входа.',
             tone: DeckTone.warning,
           ),
           DropdownButtonFormField<AuthKind>(
@@ -412,14 +415,15 @@ class _ConfirmImportState extends State<_ConfirmImport> {
           ],
           DeckActions(
             children: [
-              DeckButton(
-                onPressed: c.abort,
-                child: const Text('Изменить выбор'),
-              ),
+              if (!c.agentRequest)
+                DeckButton(
+                  onPressed: c.abort,
+                  child: const Text('Изменить выбор'),
+                ),
               DeckButton(
                 kind: DeckButtonKind.primary,
                 onPressed: _picking ? null : _commit,
-                child: const Text('Импортировать'),
+                child: Text(c.creating ? 'Добавить сервер' : 'Импортировать'),
               ),
             ],
           ),

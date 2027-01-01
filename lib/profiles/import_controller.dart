@@ -87,7 +87,7 @@ final class ImportController extends ChangeNotifier {
   }
 
   final CatalogOwner _owner;
-  final UiActor _actor;
+  final Actor _actor;
   final PlatformCatalogImportPort _port;
   final VoidCallback? _release;
   late final StreamSubscription<void> _changes;
@@ -131,6 +131,7 @@ final class ImportController extends ChangeNotifier {
       _selected.length <= capacity;
   int get capacity => (1000 - snapshot.profileRevisions.length).clamp(0, 32);
   String? _message;
+  String? failureCode;
   String? get message => _message;
   bool get _editable => !_closed && !busy && !_stale;
 
@@ -172,6 +173,7 @@ final class ImportController extends ChangeNotifier {
   }
 
   void _reset() {
+    failureCode = null;
     _sourceGeneration++;
     _source = const [];
     _rows = const [];
@@ -233,20 +235,37 @@ final class ImportController extends ChangeNotifier {
         _input = fresh;
         _stale = false;
         if (!same) {
+          failureCode = 'CONFLICT';
           _message =
               'Сменился аккаунт или состав каталога. Выберите источник заново.';
         } else if (candidates == null) {
           _message = 'Отменено';
         } else {
           _source = candidates;
-          if (candidates.isEmpty) _message = 'Серверов не найдено';
+          if (candidates.isEmpty) {
+            failureCode = 'IMPORT_EMPTY';
+            _message =
+                'Серверов не найдено. Проверьте источник и повторите выбор.';
+          }
           _recompute();
         }
       } on ImportFailure catch (e) {
-        if (!work.isCancelled) _message = e.message;
+        if (!work.isCancelled) {
+          failureCode = switch (e.reason) {
+            ImportFailureKind.read => 'IMPORT_READ',
+            ImportFailureKind.unsupported => 'UNSUPPORTED',
+            ImportFailureKind.timeout => 'TIMEOUT',
+            ImportFailureKind.bytes ||
+            ImportFailureKind.rows ||
+            ImportFailureKind.lineBytes => 'RESOURCE_EXHAUSTED',
+            _ => 'IMPORT_FORMAT',
+          };
+          _message = e.message;
+        }
       } catch (_) {
         if (!work.isCancelled)
           _message = 'Не удалось прочитать данные. Повторите выбор.';
+        if (!work.isCancelled) failureCode = 'IMPORT_READ';
       } finally {
         if (identical(_reading, work)) {
           _reading = null;
@@ -407,6 +426,9 @@ final class ImportController extends ChangeNotifier {
     if (!canConfirm) return;
     _plan?._invalidate();
     _message = null;
+    _imported = const {};
+    lastRequest = null;
+    failureCode = null;
     _plan = ImportPlan._(
       _rows.where((r) => _selected.contains(r.index)),
       method,
@@ -417,9 +439,15 @@ final class ImportController extends ChangeNotifier {
     _notify();
   }
 
-  void abort() => rejectInput('Отменено');
+  void abort() => _reject('Отменено', null);
 
-  void rejectInput(String message) {
+  void rejectInput(
+    String message, {
+    FailureCode code = FailureCode.invalidArgument,
+  }) => _reject(message, code.wire);
+
+  void _reject(String message, String? code) {
+    failureCode = code;
     _reading?.cancel();
     _reading = null;
     _active?._invalidate();
@@ -427,6 +455,78 @@ final class ImportController extends ChangeNotifier {
     _plan = null;
     _message = message;
     _notify();
+  }
+
+  String? _creationId;
+  bool get creating => _creationId != null;
+  bool get agentRequest => _actor is McpActor;
+  bool Function()? admitted;
+  CatalogRequest? lastRequest;
+  Completer<void>? _settled;
+  Future<void> settleConfirmation() async {
+    final pending = _settled;
+    if (pending == null) return;
+    if (lastRequest?.committed == null && !_closed) abort();
+    await pending.future;
+  }
+
+  void prepareCreation(
+    String id,
+    ImportCandidate candidate,
+    String? group,
+    Set<String> tags,
+  ) {
+    if (_actor is! McpActor ||
+        !_editable ||
+        _source.isNotEmpty ||
+        capacity == 0)
+      throw _conflict;
+    place(group, tags);
+    _creationId = id;
+    final fields = snapshot.catalog.resolve(
+      groupId: group,
+      username: candidate.username,
+      port: candidate.port,
+    );
+    _rows = [
+      ImportRow(
+        candidate,
+        RowState.ready,
+        fields.username,
+        fields.port,
+        fields,
+        null,
+      ),
+    ];
+    _selected.add(candidate.sourceIndex);
+    confirmation(AuthKind.password);
+  }
+
+  Future<Map<int, String>> _create(
+    String id,
+    ImportPlan plan,
+    AuthenticationInput input,
+  ) async {
+    final row = plan.rows.single.target;
+    final result = await _owner.createWithAssignment(
+      _actor,
+      ProfileDraft(
+        displayName: row.displayName,
+        host: row.host,
+        username: row.username,
+        port: row.port,
+        authentication: input,
+      ),
+      mutationId: id,
+      request: plan._request,
+      groupId: plan.groupId,
+      tagIds: plan.tagIds,
+    );
+    if (!result.ok) {
+      if (plan._request.committed != null) throw const ImportUnconfirmed();
+      throw result.error!;
+    }
+    return {row.sourceIndex: result.value!.entityId};
   }
 
   Future<void> commit(AuthenticationInput input) {
@@ -439,6 +539,8 @@ final class ImportController extends ChangeNotifier {
       if (plan != null && !busy) abort();
       return Future.value();
     }
+    lastRequest = plan._request..admitted = admitted;
+    final settled = _settled = Completer<void>();
     _active = plan;
     _plan = null;
     _imported = const {};
@@ -446,17 +548,24 @@ final class ImportController extends ChangeNotifier {
     _notify();
     return _owner._track(() async {
       try {
-        final ids = await _owner._profiles.importProfiles(
-          _actor,
-          plan._request,
-          plan.rows.map((r) => r.target).toList(),
-          input,
-          groupId: plan.groupId,
-          tagIds: plan.tagIds,
-          signal: plan._cancel,
-        );
+        final ids = _creationId != null
+            ? await _create(_creationId!, plan, input)
+            : await _owner._profiles.importProfiles(
+                _actor,
+                plan._request,
+                plan.rows.map((r) => r.target).toList(),
+                input,
+                groupId: plan.groupId,
+                tagIds: plan.tagIds,
+                signal: plan._cancel,
+              );
         if (_closed) return;
         _imported = ids;
+        if (_actor is McpActor) {
+          _source = _source
+              .where((row) => !ids.containsKey(row.sourceIndex))
+              .toList();
+        }
         _selected.clear();
         final fresh = await _owner._importSnapshot(_actor);
         if (_closed) return;
@@ -465,17 +574,20 @@ final class ImportController extends ChangeNotifier {
           return;
         }
         _accept(fresh);
-        _message =
-            'Добавлено серверов: ${ids.length}. Для автоматического подключения войдите вручную.';
+        _message = creating
+            ? 'Сервер добавлен.'
+            : 'Добавлено серверов: ${ids.length}. Для автоматического подключения войдите вручную.';
       } on WorkCancelled {
         if (!_closed) _message = 'Отменено';
       } on ImportUnconfirmed {
+        failureCode = 'IMPORT_UNCONFIRMED';
         if (!_closed)
           _invalidate(
             'Не удалось подтвердить результат записи. Обновите список и проверьте сохранённые профили перед повтором.',
           );
       } on OperationFailure catch (e) {
         if (_closed) return;
+        failureCode = e.code.wire;
         if (_imported.isNotEmpty) {
           _invalidate('Партия сохранена. Обновите каталог.');
         } else {
@@ -510,9 +622,12 @@ final class ImportController extends ChangeNotifier {
       } catch (_) {
         if (!_closed)
           _invalidate('Не удалось подтвердить результат. Обновите каталог.');
+        failureCode = 'IMPORT_UNCONFIRMED';
       } finally {
         input.dispose();
         _active = null;
+        _settled = null;
+        settled.complete();
         _notify();
       }
     }());
