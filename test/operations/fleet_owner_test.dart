@@ -185,7 +185,7 @@ void main() {
     final dynamic response = checked['result'];
     expect(
       response['structuredContent']['value']['items'][0]['error']['code'],
-      'OPERATION_NOT_FOUND',
+      'TARGET_CHANGED',
     );
     expect(jsonEncode(checked), isNot(contains(first)));
     expect(

@@ -25,8 +25,9 @@ class StoreManifest {
   const StoreManifest(this.storeId, {this.requiresPublicationGuard = false});
 
   // Writers before 2 cannot read linked blocks. Writers before 3 can leave
-  // orphaned catalog assignments when deleting profiles.
-  static const _publicationVersion = 3;
+  // orphaned catalog assignments when deleting profiles. Writers before 4
+  // can execute a command again after its history was rotated into a guard.
+  static const _publicationVersion = 4;
   final bool requiresPublicationGuard;
   final String storeId;
   int get formatVersion => currentStorageFormat;

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:serverdeck/domain/receipt_book.dart';
+import 'package:serverdeck/operations/operation_store.dart'
+    show OperationException;
 import 'package:serverdeck/runtime/update_activity.dart';
 import 'package:serverdeck/runtime/update_activity_scope.dart';
 import 'package:serverdeck/software/software_models.dart';
@@ -263,6 +265,93 @@ void main() {
     },
   );
   testSoftwareWidgets(
+    'empty check history still shows retention and the separate OS observation',
+    (tester) async {
+      owner.latestCheck = (actor, p, c, revision) async => {
+        'updateState': 'unchanged',
+        'installedVersion': 'retained-version',
+      };
+      owner.checkHistory = (actor, p, c, cursor) async => {
+        'items': [],
+        'nextCursor': null,
+      };
+      await show(tester);
+      await click(tester, 'История');
+      expect(find.text('История проверок обновлений'), findsOneWidget);
+      expect(
+        find.textContaining('до 30 дней и до 10 000 проверок на все профили'),
+        findsOneWidget,
+      );
+      expect(find.text('Нет сохранённых записей о проверках'), findsOneWidget);
+      expect(find.text('Проверка обновлений ОС'), findsOneWidget);
+      expect(find.text('retained-version'), findsOneWidget);
+    },
+  );
+  testSoftwareWidgets(
+    'a history gap discards stale pagination and retries from the first page',
+    (tester) async {
+      final cursors = <String?>[];
+      owner.checkHistory = (actor, p, c, cursor) async {
+        cursors.add(cursor);
+        if (cursor != null) throw const OperationException('HISTORY_GAP');
+        final first = cursors.length == 1;
+        return {
+          'items': [
+            <String, dynamic>{
+              'checkId': h.newId(),
+              'at': '2026-12-14T01:00:00.000Z',
+              'observation': <String, dynamic>{
+                'updateState': 'blocked',
+                'blockedReason': first ? 'SOURCE' : 'OFFLINE',
+              },
+            },
+          ],
+          'nextCursor': first ? 'old-page' : null,
+        };
+      };
+      await show(tester);
+      await click(tester, 'История');
+      expect(find.text('SOURCE'), findsOneWidget);
+      await click(tester, 'Далее');
+      const gap =
+          'История проверок изменилась. Загрузите её с первой страницы.';
+      expect(find.text(gap), findsOneWidget);
+      expect(find.text('SOURCE'), findsNothing);
+      expect(find.text('Далее'), findsNothing);
+      expect(find.text('Нет сохранённых записей о проверках'), findsNothing);
+      await click(tester, 'Повторить загрузку проверок');
+      expect(cursors, [null, 'old-page', null]);
+      expect(find.text('OFFLINE'), findsOneWidget);
+      expect(find.text(gap), findsNothing);
+    },
+  );
+  testSoftwareWidgets(
+    'other history errors still allow retry and refresh on an observation',
+    (tester) async {
+      var first = true;
+      owner.checkHistory = (actor, p, c, cursor) async {
+        if (first) throw const OperationException('STORAGE_UNAVAILABLE');
+        return {'items': [], 'nextCursor': null};
+      };
+      await show(tester);
+      await click(tester, 'История');
+      expect(
+        find.text('Не удалось прочитать историю проверок.'),
+        findsOneWidget,
+      );
+      expect(find.text('Повторить загрузку проверок'), findsOneWidget);
+      first = false;
+      await tester.runAsync(
+        () => h.repository.write(
+          (r) => r.putObservation(ObservationRecord()..profileId = profile),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Повторить загрузку проверок'), findsNothing);
+      expect(find.text('Нет сохранённых записей о проверках'), findsOneWidget);
+    },
+  );
+  testSoftwareWidgets(
     'card history shows separate attempts after grant cancellation',
     (tester) async {
       final id = await seed(tester);
@@ -287,6 +376,10 @@ void main() {
       await show(tester);
       await toggle(tester, id);
       await click(tester, 'История карточки');
+      expect(
+        find.textContaining('до 30 дней и до 10 000 проверок на все профили'),
+        findsOneWidget,
+      );
       expect(find.text('CANCELLED'), findsOneWidget);
       expect(find.text('NO_METHOD'), findsOneWidget);
     },

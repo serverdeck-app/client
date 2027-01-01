@@ -108,6 +108,9 @@ final class OperationStore {
             s.protectedOperationKey != null ||
             s.operationSequence != null ||
             s.checkSequence != null ||
+            s.operationRotation != null ||
+            s.checkRotation != null ||
+            r.hasHistoryGuards ||
             r.checkCount() != 0 ||
             r.observationCount() != 0 ||
             r.operationCount() != 0)
@@ -151,6 +154,7 @@ final class OperationStore {
       await repository.write((r) {
         _verify(r);
         final now = utcNow();
+        r.pruneHistoryGuards(now - retentionMs);
         r.pruneOperations(now - retentionMs);
         r.pruneChecks(now - retentionMs);
         r.sweepChecks(now);
@@ -210,6 +214,7 @@ final class OperationStore {
     () => repository.write((r) {
       _verify(r);
       final through = utcNow() - retentionMs;
+      r.pruneHistoryGuards(through);
       r.pruneChecks(through);
       return r.pruneOperations(through);
     }),
@@ -237,14 +242,52 @@ final class OperationStore {
     _verify(r);
     return _live(r.operation(id));
   });
+
+  OperationRecord? _byKey(
+    DomainRead r,
+    String profileId,
+    String index,
+    int through, {
+    String? fingerprint,
+  }) {
+    final record = r.operationByKey(profileId, index);
+    if (record?.endedAt != null && record!.endedAt! <= through) return null;
+    final guard = record == null
+        ? r.historyGuard(operationGuardKey(profileId, index))
+        : null;
+    if (record == null && (guard == null || guard.endedAt <= through))
+      return null;
+    if (record?.targetChanged == true || guard?.targetChanged == true)
+      throw const OperationException('TARGET_CHANGED');
+    if (fingerprint != null &&
+        (record?.fingerprint ?? guard?.fingerprint) != fingerprint)
+      throw const OperationException('IDEMPOTENCY_CONFLICT');
+    if (record == null) throw const OperationException('HISTORY_GAP');
+    return record;
+  }
+
   OperationRecord? lookup(GrantKey grant, String profileId, String key) =>
       repository.read((r) {
         _verify(r);
-        final record = _live(r.operationByKey(profileId, _index(grant, key)));
-        if (record?.targetChanged == true)
-          throw const OperationException('TARGET_CHANGED');
-        return record;
+        return _byKey(r, profileId, _index(grant, key), utcNow() - retentionMs);
       });
+
+  // An ID can disappear between admission and the last response guard.
+  // Reconcile by the original scoped key, never by submitting it again.
+  String missingResult(GrantKey grant, String profileId, String key) {
+    try {
+      lookup(grant, profileId, key);
+      return 'OPERATION_NOT_FOUND';
+    } on OperationException catch (error) {
+      return error.code;
+    }
+  }
+
+  int get operationRotation =>
+      repository.read((r) => r.security.operationRotation ?? 0);
+  int get checkRotation =>
+      repository.read((r) => r.security.checkRotation ?? 0);
+
   Future<List<int>> protectFacts(String id, Map<String, Object?> facts) =>
       _storage(() async {
         final clear = utf8.encode(jsonEncode(facts));
@@ -325,22 +368,23 @@ final class OperationStore {
       authorize();
       final security = _verify(r);
       final now = utcNow();
-      r.pruneOperations(now - retentionMs);
-      final prior = r.operationByKey(profileId, index);
-      if (prior != null) {
-        if (prior.targetChanged)
-          throw const OperationException('TARGET_CHANGED');
-        if (prior.fingerprint != fingerprint)
-          throw const OperationException('IDEMPOTENCY_CONFLICT');
-        return (record: prior, created: false);
-      }
+      final through = now - retentionMs;
+      r.pruneHistoryGuards(through);
+      r.pruneOperations(through);
+      final prior = _byKey(
+        r,
+        profileId,
+        index,
+        through,
+        fingerprint: fingerprint,
+      );
+      if (prior != null) return (record: prior, created: false);
       if (r.profile(profileId) == null)
         throw const OperationException('PROFILE_NOT_FOUND');
       requireConnected();
       final active = r.operations(activeOnly: true);
       if (active.length >= 32 ||
           active.where((op) => op.profileId == profileId).length >= 4 ||
-          r.operationCount() >= 10000 ||
           security.operationSequence! >= 9007199254740991)
         throw const OperationException('RESOURCE_EXHAUSTED');
       final record = OperationRecord()
@@ -360,6 +404,8 @@ final class OperationStore {
           throw const OperationException('REVISION_CONFLICT');
         linkCheck(r, record);
       }
+      if (!r.makeOperationRoom(security))
+        throw const OperationException('RESOURCE_EXHAUSTED');
       r.putSecurity(security..operationSequence = record.sequence);
       r.putOperation(record);
       return (record: record, created: true);

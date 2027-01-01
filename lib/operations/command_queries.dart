@@ -75,9 +75,11 @@ extension CommandQueries on OperationOwner {
     final position = cursor == null
         ? null
         : outputs.cursors.decode(cursor, grant, selection);
-    final upper =
-        position?[0] as int? ??
-        store.repository.read<int>((r) => r.security.operationSequence!);
+    final security = store.repository.read((r) => r.security);
+    final rotation = security.operationRotation ?? 0;
+    if (position != null && position[3] != rotation)
+      throw const OperationException('HISTORY_GAP');
+    final upper = position?[0] as int? ?? security.operationSequence!;
     final rows =
         store.repository
             .read((r) => r.operations(profileId: args['profileId'] as String?))
@@ -100,19 +102,33 @@ extension CommandQueries on OperationOwner {
                 ? b.createdAt.compareTo(a.createdAt)
                 : b.operationId.compareTo(a.operationId),
           );
+    OperationRecord pageRow(String id) {
+      try {
+        return read(actor, id);
+      } on OperationException catch (error) {
+        if (error.code == 'OPERATION_NOT_FOUND' && store.get(id) == null)
+          throw const OperationException('HISTORY_GAP');
+        rethrow;
+      }
+    }
+
     final items = <Map<String, Object?>>[];
     OperationRecord? last;
     String? next;
     for (final r in rows) {
-      final row = read(actor, r.operationId);
+      final row = pageRow(r.operationId);
       if (args['state'] != null && args['state'] != row.state) continue;
       final metadata = await store.metadata(row);
+      // The next row may have been retired while decrypting this one.
+      if (store.operationRotation != rotation)
+        throw const OperationException('HISTORY_GAP');
       if (args['taskId'] != null && args['taskId'] != metadata.taskId) continue;
       if (items.length == limit) {
         next = outputs.cursors.encode(grant, selection, [
           upper,
           last!.createdAt,
           last.operationId,
+          rotation,
         ]);
         break;
       }
@@ -121,7 +137,7 @@ extension CommandQueries on OperationOwner {
     }
     // A target or grant can change while decrypting another item.
     for (final item in items) {
-      read(actor, item['operationId'] as String);
+      pageRow(item['operationId'] as String);
     }
     return {'items': items, 'nextCursor': next};
   }

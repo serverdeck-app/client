@@ -54,25 +54,35 @@ final class McpRouter {
 /// SSH target while the asynchronous grant clock guard is committing.
 final class McpResponseScope {
   final _operations = <String>{};
-  bool _fleet = false;
-  String? _checkProfile;
   int? _fleetPosition;
+  String? _tool, _key, _profile;
+  int? _historyPosition;
+  bool Function()? _stageRetained;
+  bool _keyFailure = false;
   void Function()? _adminGuard;
   void _capture(
     String name,
     Map<String, dynamic> args,
     Map<String, Object?> response,
   ) {
-    if (response['ok'] != true) return;
-    if (name == 'fleet.execute') {
-      _fleet = true;
-      return;
-    }
-    if (name.startsWith('updates.'))
-      _checkProfile = args['profileId'] as String;
     if (!name.startsWith('commands.') &&
+        !name.startsWith('updates.') &&
+        name != 'fleet.execute' &&
         name != 'files.write' &&
         name != 'services.restart')
+      return;
+    if (response['ok'] != true) {
+      final error = response['error'] as Map?;
+      if (args['idempotencyKey'] == null ||
+          args['profileId'] == null ||
+          !_needsTargetCheck(error?['code']))
+        return;
+      _keyFailure = true;
+    }
+    _tool = name;
+    _key = args['idempotencyKey'] as String?;
+    _profile = args['profileId'] as String?;
+    if (_keyFailure || name == 'fleet.execute' || name.startsWith('updates.'))
       return;
     final value = response['value'] as Map;
     if (name == 'commands.list') {
@@ -86,6 +96,9 @@ final class McpResponseScope {
       );
     }
   }
+
+  static bool _needsTargetCheck(Object? code) =>
+      code == 'HISTORY_GAP' || code == 'IDEMPOTENCY_CONFLICT';
 }
 
 final class _Request {
@@ -137,6 +150,24 @@ final class McpSession {
     'id': id,
     'result': value,
   };
+  Map<String, Object?> _toolError(Object id, String tool, String code) {
+    final envelope = {
+      'ok': false,
+      'error': McpFault.enrich(tool, {
+        'code': code,
+        'messageKey': code,
+        'retryable': false,
+      }),
+    };
+    return _result(id, {
+      'isError': true,
+      'structuredContent': envelope,
+      'content': [
+        {'type': 'text', 'text': jsonEncode(envelope)},
+      ],
+    });
+  }
+
   Map<String, Object?> checkResponse(
     McpResponseScope scope,
     Map<String, Object?> result,
@@ -146,23 +177,46 @@ final class McpSession {
       scope._adminGuard?.call();
       if (scope._fleetPosition != null &&
           scope._fleetPosition != router.commands!.feed.position) {
-        final envelope = {
-          'ok': false,
-          'error': McpFault.enrich('fleet.snapshot', {
-            'code': 'HISTORY_GAP',
-            'messageKey': 'HISTORY_GAP',
-            'retryable': false,
-          }),
-        };
-        return _result(result['id'] as Object, {
-          'isError': true,
-          'structuredContent': envelope,
-          'content': [
-            {'type': 'text', 'text': jsonEncode(envelope)},
-          ],
-        });
+        return _toolError(
+          result['id'] as Object,
+          'fleet.snapshot',
+          'HISTORY_GAP',
+        );
       }
-      if (scope._fleet) {
+      final tool = scope._tool;
+      if (tool == 'updates.report' || tool == 'updates.history') {
+        router.commands!.checks!.guard(actor, scope._profile!);
+        if (scope._stageRetained?.call() != true)
+          return _toolError(
+            result['id'] as Object,
+            tool!,
+            tool == 'updates.report' ? 'REVISION_CONFLICT' : 'HISTORY_GAP',
+          );
+      }
+      if (scope._keyFailure) {
+        final owner = router.commands!;
+        owner.checkReader(actor);
+        if (owner.store.missingResult(
+              grantOf(actor),
+              scope._profile!,
+              scope._key!,
+            ) ==
+            'TARGET_CHANGED')
+          return _toolError(result['id'] as Object, tool!, 'TARGET_CHANGED');
+      }
+      if (tool == 'commands.list') {
+        final owner = router.commands!;
+        owner.checkReader(actor);
+        if (scope._historyPosition != owner.store.operationRotation)
+          return _toolError(
+            result['id'] as Object,
+            'commands.list',
+            'HISTORY_GAP',
+          );
+      }
+      if (tool == 'fleet.execute') {
+        final owner = router.commands!;
+        owner.checkReader(actor);
         // Redact only the changed target in both representations. The
         // caller can still recover every other admitted child.
         final payload = result['result'] as Map;
@@ -173,14 +227,27 @@ final class McpSession {
           for (var i = 0; i < items.length; i++) {
             final item = items[i] as Map;
             final id = item['operationId'] as String?;
-            if (id == null) continue;
+            final profile = item['profileId'] as String;
+            if (id == null) {
+              // An earlier guard may have redacted this child already.
+              final error = item['error'] as Map?;
+              if (McpResponseScope._needsTargetCheck(error?['code']) &&
+                  owner.store.missingResult(
+                        grantOf(actor),
+                        profile,
+                        scope._key!,
+                      ) ==
+                      'TARGET_CHANGED') {
+                items[i] = FleetOwner.errorItem(profile, 'TARGET_CHANGED');
+                changed = true;
+              }
+              continue;
+            }
             try {
-              router.commands!.read(actor, id);
+              owner.read(actor, id);
             } on OperationException catch (e) {
-              items[i] = FleetOwner.errorItem(
-                item['profileId'] as String,
-                e.code,
-              );
+              items[i] = FleetOwner(owner)
+                  .missingItem(actor, profile, scope._key!, e.code);
               changed = true;
             }
           }
@@ -188,10 +255,29 @@ final class McpSession {
             (payload['content'] as List).first['text'] = jsonEncode(envelope);
         }
       }
-      if (scope._checkProfile != null)
-        router.commands!.checks!.guard(actor, scope._checkProfile!);
       for (final id in scope._operations) {
-        router.commands!.read(actor, id);
+        final owner = router.commands!;
+        try {
+          owner.read(actor, id);
+        } on OperationException catch (e) {
+          if (e.code != 'OPERATION_NOT_FOUND') rethrow;
+          if (scope._key != null) {
+            final code = owner.store.missingResult(
+              grantOf(actor),
+              scope._profile!,
+              scope._key!,
+            );
+            return _toolError(result['id'] as Object, tool!, code);
+          }
+          if (owner.store.get(id) != null) rethrow;
+          if (tool == 'commands.list')
+            return _toolError(
+              result['id'] as Object,
+              'commands.list',
+              'HISTORY_GAP',
+            );
+          return _toolError(result['id'] as Object, tool!, e.code);
+        }
       }
       return result;
     } catch (_) {
@@ -611,8 +697,16 @@ final class McpSession {
           if (checks == null)
             throw const OperationException('STORAGE_UNAVAILABLE');
           value = name == 'updates.report'
-              ? await checks.report(actor, a)
-              : await checks.history(actor, a);
+              ? await checks.report(
+                  actor,
+                  a,
+                  retainStageCheck: (check) => scope._stageRetained = check,
+                )
+              : await checks.history(
+                  actor,
+                  a,
+                  retainPageCheck: (check) => scope._stageRetained = check,
+                );
         case 'fleet.snapshot':
         case 'events.wait':
           value = await FleetOwner(owner)
@@ -655,6 +749,7 @@ final class McpSession {
           await owner.cancel(actor, id!);
           value = await owner.describe(actor, id);
         case 'commands.list':
+          scope._historyPosition = owner.store.operationRotation;
           value = await owner.history(actor, a);
         default:
           throw const SchemaFailure(r'$.name');
@@ -668,9 +763,19 @@ final class McpSession {
         ).toJson(),
       };
     } on OperationException catch (e) {
+      var code = e.code;
+      if (code == 'OPERATION_NOT_FOUND' &&
+          a['idempotencyKey'] != null &&
+          a['profileId'] != null) {
+        code = router.commands!.store.missingResult(
+          grantOf(actor),
+          a['profileId'] as String,
+          a['idempotencyKey'] as String,
+        );
+      }
       return {
         'ok': false,
-        'error': {'code': e.code, 'messageKey': e.code, 'retryable': false},
+        'error': {'code': code, 'messageKey': code, 'retryable': false},
       };
     } on OperationFailure catch (e) {
       return {'ok': false, 'error': e.toJson()};

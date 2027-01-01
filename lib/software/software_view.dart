@@ -7,6 +7,7 @@ import '../domain/actor.dart';
 import '../domain/models.dart';
 import '../files/path_rules.dart';
 import '../files/sftp_port.dart';
+import '../operations/operation_store.dart' show OperationException;
 import '../runtime/mobile_editor_actions.dart';
 import '../domain/error_presentation.dart';
 import '../ui/deck_components.dart';
@@ -1815,9 +1816,9 @@ class _CheckHistoryState extends State<_CheckHistory> {
   final cursors = <String?>[null];
   late final StreamSubscription<void> changes;
   int request = 0, page = 0;
-  String? next;
+  String? next, loadError;
   List<Map<String, dynamic>> items = [];
-  bool failed = false, loading = false;
+  bool loading = false;
   @override
   void initState() {
     super.initState();
@@ -1837,7 +1838,7 @@ class _CheckHistoryState extends State<_CheckHistory> {
     final cursor = cursors[index];
     setState(() {
       loading = true;
-      failed = false;
+      loadError = null;
       items = [];
     });
     try {
@@ -1855,30 +1856,35 @@ class _CheckHistoryState extends State<_CheckHistory> {
         next = result['nextCursor'] as String?;
         loading = false;
       });
-    } catch (_) {
+    } catch (error) {
       if (mounted && id == request)
         setState(() {
           loading = false;
-          failed = true;
+          loadError = error is OperationException && error.code == 'HISTORY_GAP'
+              ? 'История проверок изменилась. Загрузите её с первой страницы.'
+              : 'Не удалось прочитать историю проверок.';
         });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (failed)
-      return DeckButton(
-        onPressed: () => load(0),
-        child: const Text('Повторить загрузку проверок'),
-      );
-    if (items.isEmpty && page == 0) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const DeckSectionHeader(
           title: 'История проверок обновлений',
-          description: 'Все агенты за последние 30 дней',
+          description:
+              'Все агенты · до 30 дней и до 10 000 проверок на все профили',
         ),
+        if (loadError case final message?) ...[
+          Text(message),
+          DeckButton(
+            onPressed: () => load(0),
+            child: const Text('Повторить загрузку проверок'),
+          ),
+        ] else if (!loading && page == 0 && items.isEmpty)
+          const Text('Нет сохранённых записей о проверках'),
         for (final item in items)
           DeckSurface(
             child: Column(
@@ -1902,7 +1908,7 @@ class _CheckHistoryState extends State<_CheckHistory> {
               ],
             ),
           ),
-        if (page > 0 || next != null)
+        if (loadError == null && (page > 0 || next != null))
           DeckPagination(
             page: page,
             hasMore: next != null,

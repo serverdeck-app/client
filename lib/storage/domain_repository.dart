@@ -10,10 +10,13 @@ import 'records.dart';
 import 'workspace_store.dart';
 part 'check_records.dart';
 part 'catalog_storage.dart';
+part 'history_rotation.dart';
 
 /// Root/owners only. Returned records are detached; none is a public projection.
 abstract interface class DomainRead {
   CatalogRecord? get catalogRecord;
+  bool get hasHistoryGuards;
+  HistoryGuard? historyGuard(String identity);
   int checkCount();
   int observationCount();
   CheckRecord? updateCheck(String id);
@@ -77,6 +80,12 @@ abstract interface class DomainRead {
 
 abstract interface class DomainTransaction implements DomainRead {
   void putCatalog(CatalogRecord value);
+  void pruneHistoryGuards(int through);
+  void invalidateOperationGuards(String profileId);
+  CheckRecord? oldestTerminalCheck();
+  OperationRecord? oldestEvictableOperation();
+  void retireCheck(CheckRecord row, HistoryGuard guard);
+  void retireOperation(OperationRecord row, HistoryGuard guard);
   int get checkNow;
   void putCheck(CheckRecord value);
   int pruneChecks(int through);
@@ -123,6 +132,7 @@ extension OperationDeletion on DomainRead {
 extension OperationTargets on DomainTransaction {
   void invalidateOperationTarget(String profileId) {
     invalidateChecks(profileId, targetChanged: true);
+    invalidateOperationGuards(profileId);
     for (final record in operations(profileId: profileId)) {
       if (!record.targetChanged) putOperation(record..targetChanged = true);
     }
@@ -297,6 +307,70 @@ final class _IsarRecords implements DomainTransaction, BlockRecords {
   @override
   int get checkNow => DateTime.now().toUtc().millisecondsSinceEpoch;
   bool observationsChanged = false;
+  @override
+  bool get hasHistoryGuards => db.historyGuards.countSync() != 0;
+  @override
+  HistoryGuard? historyGuard(String identity) =>
+      db.historyGuards.getByIdentitySync(identity);
+  @override
+  void pruneHistoryGuards(int through) {
+    db.historyGuards
+        .where()
+        .endedAtLessThan(through, include: true)
+        .deleteAllSync();
+  }
+
+  @override
+  void invalidateOperationGuards(String profileId) {
+    final ids = db.historyGuards
+        .where()
+        .profileIdEqualTo(profileId)
+        .filter()
+        .fingerprintIsNotNull()
+        .targetChangedEqualTo(false)
+        .idProperty()
+        .findAllSync();
+    for (final id in ids) {
+      final guard = db.historyGuards.getSync(id)!;
+      db.historyGuards.putSync(guard..targetChanged = true);
+    }
+  }
+
+  @override
+  CheckRecord? oldestTerminalCheck() =>
+      db.checkRecords.where().endedAtIsNotNull().findFirstSync();
+  @override
+  OperationRecord? oldestEvictableOperation() {
+    // Walk the endedAt index. Normally the very first row is eligible.
+    const batch = 16;
+    for (var offset = 0; ; offset += batch) {
+      final rows = db.operationRecords
+          .where()
+          .endedAtIsNotNull()
+          .offset(offset)
+          .limit(batch)
+          .findAllSync();
+      for (final row in rows) {
+        if (!isOperationPinned(row)) return row;
+      }
+      if (rows.length < batch) return null;
+    }
+  }
+
+  @override
+  void retireCheck(CheckRecord row, HistoryGuard guard) {
+    db.historyGuards.putSync(guard);
+    if (!db.checkRecords.deleteSync(row.id)) throw StateError('Missing check');
+    observationsChanged = true;
+  }
+
+  @override
+  void retireOperation(OperationRecord row, HistoryGuard guard) {
+    db.historyGuards.putSync(guard);
+    if (!db.operationRecords.deleteSync(row.id))
+      throw StateError('Missing operation');
+  }
+
   @override
   int checkCount() => db.checkRecords.countSync();
   @override
@@ -749,6 +823,7 @@ final class _IsarRecords implements DomainTransaction, BlockRecords {
   void deleteProfile(String id, {bool replacingCatalog = false}) {
     checkOperationDeletion(id);
     if (!replacingCatalog) removeCatalogMember(id);
+    db.historyGuards.where().profileIdEqualTo(id).deleteAllSync();
     final checks = db.checkRecords.where().profileIdEqualTo(id).deleteAllSync();
     final snapshots = db.observationRecords
         .where()

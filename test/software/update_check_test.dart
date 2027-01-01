@@ -167,6 +167,8 @@ void main() {
       expect(check.prompt, contains(text));
       expect(check.prompt, contains('не разрешение команд'));
       expect(check.prompt, contains('не повторяй команды автоматически'));
+      expect(check.prompt, contains('HISTORY_GAP'));
+      expect(check.prompt, contains('Не обходи защиту новым ключом'));
       expect(check.prompt, contains('отдельному явному поручению'));
       expect(check.prompt, contains('необходимость reboot'));
       expect(check.toJson().keys, isNot(contains('checkedAt')));

@@ -64,6 +64,19 @@ final class FleetOwner {
     }),
   };
 
+  Map<String, Object?> missingItem(
+    McpActor actor,
+    String profile,
+    String key,
+    String code,
+  ) {
+    // A changed target hides even a full row from ID-based reads. The
+    // per-profile key still distinguishes that case from lost history.
+    if (code == 'OPERATION_NOT_FOUND')
+      code = commands.store.missingResult(grantOf(actor), profile, key);
+    return errorItem(profile, code);
+  }
+
   Future<Map<String, Object?>> execute(
     McpActor actor,
     Map<String, dynamic> args,
@@ -114,7 +127,9 @@ final class FleetOwner {
           'state': row.state,
         });
       } on OperationException catch (e) {
-        items.add(errorItem(profile, e.code));
+        items.add(
+          missingItem(actor, profile, args['idempotencyKey'] as String, e.code),
+        );
       }
     }
     return {'items': items};

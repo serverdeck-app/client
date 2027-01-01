@@ -12967,43 +12967,53 @@ const SecurityStateSchema = CollectionSchema(
       name: r'authorizationEpoch',
       type: IsarType.long,
     ),
-    r'checkSequence': PropertySchema(
+    r'checkRotation': PropertySchema(
       id: 1,
+      name: r'checkRotation',
+      type: IsarType.long,
+    ),
+    r'checkSequence': PropertySchema(
+      id: 2,
       name: r'checkSequence',
       type: IsarType.long,
     ),
     r'lastAuthorizationUtc': PropertySchema(
-      id: 2,
+      id: 3,
       name: r'lastAuthorizationUtc',
       type: IsarType.long,
     ),
     r'lastClockRollbackAt': PropertySchema(
-      id: 3,
+      id: 4,
       name: r'lastClockRollbackAt',
       type: IsarType.long,
     ),
     r'minimumClockUtc': PropertySchema(
-      id: 4,
+      id: 5,
       name: r'minimumClockUtc',
       type: IsarType.long,
     ),
     r'operationKeyId': PropertySchema(
-      id: 5,
+      id: 6,
       name: r'operationKeyId',
       type: IsarType.string,
     ),
+    r'operationRotation': PropertySchema(
+      id: 7,
+      name: r'operationRotation',
+      type: IsarType.long,
+    ),
     r'operationSequence': PropertySchema(
-      id: 6,
+      id: 8,
       name: r'operationSequence',
       type: IsarType.long,
     ),
     r'protectedOperationKey': PropertySchema(
-      id: 7,
+      id: 9,
       name: r'protectedOperationKey',
       type: IsarType.byteList,
     ),
     r'protectedReceiptHmacKey': PropertySchema(
-      id: 8,
+      id: 10,
       name: r'protectedReceiptHmacKey',
       type: IsarType.byteList,
     ),
@@ -13053,14 +13063,16 @@ void _securityStateSerialize(
   Map<Type, List<int>> allOffsets,
 ) {
   writer.writeLong(offsets[0], object.authorizationEpoch);
-  writer.writeLong(offsets[1], object.checkSequence);
-  writer.writeLong(offsets[2], object.lastAuthorizationUtc);
-  writer.writeLong(offsets[3], object.lastClockRollbackAt);
-  writer.writeLong(offsets[4], object.minimumClockUtc);
-  writer.writeString(offsets[5], object.operationKeyId);
-  writer.writeLong(offsets[6], object.operationSequence);
-  writer.writeByteList(offsets[7], object.protectedOperationKey);
-  writer.writeByteList(offsets[8], object.protectedReceiptHmacKey);
+  writer.writeLong(offsets[1], object.checkRotation);
+  writer.writeLong(offsets[2], object.checkSequence);
+  writer.writeLong(offsets[3], object.lastAuthorizationUtc);
+  writer.writeLong(offsets[4], object.lastClockRollbackAt);
+  writer.writeLong(offsets[5], object.minimumClockUtc);
+  writer.writeString(offsets[6], object.operationKeyId);
+  writer.writeLong(offsets[7], object.operationRotation);
+  writer.writeLong(offsets[8], object.operationSequence);
+  writer.writeByteList(offsets[9], object.protectedOperationKey);
+  writer.writeByteList(offsets[10], object.protectedReceiptHmacKey);
 }
 
 SecurityState _securityStateDeserialize(
@@ -13071,15 +13083,17 @@ SecurityState _securityStateDeserialize(
 ) {
   final object = SecurityState();
   object.authorizationEpoch = reader.readLong(offsets[0]);
-  object.checkSequence = reader.readLongOrNull(offsets[1]);
+  object.checkRotation = reader.readLongOrNull(offsets[1]);
+  object.checkSequence = reader.readLongOrNull(offsets[2]);
   object.id = id;
-  object.lastAuthorizationUtc = reader.readLong(offsets[2]);
-  object.lastClockRollbackAt = reader.readLongOrNull(offsets[3]);
-  object.minimumClockUtc = reader.readLong(offsets[4]);
-  object.operationKeyId = reader.readStringOrNull(offsets[5]);
-  object.operationSequence = reader.readLongOrNull(offsets[6]);
-  object.protectedOperationKey = reader.readByteList(offsets[7]);
-  object.protectedReceiptHmacKey = reader.readByteList(offsets[8]) ?? [];
+  object.lastAuthorizationUtc = reader.readLong(offsets[3]);
+  object.lastClockRollbackAt = reader.readLongOrNull(offsets[4]);
+  object.minimumClockUtc = reader.readLong(offsets[5]);
+  object.operationKeyId = reader.readStringOrNull(offsets[6]);
+  object.operationRotation = reader.readLongOrNull(offsets[7]);
+  object.operationSequence = reader.readLongOrNull(offsets[8]);
+  object.protectedOperationKey = reader.readByteList(offsets[9]);
+  object.protectedReceiptHmacKey = reader.readByteList(offsets[10]) ?? [];
   return object;
 }
 
@@ -13095,18 +13109,22 @@ P _securityStateDeserializeProp<P>(
     case 1:
       return (reader.readLongOrNull(offset)) as P;
     case 2:
-      return (reader.readLong(offset)) as P;
+      return (reader.readLongOrNull(offset)) as P;
     case 3:
-      return (reader.readLongOrNull(offset)) as P;
-    case 4:
       return (reader.readLong(offset)) as P;
-    case 5:
-      return (reader.readStringOrNull(offset)) as P;
-    case 6:
+    case 4:
       return (reader.readLongOrNull(offset)) as P;
+    case 5:
+      return (reader.readLong(offset)) as P;
+    case 6:
+      return (reader.readStringOrNull(offset)) as P;
     case 7:
-      return (reader.readByteList(offset)) as P;
+      return (reader.readLongOrNull(offset)) as P;
     case 8:
+      return (reader.readLongOrNull(offset)) as P;
+    case 9:
+      return (reader.readByteList(offset)) as P;
+    case 10:
       return (reader.readByteList(offset) ?? []) as P;
     default:
       throw IsarError('Unknown property with id $propertyId');
@@ -13261,6 +13279,79 @@ extension SecurityStateQueryFilter
       return query.addFilterCondition(
         FilterCondition.between(
           property: r'authorizationEpoch',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  checkRotationIsNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const FilterCondition.isNull(property: r'checkRotation'),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  checkRotationIsNotNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const FilterCondition.isNotNull(property: r'checkRotation'),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  checkRotationEqualTo(int? value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'checkRotation', value: value),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  checkRotationGreaterThan(int? value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'checkRotation',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  checkRotationLessThan(int? value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'checkRotation',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  checkRotationBetween(
+    int? lower,
+    int? upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'checkRotation',
           lower: lower,
           includeLower: includeLower,
           upper: upper,
@@ -13746,6 +13837,79 @@ extension SecurityStateQueryFilter
   }
 
   QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  operationRotationIsNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const FilterCondition.isNull(property: r'operationRotation'),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  operationRotationIsNotNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const FilterCondition.isNotNull(property: r'operationRotation'),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  operationRotationEqualTo(int? value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'operationRotation', value: value),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  operationRotationGreaterThan(int? value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'operationRotation',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  operationRotationLessThan(int? value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'operationRotation',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
+  operationRotationBetween(
+    int? lower,
+    int? upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'operationRotation',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterFilterCondition>
   operationSequenceIsNull() {
     return QueryBuilder.apply(this, (query) {
       return query.addFilterCondition(
@@ -14124,6 +14288,20 @@ extension SecurityStateQuerySortBy
   }
 
   QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
+  sortByCheckRotation() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'checkRotation', Sort.asc);
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
+  sortByCheckRotationDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'checkRotation', Sort.desc);
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
   sortByCheckSequence() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'checkSequence', Sort.asc);
@@ -14194,6 +14372,20 @@ extension SecurityStateQuerySortBy
   }
 
   QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
+  sortByOperationRotation() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'operationRotation', Sort.asc);
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
+  sortByOperationRotationDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'operationRotation', Sort.desc);
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
   sortByOperationSequence() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'operationSequence', Sort.asc);
@@ -14221,6 +14413,20 @@ extension SecurityStateQuerySortThenBy
   thenByAuthorizationEpochDesc() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'authorizationEpoch', Sort.desc);
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
+  thenByCheckRotation() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'checkRotation', Sort.asc);
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
+  thenByCheckRotationDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'checkRotation', Sort.desc);
     });
   }
 
@@ -14307,6 +14513,20 @@ extension SecurityStateQuerySortThenBy
   }
 
   QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
+  thenByOperationRotation() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'operationRotation', Sort.asc);
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
+  thenByOperationRotationDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'operationRotation', Sort.desc);
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QAfterSortBy>
   thenByOperationSequence() {
     return QueryBuilder.apply(this, (query) {
       return query.addSortBy(r'operationSequence', Sort.asc);
@@ -14327,6 +14547,13 @@ extension SecurityStateQueryWhereDistinct
   distinctByAuthorizationEpoch() {
     return QueryBuilder.apply(this, (query) {
       return query.addDistinctBy(r'authorizationEpoch');
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QDistinct>
+  distinctByCheckRotation() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'checkRotation');
     });
   }
 
@@ -14369,6 +14596,13 @@ extension SecurityStateQueryWhereDistinct
   }
 
   QueryBuilder<SecurityState, SecurityState, QDistinct>
+  distinctByOperationRotation() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'operationRotation');
+    });
+  }
+
+  QueryBuilder<SecurityState, SecurityState, QDistinct>
   distinctByOperationSequence() {
     return QueryBuilder.apply(this, (query) {
       return query.addDistinctBy(r'operationSequence');
@@ -14405,6 +14639,12 @@ extension SecurityStateQueryProperty
     });
   }
 
+  QueryBuilder<SecurityState, int?, QQueryOperations> checkRotationProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'checkRotation');
+    });
+  }
+
   QueryBuilder<SecurityState, int?, QQueryOperations> checkSequenceProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'checkSequence');
@@ -14435,6 +14675,13 @@ extension SecurityStateQueryProperty
   operationKeyIdProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'operationKeyId');
+    });
+  }
+
+  QueryBuilder<SecurityState, int?, QQueryOperations>
+  operationRotationProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'operationRotation');
     });
   }
 
@@ -35119,6 +35366,1329 @@ extension SyncSecretRecordQueryProperty
   protectedVaultRootKeyProperty() {
     return QueryBuilder.apply(this, (query) {
       return query.addPropertyName(r'protectedVaultRootKey');
+    });
+  }
+}
+
+// coverage:ignore-file
+// ignore_for_file: duplicate_ignore, non_constant_identifier_names, constant_identifier_names, invalid_use_of_protected_member, unnecessary_cast, prefer_const_constructors, lines_longer_than_80_chars, require_trailing_commas, inference_failure_on_function_invocation, unnecessary_parenthesis, unnecessary_raw_strings, unnecessary_null_checks, join_return_with_assignment, prefer_final_locals, avoid_js_rounded_ints, avoid_positional_boolean_parameters, always_specify_types, experimental_member_use
+
+extension GetHistoryGuardCollection on Isar {
+  IsarCollection<HistoryGuard> get historyGuards => this.collection();
+}
+
+const HistoryGuardSchema = CollectionSchema(
+  name: r'HistoryGuard',
+  id: -7317937366494689351,
+  properties: {
+    r'endedAt': PropertySchema(id: 0, name: r'endedAt', type: IsarType.long),
+    r'fingerprint': PropertySchema(
+      id: 1,
+      name: r'fingerprint',
+      type: IsarType.string,
+    ),
+    r'identity': PropertySchema(
+      id: 2,
+      name: r'identity',
+      type: IsarType.string,
+    ),
+    r'profileId': PropertySchema(
+      id: 3,
+      name: r'profileId',
+      type: IsarType.string,
+    ),
+    r'targetChanged': PropertySchema(
+      id: 4,
+      name: r'targetChanged',
+      type: IsarType.bool,
+    ),
+  },
+
+  estimateSize: _historyGuardEstimateSize,
+  serialize: _historyGuardSerialize,
+  deserialize: _historyGuardDeserialize,
+  deserializeProp: _historyGuardDeserializeProp,
+  idName: r'id',
+  indexes: {
+    r'identity': IndexSchema(
+      id: -4484375294813923678,
+      name: r'identity',
+      unique: true,
+      replace: false,
+      properties: [
+        IndexPropertySchema(
+          name: r'identity',
+          type: IndexType.hash,
+          caseSensitive: true,
+        ),
+      ],
+    ),
+    r'profileId': IndexSchema(
+      id: 6052971939042612300,
+      name: r'profileId',
+      unique: false,
+      replace: false,
+      properties: [
+        IndexPropertySchema(
+          name: r'profileId',
+          type: IndexType.hash,
+          caseSensitive: true,
+        ),
+      ],
+    ),
+    r'endedAt': IndexSchema(
+      id: 6537651538163225198,
+      name: r'endedAt',
+      unique: false,
+      replace: false,
+      properties: [
+        IndexPropertySchema(
+          name: r'endedAt',
+          type: IndexType.value,
+          caseSensitive: false,
+        ),
+      ],
+    ),
+  },
+  links: {},
+  embeddedSchemas: {},
+
+  getId: _historyGuardGetId,
+  getLinks: _historyGuardGetLinks,
+  attach: _historyGuardAttach,
+  version: '3.4.1',
+);
+
+int _historyGuardEstimateSize(
+  HistoryGuard object,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  var bytesCount = offsets.last;
+  {
+    final value = object.fingerprint;
+    if (value != null) {
+      bytesCount += 3 + value.length * 3;
+    }
+  }
+  bytesCount += 3 + object.identity.length * 3;
+  bytesCount += 3 + object.profileId.length * 3;
+  return bytesCount;
+}
+
+void _historyGuardSerialize(
+  HistoryGuard object,
+  IsarWriter writer,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  writer.writeLong(offsets[0], object.endedAt);
+  writer.writeString(offsets[1], object.fingerprint);
+  writer.writeString(offsets[2], object.identity);
+  writer.writeString(offsets[3], object.profileId);
+  writer.writeBool(offsets[4], object.targetChanged);
+}
+
+HistoryGuard _historyGuardDeserialize(
+  Id id,
+  IsarReader reader,
+  List<int> offsets,
+  Map<Type, List<int>> allOffsets,
+) {
+  final object = HistoryGuard();
+  object.endedAt = reader.readLong(offsets[0]);
+  object.fingerprint = reader.readStringOrNull(offsets[1]);
+  object.id = id;
+  object.identity = reader.readString(offsets[2]);
+  object.profileId = reader.readString(offsets[3]);
+  object.targetChanged = reader.readBool(offsets[4]);
+  return object;
+}
+
+P _historyGuardDeserializeProp<P>(
+  IsarReader reader,
+  int propertyId,
+  int offset,
+  Map<Type, List<int>> allOffsets,
+) {
+  switch (propertyId) {
+    case 0:
+      return (reader.readLong(offset)) as P;
+    case 1:
+      return (reader.readStringOrNull(offset)) as P;
+    case 2:
+      return (reader.readString(offset)) as P;
+    case 3:
+      return (reader.readString(offset)) as P;
+    case 4:
+      return (reader.readBool(offset)) as P;
+    default:
+      throw IsarError('Unknown property with id $propertyId');
+  }
+}
+
+Id _historyGuardGetId(HistoryGuard object) {
+  return object.id;
+}
+
+List<IsarLinkBase<dynamic>> _historyGuardGetLinks(HistoryGuard object) {
+  return [];
+}
+
+void _historyGuardAttach(
+  IsarCollection<dynamic> col,
+  Id id,
+  HistoryGuard object,
+) {
+  object.id = id;
+}
+
+extension HistoryGuardByIndex on IsarCollection<HistoryGuard> {
+  Future<HistoryGuard?> getByIdentity(String identity) {
+    return getByIndex(r'identity', [identity]);
+  }
+
+  HistoryGuard? getByIdentitySync(String identity) {
+    return getByIndexSync(r'identity', [identity]);
+  }
+
+  Future<bool> deleteByIdentity(String identity) {
+    return deleteByIndex(r'identity', [identity]);
+  }
+
+  bool deleteByIdentitySync(String identity) {
+    return deleteByIndexSync(r'identity', [identity]);
+  }
+
+  Future<List<HistoryGuard?>> getAllByIdentity(List<String> identityValues) {
+    final values = identityValues.map((e) => [e]).toList();
+    return getAllByIndex(r'identity', values);
+  }
+
+  List<HistoryGuard?> getAllByIdentitySync(List<String> identityValues) {
+    final values = identityValues.map((e) => [e]).toList();
+    return getAllByIndexSync(r'identity', values);
+  }
+
+  Future<int> deleteAllByIdentity(List<String> identityValues) {
+    final values = identityValues.map((e) => [e]).toList();
+    return deleteAllByIndex(r'identity', values);
+  }
+
+  int deleteAllByIdentitySync(List<String> identityValues) {
+    final values = identityValues.map((e) => [e]).toList();
+    return deleteAllByIndexSync(r'identity', values);
+  }
+
+  Future<Id> putByIdentity(HistoryGuard object) {
+    return putByIndex(r'identity', object);
+  }
+
+  Id putByIdentitySync(HistoryGuard object, {bool saveLinks = true}) {
+    return putByIndexSync(r'identity', object, saveLinks: saveLinks);
+  }
+
+  Future<List<Id>> putAllByIdentity(List<HistoryGuard> objects) {
+    return putAllByIndex(r'identity', objects);
+  }
+
+  List<Id> putAllByIdentitySync(
+    List<HistoryGuard> objects, {
+    bool saveLinks = true,
+  }) {
+    return putAllByIndexSync(r'identity', objects, saveLinks: saveLinks);
+  }
+}
+
+extension HistoryGuardQueryWhereSort
+    on QueryBuilder<HistoryGuard, HistoryGuard, QWhere> {
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhere> anyId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(const IdWhereClause.any());
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhere> anyEndedAt() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        const IndexWhereClause.any(indexName: r'endedAt'),
+      );
+    });
+  }
+}
+
+extension HistoryGuardQueryWhere
+    on QueryBuilder<HistoryGuard, HistoryGuard, QWhereClause> {
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> idEqualTo(Id id) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(IdWhereClause.between(lower: id, upper: id));
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> idNotEqualTo(
+    Id id,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(
+              IdWhereClause.lessThan(upper: id, includeUpper: false),
+            )
+            .addWhereClause(
+              IdWhereClause.greaterThan(lower: id, includeLower: false),
+            );
+      } else {
+        return query
+            .addWhereClause(
+              IdWhereClause.greaterThan(lower: id, includeLower: false),
+            )
+            .addWhereClause(
+              IdWhereClause.lessThan(upper: id, includeUpper: false),
+            );
+      }
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> idGreaterThan(
+    Id id, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.greaterThan(lower: id, includeLower: include),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> idLessThan(
+    Id id, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.lessThan(upper: id, includeUpper: include),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> idBetween(
+    Id lowerId,
+    Id upperId, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IdWhereClause.between(
+          lower: lowerId,
+          includeLower: includeLower,
+          upper: upperId,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> identityEqualTo(
+    String identity,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IndexWhereClause.equalTo(indexName: r'identity', value: [identity]),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause>
+  identityNotEqualTo(String identity) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'identity',
+                lower: [],
+                upper: [identity],
+                includeUpper: false,
+              ),
+            )
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'identity',
+                lower: [identity],
+                includeLower: false,
+                upper: [],
+              ),
+            );
+      } else {
+        return query
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'identity',
+                lower: [identity],
+                includeLower: false,
+                upper: [],
+              ),
+            )
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'identity',
+                lower: [],
+                upper: [identity],
+                includeUpper: false,
+              ),
+            );
+      }
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> profileIdEqualTo(
+    String profileId,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IndexWhereClause.equalTo(indexName: r'profileId', value: [profileId]),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause>
+  profileIdNotEqualTo(String profileId) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'profileId',
+                lower: [],
+                upper: [profileId],
+                includeUpper: false,
+              ),
+            )
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'profileId',
+                lower: [profileId],
+                includeLower: false,
+                upper: [],
+              ),
+            );
+      } else {
+        return query
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'profileId',
+                lower: [profileId],
+                includeLower: false,
+                upper: [],
+              ),
+            )
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'profileId',
+                lower: [],
+                upper: [profileId],
+                includeUpper: false,
+              ),
+            );
+      }
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> endedAtEqualTo(
+    int endedAt,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IndexWhereClause.equalTo(indexName: r'endedAt', value: [endedAt]),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> endedAtNotEqualTo(
+    int endedAt,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      if (query.whereSort == Sort.asc) {
+        return query
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'endedAt',
+                lower: [],
+                upper: [endedAt],
+                includeUpper: false,
+              ),
+            )
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'endedAt',
+                lower: [endedAt],
+                includeLower: false,
+                upper: [],
+              ),
+            );
+      } else {
+        return query
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'endedAt',
+                lower: [endedAt],
+                includeLower: false,
+                upper: [],
+              ),
+            )
+            .addWhereClause(
+              IndexWhereClause.between(
+                indexName: r'endedAt',
+                lower: [],
+                upper: [endedAt],
+                includeUpper: false,
+              ),
+            );
+      }
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause>
+  endedAtGreaterThan(int endedAt, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IndexWhereClause.between(
+          indexName: r'endedAt',
+          lower: [endedAt],
+          includeLower: include,
+          upper: [],
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> endedAtLessThan(
+    int endedAt, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IndexWhereClause.between(
+          indexName: r'endedAt',
+          lower: [],
+          upper: [endedAt],
+          includeUpper: include,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterWhereClause> endedAtBetween(
+    int lowerEndedAt,
+    int upperEndedAt, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addWhereClause(
+        IndexWhereClause.between(
+          indexName: r'endedAt',
+          lower: [lowerEndedAt],
+          includeLower: includeLower,
+          upper: [upperEndedAt],
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+}
+
+extension HistoryGuardQueryFilter
+    on QueryBuilder<HistoryGuard, HistoryGuard, QFilterCondition> {
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  endedAtEqualTo(int value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'endedAt', value: value),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  endedAtGreaterThan(int value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'endedAt',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  endedAtLessThan(int value, {bool include = false}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'endedAt',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  endedAtBetween(
+    int lower,
+    int upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'endedAt',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintIsNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const FilterCondition.isNull(property: r'fingerprint'),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintIsNotNull() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        const FilterCondition.isNotNull(property: r'fingerprint'),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintEqualTo(String? value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(
+          property: r'fingerprint',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintGreaterThan(
+    String? value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'fingerprint',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintLessThan(
+    String? value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'fingerprint',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintBetween(
+    String? lower,
+    String? upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'fingerprint',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintStartsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.startsWith(
+          property: r'fingerprint',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintEndsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.endsWith(
+          property: r'fingerprint',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.contains(
+          property: r'fingerprint',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintMatches(String pattern, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.matches(
+          property: r'fingerprint',
+          wildcard: pattern,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'fingerprint', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  fingerprintIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(property: r'fingerprint', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition> idEqualTo(
+    Id value,
+  ) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'id', value: value),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition> idGreaterThan(
+    Id value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'id',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition> idLessThan(
+    Id value, {
+    bool include = false,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'id',
+          value: value,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition> idBetween(
+    Id lower,
+    Id upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'id',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityEqualTo(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(
+          property: r'identity',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityGreaterThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'identity',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityLessThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'identity',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityBetween(
+    String lower,
+    String upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'identity',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityStartsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.startsWith(
+          property: r'identity',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityEndsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.endsWith(
+          property: r'identity',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.contains(
+          property: r'identity',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityMatches(String pattern, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.matches(
+          property: r'identity',
+          wildcard: pattern,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'identity', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  identityIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(property: r'identity', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdEqualTo(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(
+          property: r'profileId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdGreaterThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(
+          include: include,
+          property: r'profileId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdLessThan(
+    String value, {
+    bool include = false,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.lessThan(
+          include: include,
+          property: r'profileId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdBetween(
+    String lower,
+    String upper, {
+    bool includeLower = true,
+    bool includeUpper = true,
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.between(
+          property: r'profileId',
+          lower: lower,
+          includeLower: includeLower,
+          upper: upper,
+          includeUpper: includeUpper,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdStartsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.startsWith(
+          property: r'profileId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdEndsWith(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.endsWith(
+          property: r'profileId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdContains(String value, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.contains(
+          property: r'profileId',
+          value: value,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdMatches(String pattern, {bool caseSensitive = true}) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.matches(
+          property: r'profileId',
+          wildcard: pattern,
+          caseSensitive: caseSensitive,
+        ),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdIsEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'profileId', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  profileIdIsNotEmpty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.greaterThan(property: r'profileId', value: ''),
+      );
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterFilterCondition>
+  targetChangedEqualTo(bool value) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addFilterCondition(
+        FilterCondition.equalTo(property: r'targetChanged', value: value),
+      );
+    });
+  }
+}
+
+extension HistoryGuardQueryObject
+    on QueryBuilder<HistoryGuard, HistoryGuard, QFilterCondition> {}
+
+extension HistoryGuardQueryLinks
+    on QueryBuilder<HistoryGuard, HistoryGuard, QFilterCondition> {}
+
+extension HistoryGuardQuerySortBy
+    on QueryBuilder<HistoryGuard, HistoryGuard, QSortBy> {
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> sortByEndedAt() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'endedAt', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> sortByEndedAtDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'endedAt', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> sortByFingerprint() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'fingerprint', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy>
+  sortByFingerprintDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'fingerprint', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> sortByIdentity() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'identity', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> sortByIdentityDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'identity', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> sortByProfileId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'profileId', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> sortByProfileIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'profileId', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> sortByTargetChanged() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetChanged', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy>
+  sortByTargetChangedDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetChanged', Sort.desc);
+    });
+  }
+}
+
+extension HistoryGuardQuerySortThenBy
+    on QueryBuilder<HistoryGuard, HistoryGuard, QSortThenBy> {
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByEndedAt() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'endedAt', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByEndedAtDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'endedAt', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByFingerprint() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'fingerprint', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy>
+  thenByFingerprintDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'fingerprint', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenById() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'id', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'id', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByIdentity() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'identity', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByIdentityDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'identity', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByProfileId() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'profileId', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByProfileIdDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'profileId', Sort.desc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy> thenByTargetChanged() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetChanged', Sort.asc);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QAfterSortBy>
+  thenByTargetChangedDesc() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addSortBy(r'targetChanged', Sort.desc);
+    });
+  }
+}
+
+extension HistoryGuardQueryWhereDistinct
+    on QueryBuilder<HistoryGuard, HistoryGuard, QDistinct> {
+  QueryBuilder<HistoryGuard, HistoryGuard, QDistinct> distinctByEndedAt() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'endedAt');
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QDistinct> distinctByFingerprint({
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'fingerprint', caseSensitive: caseSensitive);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QDistinct> distinctByIdentity({
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'identity', caseSensitive: caseSensitive);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QDistinct> distinctByProfileId({
+    bool caseSensitive = true,
+  }) {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'profileId', caseSensitive: caseSensitive);
+    });
+  }
+
+  QueryBuilder<HistoryGuard, HistoryGuard, QDistinct>
+  distinctByTargetChanged() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addDistinctBy(r'targetChanged');
+    });
+  }
+}
+
+extension HistoryGuardQueryProperty
+    on QueryBuilder<HistoryGuard, HistoryGuard, QQueryProperty> {
+  QueryBuilder<HistoryGuard, int, QQueryOperations> idProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'id');
+    });
+  }
+
+  QueryBuilder<HistoryGuard, int, QQueryOperations> endedAtProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'endedAt');
+    });
+  }
+
+  QueryBuilder<HistoryGuard, String?, QQueryOperations> fingerprintProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'fingerprint');
+    });
+  }
+
+  QueryBuilder<HistoryGuard, String, QQueryOperations> identityProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'identity');
+    });
+  }
+
+  QueryBuilder<HistoryGuard, String, QQueryOperations> profileIdProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'profileId');
+    });
+  }
+
+  QueryBuilder<HistoryGuard, bool, QQueryOperations> targetChangedProperty() {
+    return QueryBuilder.apply(this, (query) {
+      return query.addPropertyName(r'targetChanged');
     });
   }
 }

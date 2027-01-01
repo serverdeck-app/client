@@ -150,5 +150,9 @@ extension CheckTransactions on DomainTransaction {
         : security;
     if ((value.checkSequence ?? 0) < (latest.checkSequence ?? 0))
       value.checkSequence = latest.checkSequence;
+    if ((value.checkRotation ?? 0) < (latest.checkRotation ?? 0))
+      value.checkRotation = latest.checkRotation;
+    if ((value.operationRotation ?? 0) < (latest.operationRotation ?? 0))
+      value.operationRotation = latest.operationRotation;
   }
 }

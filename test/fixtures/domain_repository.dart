@@ -16,6 +16,7 @@ final class MemoryDomain {
   AppSettings settings = AppSettings();
   SecurityState security = SecurityState()..protectedReceiptHmacKey = [1];
   final operations = <String, OperationRecord>{};
+  final historyGuards = <String, HistoryGuard>{};
   final checks = <String, CheckRecord>{};
   final observations = <String, ObservationRecord>{};
   final profiles = <String, Profile>{};
@@ -65,6 +66,7 @@ final class MemoryDomain {
     ..settings = copySettings(settings)
     ..security = copySecurity(security)
     ..operations.addAll(operations)
+    ..historyGuards.addAll(historyGuards)
     ..checks.addAll(checks)
     ..observations.addAll(observations)
     ..profiles.addAll(
@@ -222,6 +224,14 @@ final class MemoryDomainRepository implements DomainRepository {
   }
 }
 
+HistoryGuard copyGuard(HistoryGuard v) => HistoryGuard()
+  ..id = v.id
+  ..identity = v.identity
+  ..profileId = v.profileId
+  ..endedAt = v.endedAt
+  ..fingerprint = v.fingerprint
+  ..targetChanged = v.targetChanged;
+
 OperationRecord copyOperation(OperationRecord v) => OperationRecord()
   ..id = v.id
   ..operationId = v.operationId
@@ -286,6 +296,90 @@ final class _MemoryRecords implements DomainTransaction {
   @override
   int get checkNow => now();
   bool observationsChanged = false;
+  @override
+  bool get hasHistoryGuards {
+    check();
+    return state.historyGuards.isNotEmpty;
+  }
+
+  @override
+  HistoryGuard? historyGuard(String identity) {
+    check();
+    final guard = state.historyGuards[identity];
+    return guard == null ? null : copyGuard(guard);
+  }
+
+  @override
+  void pruneHistoryGuards(int through) {
+    check();
+    if (!state.historyGuards.values.any((g) => g.endedAt <= through)) return;
+    write('prune guards');
+    state.historyGuards.removeWhere((_, g) => g.endedAt <= through);
+  }
+
+  @override
+  void invalidateOperationGuards(String profileId) {
+    check();
+    state.historyGuards.updateAll((_, g) {
+      if (g.profileId != profileId || g.fingerprint == null || g.targetChanged)
+        return g;
+      write('invalidate guard');
+      return copyGuard(g)..targetChanged = true;
+    });
+  }
+
+  @override
+  CheckRecord? oldestTerminalCheck() {
+    check();
+    CheckRecord? oldest;
+    for (final row in state.checks.values) {
+      if (row.endedAt == null) continue;
+      if (oldest == null ||
+          row.endedAt! < oldest.endedAt! ||
+          row.endedAt == oldest.endedAt && row.id < oldest.id)
+        oldest = row;
+    }
+    return oldest == null ? null : copyCheck(oldest);
+  }
+
+  @override
+  OperationRecord? oldestEvictableOperation() {
+    check();
+    OperationRecord? oldest;
+    for (final row in state.operations.values) {
+      if (row.endedAt == null || isOperationPinned(row)) continue;
+      if (oldest == null ||
+          row.endedAt! < oldest.endedAt! ||
+          row.endedAt == oldest.endedAt && row.id < oldest.id)
+        oldest = row;
+    }
+    return oldest == null ? null : copyOperation(oldest);
+  }
+
+  void _saveGuard(HistoryGuard guard) {
+    write('history guard');
+    if (state.historyGuards.containsKey(guard.identity))
+      throw StateError('duplicate guard');
+    state.historyGuards[guard.identity] = copyGuard(guard);
+  }
+
+  @override
+  void retireCheck(CheckRecord row, HistoryGuard guard) {
+    _saveGuard(guard);
+    write('retire check');
+    if (state.checks.remove(row.checkId) == null)
+      throw StateError('missing check');
+    observationsChanged = true;
+  }
+
+  @override
+  void retireOperation(OperationRecord row, HistoryGuard guard) {
+    _saveGuard(guard);
+    write('retire operation');
+    if (state.operations.remove(row.operationId) == null)
+      throw StateError('missing operation');
+  }
+
   @override
   int observationCount() {
     check();
@@ -930,6 +1024,7 @@ final class _MemoryRecords implements DomainTransaction {
     if (count != state.checks.length + state.observations.length)
       observationsChanged = true;
     state.operations.removeWhere((_, v) => v.profileId == id);
+    state.historyGuards.removeWhere((_, v) => v.profileId == id);
     final cards = state.softwareCards.length,
         events = state.softwareEvents.length;
     state.softwareCards.removeWhere((_, v) => v.profileId == id);

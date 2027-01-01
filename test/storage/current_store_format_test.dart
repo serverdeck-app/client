@@ -15,21 +15,21 @@ void main() {
     expect(
       manifest.encode(),
       utf8.encode(
-        '{"publicationVersion":3,"formatVersion":2,"storeId":"$id",'
+        '{"publicationVersion":4,"formatVersion":2,"storeId":"$id",'
         '"relativeDirectory":"stores/$id"}',
       ),
     );
     expect(AppSettings().logicalFormat, 2);
     expect(
       workspaceSchemas.map((schema) => schema.name),
-      containsAll(['MonitoringHistoryRecord', 'JournalSource']),
+      containsAll(['MonitoringHistoryRecord', 'JournalSource', 'HistoryGuard']),
     );
     expect(StoreManifest.decode(manifest.encode()).storeId, manifest.storeId);
   });
   for (final (field, version) in [
     for (final value in [1, currentStorageFormat + 1, 2147483647])
       ('formatVersion', value),
-    for (final value in [null, 0, '3', 3.0, 4, 2147483647])
+    for (final value in [null, 0, '4', 4.0, 5, 2147483647])
       ('publicationVersion', value),
     ('truncated', null),
   ]) {
@@ -129,8 +129,8 @@ void main() {
     expect(database.security.value!.authorizationEpoch, 5);
     await store.close();
   });
-  for (final version in [1, 2]) {
-    group('publication $version to 3', () {
+  for (final version in [1, 2, 3]) {
+    group('publication $version to 4', () {
       late Directory root, folder;
       late StoreManifest manifest;
       late File current;
@@ -152,9 +152,17 @@ void main() {
           ..writeAsBytesSync(legacy);
         backend = FakeStoreBackend();
         database = FakeDatabase();
-        database.settings.value = AppSettings()..lastSuccessfulOpenAt = 123;
+        database.settings.value = AppSettings()
+          ..theme = 'light'
+          ..dataRevision = 27
+          ..lastSuccessfulOpenAt = 123;
         database.security.value = SecurityState()
-          ..protectedReceiptHmacKey = [1];
+          ..authorizationEpoch = 5
+          ..protectedReceiptHmacKey = [1]
+          ..operationKeyId = newStoreId()
+          ..protectedOperationKey = [2, 3]
+          ..operationSequence = 41
+          ..checkSequence = 73;
         backend.databases[manifest.storeId] = database;
       });
 
@@ -182,6 +190,11 @@ void main() {
           'failed flush (replaced=$replaced) keeps writers out and retries from disk',
           () async {
             var attempts = 0;
+            final keyId = database.security.value!.operationKeyId;
+            expect(
+              StoreManifest.decode(legacy).requiresPublicationGuard,
+              isTrue,
+            );
             late WorkspaceStore store;
             store = WorkspaceStore.bundled(
               dataRoot: root.path,
@@ -213,13 +226,28 @@ void main() {
             final guarded = current.readAsBytesSync();
             expect(guarded, manifest.encode());
             final raw = jsonDecode(utf8.decode(guarded)) as Map;
-            expect(raw['publicationVersion'], 3);
+            expect(raw['publicationVersion'], 4);
             expect(raw['formatVersion'], 2);
             expect(raw['storeId'], manifest.storeId);
+            expect(raw['relativeDirectory'], manifest.relativeDirectory);
+            expect(
+              StoreManifest.decode(guarded).requiresPublicationGuard,
+              isFalse,
+            );
             expect(await store.write((_) => 1), 1);
             await store.close();
             await store.open();
             expect(attempts, replaced ? 1 : 2);
+            expect(current.readAsBytesSync(), guarded);
+            expect(database.settings.value!.theme, 'light');
+            expect(database.settings.value!.dataRevision, 27);
+            final security = database.security.value!;
+            expect(security.authorizationEpoch, 5);
+            expect(security.protectedReceiptHmacKey, [1]);
+            expect(security.operationKeyId, keyId);
+            expect(security.protectedOperationKey, [2, 3]);
+            expect(security.operationSequence, 41);
+            expect(security.checkSequence, 73);
           },
         );
       }

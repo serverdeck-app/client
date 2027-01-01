@@ -201,7 +201,8 @@ class WorkspaceStore implements RuntimeStore {
       final settings = _validateSettings(await opened.appSettings.get(1));
       _validateSecurity(await opened.securityStates.get(1));
       // Exclude older writers before any transaction can write linked
-      // blocks or change a profile referenced by the catalog.
+      // blocks, change a profile referenced by the catalog or rotate history
+      // into replay guards that older writers would ignore.
       if (manifest.requiresPublicationGuard) {
         await flushAtomic('data/CURRENT.json', manifest.encode());
       }

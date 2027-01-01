@@ -121,6 +121,8 @@ class SecurityState {
   List<byte>? protectedOperationKey;
   int? operationSequence;
   int? checkSequence;
+  int? operationRotation;
+  int? checkRotation;
   int authorizationEpoch = 1;
   int lastAuthorizationUtc = 0;
   int minimumClockUtc = 0;
@@ -287,6 +289,20 @@ class SyncSecretRecord {
   List<byte>? protectedVaultRootKey;
 }
 
+/// A retired history entry still fences retries until its original expiry.
+@collection
+class HistoryGuard {
+  Id id = Isar.autoIncrement;
+  @Index(unique: true)
+  String identity = '';
+  @Index()
+  String profileId = '';
+  @Index()
+  int endedAt = 0;
+  String? fingerprint;
+  bool targetChanged = false;
+}
+
 /// Local receipts only. No shell text, remote output, paths or cleartext task keys.
 @collection
 class OperationRecord {
@@ -370,6 +386,7 @@ class ObservationRecord {
 
 const workspaceSchemas = [
   CatalogRecordSchema,
+  HistoryGuardSchema,
   CheckRecordSchema,
   ObservationRecordSchema,
   OperationRecordSchema,

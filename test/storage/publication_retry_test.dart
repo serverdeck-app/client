@@ -39,7 +39,7 @@ void main() {
             expect(id, publication);
             expect(path, 'data/publish/$id');
             final fields = jsonDecode(utf8.decode(bytes)) as Map;
-            expect(fields['publicationVersion'], 3);
+            expect(fields['publicationVersion'], 4);
             expect(fields['formatVersion'], 2);
             expect(fields['storeId'], id);
             if (calls == 1 && failure == 'beforeRename')
@@ -66,6 +66,7 @@ void main() {
         expect(store.isOpen, isTrue);
         final selected = await preflightStore(Directory('${root.path}/data'));
         expect(selected!.storeId, publication);
+        expect(selected.requiresPublicationGuard, isFalse);
         expect(await Directory('${root.path}/data/stores').list().length, 1);
         expect(calls, failure == 'afterCurrent' ? 1 : 2);
         expect(await marker.readAsString(), markerBytes);

@@ -323,9 +323,15 @@ final class CheckOwner {
     };
   }
 
-  CheckRecord? _existing(DomainRead r, McpActor actor, _Json a) {
-    final c = r.updateCheck(a['checkId'] as String);
-    if (c == null || !_live(c)) return null;
+  CheckRecord? _existing(DomainRead r, McpActor actor, _Json a, int now) {
+    final id = a['checkId'] as String;
+    final c = r.updateCheck(id);
+    final through = now - OperationStore.retentionMs;
+    if (c == null || c.endedAt != null && c.endedAt! <= through) {
+      final guard = r.historyGuard(checkGuardKey(id));
+      if (guard != null && guard.endedAt > through) throw _conflict;
+      return null;
+    }
     if (!_mine(c, actor) ||
         c.profileId != a['profileId'] ||
         c.cardId != a['cardId'] ||
@@ -376,16 +382,42 @@ final class CheckOwner {
     _health(healthy, service);
   }
 
-  Future<_Json> report(McpActor actor, _Json a) async {
+  Future<_Json> report(
+    McpActor actor,
+    _Json a, {
+    void Function(bool Function())? retainStageCheck,
+  }) async {
     final p = a['profileId'] as String,
         cardId = a['cardId'] as String?,
         id = a['checkId'] as String;
     final seq = a['sequence'] as int, state = a['state'] as String;
     guard(actor, p);
+    Future<_Json> reply(CheckRecord check) async {
+      // The public UUID can be reused after expiry. Only the same stage
+      // ordinal (not the journal's global position) identifies this reply.
+      final ordinal = check.stages[seq - 1].ordinal;
+      bool retained() => store.repository.read((r) {
+        final current = r.updateCheck(id);
+        return current != null &&
+            _live(current) &&
+            _mine(current, actor) &&
+            current.profileId == p &&
+            current.cardId == cardId &&
+            current.stages.length >= seq &&
+            current.stages[seq - 1].ordinal == ordinal;
+      });
+
+      final value = await _view(check, seq);
+      guard(actor, p);
+      if (!retained()) throw _conflict;
+      retainStageCheck?.call(retained);
+      return value;
+    }
+
     final hash = store.digest('check-report', a);
     final read = store.repository.read(
       (r) => (
-        old: _existing(r, actor, a),
+        old: _existing(r, actor, a, store.utcNow()),
         prior: r.latestObservation(p, cardId),
         card: cardId == null ? null : r.softwareCard(cardId),
         target: r.profile(p)!,
@@ -395,7 +427,7 @@ final class CheckOwner {
     final old = read.old, prior = read.prior;
     if (old != null && seq <= old.stages.length) {
       if (old.stages[seq - 1].fingerprint != hash) throw _conflict;
-      return _view(old, seq);
+      return reply(old);
     }
     if (seq != (old?.stages.length ?? 0) + 1 ||
         old?.endedAt != null ||
@@ -435,8 +467,9 @@ final class CheckOwner {
         try {
           guard(actor, p);
           final now = store.utcNow();
+          r.pruneHistoryGuards(now - OperationStore.retentionMs);
           r.pruneChecks(now - OperationStore.retentionMs);
-          final current = _existing(r, actor, a);
+          final current = _existing(r, actor, a, now);
           if (current != null && seq <= current.stages.length) {
             return current.stages[seq - 1].fingerprint == hash
                 ? current
@@ -451,8 +484,6 @@ final class CheckOwner {
                 .updateChecks(profileId: p, activeOnly: true)
                 .any((c) => c.cardId == cardId))
               return const OperationException('CONFLICT');
-            if (r.checkCount() >= 10000)
-              return const OperationException('RESOURCE_EXHAUSTED');
           } else if (current.stages.last.at <= now - _timeout) {
             r.blockCheck(current, 'REPORT_TIMEOUT', at: now);
             return _conflict;
@@ -495,6 +526,8 @@ final class CheckOwner {
               return _conflict;
             }
           }
+          if (current == null && !r.makeCheckRoom())
+            return const OperationException('RESOURCE_EXHAUSTED');
           r.appendCheck(
             c,
             CheckStage()
@@ -513,7 +546,7 @@ final class CheckOwner {
       }),
     );
     if (result is OperationException) throw result;
-    return _view(result as CheckRecord, seq);
+    return reply(result as CheckRecord);
   }
 
   Future<_Json> localHistory(
@@ -529,19 +562,35 @@ final class CheckOwner {
     }
 
     await software.gate.prepare(actor, (ctx) => ctx.read(check));
-    final page = await _page(actor, {
-      'profileId': profile,
-      'cardId': card,
-      'cursor': cursor,
-      'limit': 10,
-    }, check);
+    late bool Function() retained;
+    final page = await _page(
+      actor,
+      {'profileId': profile, 'cardId': card, 'cursor': cursor, 'limit': 10},
+      check,
+      (verify) => retained = verify,
+    );
     await software.gate.prepare(actor, (ctx) => ctx.read(check));
+    if (!retained()) throw const OperationException('HISTORY_GAP');
     return page;
   }
 
-  Future<_Json> history(McpActor actor, _Json a) =>
-      _page(actor, a, () => guard(actor, a['profileId'] as String));
-  Future<_Json> _page(Actor actor, _Json a, void Function() check) async {
+  Future<_Json> history(
+    McpActor actor,
+    _Json a, {
+    void Function(bool Function())? retainPageCheck,
+  }) => _page(
+    actor,
+    a,
+    () => guard(actor, a['profileId'] as String),
+    retainPageCheck,
+  );
+
+  Future<_Json> _page(
+    Actor actor,
+    _Json a,
+    void Function() check,
+    void Function(bool Function())? retainPageCheck,
+  ) async {
     final profile = a['profileId'] as String;
     check();
     final cursors = OperationCursors(store, actor.ownerEpoch),
@@ -557,6 +606,9 @@ final class CheckOwner {
         ? null
         : cursors.decode(cursor, grant, selection);
     final limit = a['limit'] as int? ?? 20;
+    final rotation = store.checkRotation;
+    if (pos != null && pos[4] != rotation)
+      throw const OperationException('HISTORY_GAP');
     final (top, rows) = store.repository.read(
       (r) => (
         pos == null ? r.security.checkSequence ?? 0 : pos[0] as int,
@@ -577,6 +629,27 @@ final class CheckOwner {
           ? y.checkId.compareTo(x.checkId)
           : y.createdAt.compareTo(x.createdAt),
     );
+    // Keep only the identities of returned stages. A UUID may be reused at
+    // the expiry boundary without advancing the capacity rotation counter.
+    final stages = <(String, String?), Map<int, int>>{};
+    bool retained() => store.repository.read((r) {
+      if ((r.security.checkRotation ?? 0) != rotation) return false;
+      for (final entry in stages.entries) {
+        final current = r.updateCheck(entry.key.$1);
+        if (current == null ||
+            !_live(current) ||
+            current.profileId != profile ||
+            current.cardId != entry.key.$2 ||
+            actor is McpActor && !_mine(current, actor))
+          return false;
+        for (final stage in entry.value.entries) {
+          if (current.stages.length <= stage.key ||
+              current.stages[stage.key].ordinal != stage.value)
+            return false;
+        }
+      }
+      return true;
+    });
     final items = <_Json>[];
     var budget = 1024 * 1024 - 16384;
     String? next;
@@ -602,15 +675,20 @@ final class CheckOwner {
             utf8.encode(json).length + utf8.encode(jsonEncode(json)).length + 4;
         if (budget < 0) break outer;
         items.add(item);
+        (stages[(c.checkId, c.cardId)] ??= {})[seq - 1] =
+            c.stages[seq - 1].ordinal;
         next = cursors.encode(grant, selection, [
           top,
           c.createdAt,
           c.checkId,
           seq,
+          rotation,
         ]);
       }
     }
     check();
+    if (!retained()) throw const OperationException('HISTORY_GAP');
+    retainPageCheck?.call(retained);
     return {'items': items, 'nextCursor': more || budget < 0 ? next : null};
   }
 }

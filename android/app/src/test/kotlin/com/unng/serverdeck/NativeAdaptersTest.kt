@@ -113,9 +113,9 @@ class NativeAdaptersTest {
     @Test fun publicationGuardMatchesDartAndReplacesOnlyCurrent() {
         fun expected(version: Int) =
             """{"publicationVersion":$version,"formatVersion":2,"storeId":"$id","relativeDirectory":"stores/$id"}""".toByteArray(Charsets.UTF_8)
-        val fresh = expected(3)
+        val fresh = expected(4)
         assertArrayEquals(fresh, publicationBytes(id))
-        for (version in listOf(1, 2)) {
+        for (version in listOf(1, 2, 3)) {
             val root = temp.newFolder("guard-$version")
             val dir = File(root, "data/stores/$id").apply { mkdirs() }
             val db = File(dir, "serverdeck.isar").apply { writeBytes(byteArrayOf(7)) }
@@ -126,9 +126,9 @@ class NativeAdaptersTest {
             fails("STORAGE_IO") { metadata.flushAtomic("data/CURRENT.json", fresh) }
             assertArrayEquals(expected(version), current.readBytes())
             io.failCurrent = false
-            metadata.flushAtomic("data/CURRENT.json", fresh)
+            repeat(2) { metadata.flushAtomic("data/CURRENT.json", fresh) }
             for (path in listOf("data/CURRENT.json", "data/publish/$id")) {
-                for (bytes in listOf(expected(version), expected(4), fresh + byteArrayOf(10))) {
+                for (bytes in listOf(expected(version), expected(5), fresh + byteArrayOf(10))) {
                     fails("INVALID_ARGUMENT") { metadata.flushAtomic(path, bytes) }
                 }
             }

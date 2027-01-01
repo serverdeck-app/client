@@ -504,7 +504,7 @@ void main() {
     },
   );
   test(
-    'full history refuses new keys without evicting valid receipts',
+    'full history replaces the oldest completion but keeps active receipts',
     () async {
       final receipt = (await reserve()).record;
       for (var i = 1; i < 10000; i++) {
@@ -513,13 +513,14 @@ void main() {
           ..operationId = 'op$i'
           ..state = 'completed'
           ..keyDigest = 'digest$i'
-          ..endedAt = h.clock.now();
+          ..endedAt = h.clock.now() - i;
       }
-      await expectLater(
-        reserve(key: 'overflow'),
-        failure('RESOURCE_EXHAUSTED'),
-      );
+      expect((await reserve(key: 'overflow')).created, isTrue);
+      expect(store.get('op9999'), isNull);
+      expect(store.get('op9998')!.state, 'completed');
+      expect(store.get(receipt.operationId)!.state, 'queued');
       expect((await reserve()).record.operationId, receipt.operationId);
+      expect(h.repository.state.operations, hasLength(10000));
     },
   );
   test(
